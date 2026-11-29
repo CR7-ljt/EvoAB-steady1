@@ -14,7 +14,8 @@ from evoab.records.artifacts.store import ArtifactStore
 from evoab.records.artifacts.trajectory import TRAJECTORY, encode_event
 from evoab.records.events.core import (
     AgentActivity, AgentRunFinished, AgentRunStarted, AssistantText, ErrorEvent,
-    Event, EventBus, NativeOutcome, ObservationSampled, RunSummary, ToolCall, ToolCallBatch, ToolResult,
+    Event, EventBus, NativeOutcome, ObservationSampled, RunSummary, ToolCall, ToolCallBatch,
+    ToolQueueSnapshot, ToolResult,
 )
 
 if TYPE_CHECKING:
@@ -151,6 +152,7 @@ class EventJsonlSubscriber:
         directory.mkdir(parents=True, exist_ok=True)
         self._artifacts = artifacts
         self._path = directory / TRAJECTORY
+        self._last_queue_resources: dict[str, Any] | None = None
         # Line buffering exposes each event to readers without reopening on agent starts.
         self._file: IO[str] | None = open(self._path, "a", buffering=1, encoding="utf-8")
 
@@ -163,6 +165,9 @@ class EventJsonlSubscriber:
             return
 
         record = event_to_record(event)
+        queue_resources = record.get("resources", {}) if isinstance(event, ToolQueueSnapshot) else None
+        if queue_resources is not None and queue_resources == self._last_queue_resources:
+            return
         if isinstance(event, ToolResult) and event.images:
             if self._artifacts.retain_images:
                 for image, item in zip(event.images, record["images"]):
@@ -172,6 +177,8 @@ class EventJsonlSubscriber:
             else:
                 record["images"] = []
         self._file.write(encode_event(record))
+        if queue_resources is not None:
+            self._last_queue_resources = queue_resources
 
         if isinstance(event, AgentRunFinished):
             # Physical actions can still drain after the agent stops.

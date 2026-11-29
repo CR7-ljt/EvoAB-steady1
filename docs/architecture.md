@@ -183,6 +183,11 @@ after submission.
 
 ## Scheduling
 
+The trajectory records the first tool queue snapshot and each subsequent change
+to the active queues. Snapshot timestamps and event IDs are excluded from this
+comparison. Persisted events retain their original event IDs, so the trajectory
+may contain gaps in `event_seq`.
+
 Each tool declares a policy: return mode (`immediate` or `background`) and
 placement (`exclusive` on a resource, or `parallel`). Physical actions,
 `capture_scene` and `finish` share the exclusive `episode` resource and run in
