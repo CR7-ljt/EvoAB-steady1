@@ -49,18 +49,6 @@ KNOWN_INTEGRATIONS = (
 # variable is a warning rather than a failure.
 ENVIRONMENT_VARIABLES = (
     (
-        "EVOAB_API_KEY",
-        "Set it before running an episode; doctor reports presence only and never reads the value.",
-    ),
-    (
-        "EVOAB_PROVIDER_URL",
-        "Set it, or pass --provider-url when a gateway provider profile is selected.",
-    ),
-    (
-        "EVOAB_ENV_URL",
-        "Set it, or pass --env-url/--deploy local for each run.",
-    ),
-    (
         "EVOAB_SKILLS_DIR",
         "Optional: set it to a complete external skills library to replace packaged skills.",
     ),

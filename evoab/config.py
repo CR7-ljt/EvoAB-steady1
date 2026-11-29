@@ -107,9 +107,9 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
         raise ValueError("--env-url must be a prepared episode HTTP(S) URL")
     local = getattr(args, "deploy", None) == "local"
     if local and args.env_url:
-        raise ValueError("--deploy local and --env-url (including environment variables) are mutually exclusive")
+        raise ValueError("A managed environment and --env-url (including EVOAB_ENV_URL) are mutually exclusive")
     if not args.env_url and not local:
-        raise ValueError("--env-url or EVOAB_ENV_URL is required (or select --deploy local)")
+        raise ValueError("--env-url or EVOAB_ENV_URL is required")
     if local:
         from evoab.envs.docker.config import validate_deployment
         validate_deployment(args)

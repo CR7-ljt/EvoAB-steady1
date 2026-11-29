@@ -124,7 +124,7 @@ class ToolCall(Event):
     execution_id: str = ""
     tool_name: str = ""
     arguments: dict[str, Any] = field(default_factory=dict)
-    # Legacy source-provided position; cannot correlate calls with execution results.
+    # Source-provided position for display; does not correlate calls with execution results.
     source_step: int = 0
     turn: int = 0
 
@@ -146,7 +146,7 @@ class ToolResult(Event):
 @dataclass
 class ErrorEvent(Event):
     message: str = ""
-    # Legacy source-provided position; no cross-source ordering guarantee.
+    # Source-provided position for display; no cross-source ordering guarantee.
     source_step: int = 0
     turn: int = 0
 

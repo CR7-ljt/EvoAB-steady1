@@ -202,7 +202,6 @@ def _build_command(request: LaunchRequest, method: dict, agent: AgentLaunch, out
     command = [
         sys.executable, "-m", "evoab", "run",
         "--benchmark", benchmark,
-        "--deploy", "local",
         "--env-port", str(free_port()),
         "--task", request.task,
         "--recipe", str(recipe_path) if recipe_path else method["id"],

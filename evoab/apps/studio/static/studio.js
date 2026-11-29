@@ -611,7 +611,7 @@ function commandPreview() {
   // A custom benchmark is named by its manifest (the task's runtime profile); task IDs carry their suite.
   const benchmark = w.bench.integration === "custom" ? w.task.runtime_profile : w.bench.integration;
   const parts = [
-    "evoab run", `--benchmark ${benchmark}`, "--deploy local",
+    "evoab run", `--benchmark ${benchmark}`,
     `--task ${shellQuote(w.task.task)}`, method.external_evaluator ? `--recipe ${shellQuote(method.id)}` : "--recipe team.recipe.json",
     ...(agent.id !== method.agent ? [`--agent ${agent.id}`] : []),
     `--model ${shellQuote(w.model)}`, `--reasoning-effort ${method.fixed_effort || w.effort}`,
