@@ -17,11 +17,9 @@ uv pip install -e '.[agent]'
 evoab doctor
 ```
 
-Install uv with `curl -LsSf https://astral.sh/uv/install.sh | sh` (or `pip install uv`);
-`uv venv -p 3.11` downloads Python 3.11 when the machine lacks it. A uv environment
-has no `pip`: install into it with `uv pip`, since a bare `pip` resolves to another
-Python (a conda base, the system) and installs there. Without uv,
-`python3.11 -m venv .venv` and `pip install -e '.[agent]'` work the same.
+Install uv with `curl -LsSf https://astral.sh/uv/install.sh | sh`; `uv venv -p 3.11`
+downloads Python 3.11 when the machine lacks it. The environment has no `pip`:
+install into it with `uv pip`, since a bare `pip` reaches another Python.
 
 If cloning fails, run `gh auth login` and `gh repo clone Elvin-yk/EvoAB ~/evoab`.
 Extras add harness-side dependencies only (`agent` is required; `benchmarks`,
@@ -35,8 +33,8 @@ restart Docker). Allow about 60 GiB of disk for the benchmark images.
 
 **Networks.** If proxy variables break HTTPS to PyPI, install without them
 (`env -u https_proxy -u http_proxy …`); in mainland China set
-`UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple` (`PIP_INDEX_URL` for pip);
-`evoab images pull` forwards both into image builds. Start Studio with
+`UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple`, which
+`evoab images pull` also forwards into image builds. Start Studio with
 `env -u all_proxy -u ALL_PROXY` when `all_proxy` is a SOCKS proxy.
 
 **Coding agents installing EvoAB** check `nvidia-smi` and free disk, install as
