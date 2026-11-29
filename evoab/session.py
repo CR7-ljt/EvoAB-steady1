@@ -12,11 +12,13 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from evoab.records.artifacts.run import build_run_result, read_result_json, write_result_json
+from evoab.records.artifacts.run import build_run_result, normalize_run_result
 from evoab.records.artifacts.records import RunResult
+from evoab.records.artifacts.trajectory import TRAJECTORY, compact_summary, read_run_records, write_start_failure
 from evoab.tools.client import ToolClient
 from evoab.config import SessionConfig
 from evoab.records.events import SessionOpened, SessionClosed
+from evoab.records.events.core import RunSummary
 from evoab.records.artifacts.store import ArtifactStore
 from evoab.records.events.subscribers import (
     ConsoleSubscriber,
@@ -361,7 +363,7 @@ def assemble_session(args) -> SessionAssembly:
                                        failure_category="session_start_failed"),
                 artifact_storage=artifact_storage,
             )
-            write_result_json(session_dir, record)
+            write_start_failure(session_dir, normalize_run_result(session_dir, record))
         except Exception as write_error:
             logger.warning("Failed to record startup failure: %s", write_error)
         raise
@@ -474,9 +476,9 @@ class Session:
             if args.instruction is None:
                 args.instruction = assembly.integration_session.episode.instruction
             self.events.emit(SessionOpened(integration=args.integration, instruction=args.instruction))
-            bind_samples = getattr(assembly.integration_session.episode, "bind_sample_events", None)
-            if bind_samples is not None:
-                bind_samples(self.events.emit)
+            bind_events = getattr(assembly.integration_session.episode, "bind_events", None)
+            if bind_events is not None:
+                bind_events(self.events.emit)
             return self
         except BaseException as error:
             if self._assembly is not None:
@@ -691,7 +693,7 @@ def _log_agent_result(result):
             (result.error or result.message)[:200],
         )
 
-def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, bus=None) -> RunResult:
+def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, bus) -> RunResult:
     """Drain physical work, seal the episode, then publish its result."""
     lifecycle_outcome: EpisodeOutcome | None = (
         EpisodeOutcome(
@@ -757,14 +759,6 @@ def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, 
     except Exception as error:  # noqa: BLE001 - experience is secondary to the official record.
         storage_errors = {**(storage_errors or {}), "experience": str(error)}
 
-    if bus is not None:
-        try:
-            bus.emit(SessionClosed(task_success=outcome.success, accepted=outcome.accepted,
-                                   failure_category=outcome.failure_category))
-        except Exception as error:
-            # User callbacks cannot prevent cleanup or erase the official verdict.
-            storage_errors = {**(storage_errors or {}), "session_events": str(error)}
-    close_resource(subscriptions)
     storage_errors = {**(storage_errors or {}), **subscriptions.errors} or None
     artifact_storage = finish_artifacts(assembly.artifacts)
     finally_error = None
@@ -783,25 +777,37 @@ def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, 
         from evoab.servers.verifier.contracts import VerificationJob
         candidate = VerificationJob.for_session(assembly.session_dir, uuid4())
         errors = record.get("storage_errors", {})
-        unavailable = [path.name for path in (candidate.native_outcome_path, candidate.trajectory_path)
-                       if not path.is_file() or path.name in errors]
+        unavailable = []
+        episode = assembly.integration_session.episode
+        if getattr(episode, "outcome", None) is None or "native_outcome" in errors:
+            unavailable.append("native_outcome")
         trajectory_failed = any(EventJsonlSubscriber.__name__ in key.split("/") for key in errors)
-        if (trajectory_failed or "sample_index" in errors) and candidate.trajectory_path.name not in unavailable:
-            unavailable.append(candidate.trajectory_path.name)
+        if trajectory_failed or "sample_index" in errors or not candidate.trajectory_path.is_file():
+            unavailable.append(TRAJECTORY)
         if unavailable:
             record["verification"] = {"status": "incomplete", "missing_inputs": unavailable,
                                       "error": "Execution evidence could not be finalized"}
         else:
             job = candidate
             record["verification"] = {"request_id": str(job.request_id), "status": "pending"}
+    record = normalize_run_result(assembly.session_dir, record)
     try:
-        record = write_result_json(assembly.session_dir, record)
-    except Exception as e:  # noqa: BLE001 - result-write failure must not bypass resource cleanup.
-        finally_error = e
-
+        bus.emit(RunSummary(summary=compact_summary(record)))
+        bus.emit(SessionClosed(task_success=outcome.success, accepted=outcome.accepted,
+                               failure_category=outcome.failure_category))
+    except Exception as error:
+        finally_error = error
+    finally:
+        close_resource(subscriptions)
+    if subscriptions.errors:
+        record.setdefault("storage_errors", {}).update(subscriptions.errors)
+    if any(EventJsonlSubscriber.__name__ in key.split("/") for key in subscriptions.errors):
+        finally_error = finally_error or RuntimeError("Trajectory could not be sealed")
     if finally_error:
-        logger.error("Failed to write result.json: %s", finally_error)
-        record.setdefault("storage_errors", {})["result.json"] = str(finally_error)
+        logger.error("Failed to seal trajectory: %s", finally_error)
+        record.setdefault("storage_errors", {})[TRAJECTORY] = str(finally_error)
+    else:
+        logger.info("Evaluation result: task_success=%s -> %s", task_success, assembly.session_dir / TRAJECTORY)
 
     exit_code = _result_exit_code(
         outcome=outcome,
@@ -814,17 +820,17 @@ def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, 
         try:
             submit_verification(verifier_url, job, args.verifier_timeout_s)
         except Exception as error:
-            # A lost ACK leaves the worker free to finish its atomic write.
+            # A lost ACK leaves the worker free to finish its append.
             logger.error("Verification completion unconfirmed for %s: %s", job.request_id, error)
             exit_code = exit_code or 1
         try:
-            persisted = read_result_json(job.result_path)
+            persisted = read_run_records(assembly.session_dir).result or {}
             saved = persisted.get("verification")
             if not isinstance(saved, dict) or saved.get("request_id") != str(job.request_id):
-                raise ValueError("No matching verification request in result.json")
+                raise ValueError("No matching verification request in the trajectory")
             record = persisted
             if saved.get("status") != "completed":
-                raise ValueError("No matching completed verification in result.json")
+                raise ValueError("No matching completed verification in the trajectory")
         except (OSError, ValueError) as error:
             logger.error("Incomplete persisted verification: %s", error)
             exit_code = exit_code or 1

@@ -82,11 +82,13 @@ def _image_batches(samples: list, max_groups: int, max_images: int) -> list[list
     return batches
 
 
-def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list, max_camera_groups: int, images_per_request: int) -> dict:
+def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
+             max_camera_groups: int, images_per_request: int, *, native_event_seq: int) -> dict:
     native_success = native.get("task_success")
+    native_ref = {"event_seq": native_event_seq, "field": "outcome.task_success"}
     if native_success is None:
         return {"backend": "skipped", "result": "insufficient_evidence",
-                "evidence": [{"file": "native_outcome.json", "field": "task_success"}] if "task_success" in native else [],
+                "evidence": [native_ref] if "task_success" in native else [],
                 "failure_reason": "Analysis skipped because the environment supplied no task verdict.",
                 "lesson": "No lesson generated.", "images_reviewed": 0, "image_batches": 0}
     if not isinstance(native_success, bool):
@@ -133,7 +135,7 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
         cited = [refs[seq] for seq in dict.fromkeys(verdict.evidence)]
         if verdict.result != ("success" if native_success else "failure"):
             raise ValueError("Verdict conflicts with the native outcome")
-        cited.insert(0, {"file": "native_outcome.json", "field": "task_success"})
+        cited.insert(0, native_ref)
     except Exception as exc:
         raise ServiceError("verification_model_failed", f"Could not obtain a valid verdict: {exc}", status=502) from exc
     return {**verdict.model_dump(), "evidence": cited, "backend": "vlm", "preset": preset, "model": model,

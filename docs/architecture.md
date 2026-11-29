@@ -154,23 +154,31 @@ endpoint returns references to durable manifests and PNGs. The Session emits
 one `observation_sampled` event per camera group, including groups collected
 inside a multi-step command.
 
-After the trajectory writer closes and the native outcome is available, a
-configured Session writes its initial result with a pending verification
-request ID. It sends `POST /verification/jobs` with `request_id`,
-`native_outcome_path`, `trajectory_path` and `result_path`. The verifier
-serializes jobs through its FIFO worker. All three files belong to the same
-session within its shared runs root. The worker atomically updates only the
-`verification` field and replies with the request ID and completed status.
-Repeating the request with the same ID acknowledges the existing result.
+The Session records the environment's original verdict as a `native_outcome`
+event when it receives the finish response. It drains outstanding work and
+artifact writes, records `run_summary` and `SessionClosed`, and flushes and
+closes `trajectory.jsonl`. A session with sufficient evidence records a
+pending verification ID in the summary and posts `request_id` and
+`trajectory_path` to `/verification/jobs` after the file is closed.
+The verifier reads the execution records up to the seal, appends
+`verification_completed`, and acknowledges after persisting it. The trajectory
+is the source of the result and native outcome for new runs. Studio, replay,
+and the Python SDK can still read archives that used separate JSON files.
+Repeated requests with the same ID acknowledge the existing verdict.
 The stub records the four output fields and labels its response with its backend.
-For model-based verification the worker reads evidence from shared storage
-and sends selected event details and all archived camera views to the hosted
-model API configured by its preset. For multi-request episodes, each call sees
-the next image batch and cited observations from the preceding review. The
-worker writes the verdict after the last batch succeeds. It accepts a JSON verdict only when its event citations resolve
-to records presented to the model and it agrees with any native task verdict.
+
+The model receives the task and acceptance criteria, when available, plus the
+native outcome fields `task_success`, `score`, and `stop_reason`. The worker
+selects up to 32 `ToolCall`, `ToolResult`, `ToolExecution`, and `ErrorEvent`
+records across the episode up to `SessionClosed`. This includes `finish`
+records as candidates. The worker sends the sampled camera PNGs from shared
+storage in batches with their event sequence, native step, and camera labels.
+Each subsequent request also receives cited observations from the preceding
+review. The worker writes the verdict after the last batch succeeds. It accepts
+a JSON verdict only when its event citations resolve to records presented to
+the model and its result agrees with `native_outcome.task_success`.
 Model and response errors leave the request pending for retry.
-The client uses a bounded wait and leaves result-file ownership with the worker
+The client uses a bounded wait and leaves trajectory append ownership with the worker
 after submission.
 
 ## Scheduling

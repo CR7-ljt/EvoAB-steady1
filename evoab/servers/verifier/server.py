@@ -8,7 +8,8 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
-from evoab.records.artifacts.run import read_result_json, write_json_atomic
+from evoab.records.artifacts.run import read_result_json
+from evoab.records.artifacts.trajectory import append_verification, read_run_records
 from evoab.servers.batching import BatchQueueFull, BatchWorker, BatchWorkerClosed
 from evoab.servers.errors import ServiceError
 from evoab.servers.hosting import create_app, serve
@@ -32,6 +33,8 @@ def _read_trajectory(path: Path, root: Path, *, include_actions: bool) -> tuple[
             if not isinstance(event, dict):
                 raise ValueError("Expected a JSON object for each trajectory event")
             events += 1
+            if event.get("type") == "SessionClosed":
+                break
             if event.get("type") == "observation_sampled":
                 manifest = read_result_json(_shared_file(Path(event["snapshot_ref"]), root))
                 if manifest["sampled_step"] != event["native_step"]:
@@ -61,11 +64,15 @@ def _read_trajectory(path: Path, root: Path, *, include_actions: bool) -> tuple[
 
 def process_job(job: VerificationJob, root: Path, *, model_preset: str | None = None,
                 max_camera_groups: int = 4, images_per_request: int = 12) -> Completion:
-    result_path = _shared_file(job.result_path, root)
-    expected = VerificationJob.for_session(result_path.parent, job.request_id)
+    trajectory = _shared_file(job.trajectory_path, root)
+    expected = VerificationJob.for_session(trajectory.parent, job.request_id)
     if job != expected:
-        raise ValueError("Expected canonical file paths from one session directory")
-    result = read_result_json(result_path)
+        raise ValueError("Expected a canonical session trajectory path")
+    run = read_run_records(trajectory.parent)
+    if (run.result is None or run.native_outcome is None or run.sealed_event_seq is None
+            or run.native_event_seq is None or run.native_event_seq >= run.sealed_event_seq):
+        raise ValueError("Expected a sealed trajectory with a native outcome")
+    result = run.result
     request_id = str(job.request_id)
     verification = result.get("verification", {})
     if not isinstance(verification, dict) or verification.get("request_id") != request_id:
@@ -74,26 +81,24 @@ def process_job(job: VerificationJob, root: Path, *, model_preset: str | None = 
         return Completion(request_id=job.request_id, status="completed")
     if verification.get("status") != "pending":
         raise ValueError("Session result is not waiting for verification")
-    native = read_result_json(_shared_file(job.native_outcome_path, root))
-    events, samples, actions = _read_trajectory(_shared_file(job.trajectory_path, root), root,
-                                               include_actions=bool(model_preset))
+    events, samples, actions = _read_trajectory(trajectory, root, include_actions=bool(model_preset))
     identity = result.get("episode_identity") or {}
     environment = identity.get("environment") or {}
     if environment.get("cameras") and environment.get("metadata", {}).get("image_recording_stride") and not samples:
         raise ValueError("Missing sample entries for a simulation with image recording enabled")
     if model_preset:
         from .model import evaluate
-        verdict = evaluate(model_preset, result, native, actions, samples, max_camera_groups, images_per_request)
+        verdict = evaluate(model_preset, result, run.native_outcome, actions, samples,
+                           max_camera_groups, images_per_request, native_event_seq=run.native_event_seq)
     else:
         verdict = {"backend": "stub", "result": "insufficient_evidence",
                    "evidence": [{"event_seq": s["event_seq"], "snapshot_ref": s["snapshot_ref"]} for s in samples],
                    "failure_reason": "Stub verifier did not evaluate task completion.",
                    "lesson": "Stub response. Task analysis is pending implementation."}
-    result["verification"] = {
+    append_verification(trajectory, {
         **verdict, "request_id": request_id, "status": "completed",
         "events_read": events, "samples_read": len(samples),
-    }
-    write_json_atomic(result_path, result)
+    })
     return Completion(request_id=job.request_id, status="completed")
 
 

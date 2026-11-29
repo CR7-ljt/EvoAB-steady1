@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import Any
 
 from evoab.apps.workbench import jobs
+from evoab.records.artifacts.trajectory import read_run_records
 
-#: A run without result.json whose files changed this recently counts as running.
+#: An unfinalized run whose files changed this recently counts as running.
 RUNNING_WINDOW_S = 180
 USAGE_CACHE = "studio_usage.json"
 #: Launch records and logs written by Studio under the runs root.
@@ -178,11 +179,12 @@ def summarize_run(
 ) -> dict[str, Any] | None:
     """Describe one run directory, or None if it is not a run."""
     now = time.time() if now is None else now
-    result = _read_json(run_dir / "result.json")
+    run = read_run_records(run_dir)
+    result = run.result
     launch = launch or {}
     if result is None and not launch and not (run_dir / "supervisor.json").exists():
         return None
-    outcome = _read_json(run_dir / "native_outcome.json") or {}
+    outcome = run.native_outcome or {}
     supervisor = _read_json(run_dir / "supervisor.json") or {}
     config = (result or {}).get("config") or {}
     instruction = (result or {}).get("instruction") or launch.get("instruction")

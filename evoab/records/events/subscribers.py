@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import logging
+import os
 import threading
 from collections.abc import Callable
 from dataclasses import asdict
@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Literal
 
 from evoab.records.artifacts.store import ArtifactStore
+from evoab.records.artifacts.trajectory import TRAJECTORY, encode_event
 from evoab.records.events.core import (
     AgentActivity, AgentRunFinished, AgentRunStarted, AssistantText, ErrorEvent,
-    Event, EventBus, ObservationSampled, ToolCall, ToolCallBatch, ToolResult,
+    Event, EventBus, NativeOutcome, ObservationSampled, RunSummary, ToolCall, ToolCallBatch, ToolResult,
 )
 
 if TYPE_CHECKING:
@@ -149,7 +150,7 @@ class EventJsonlSubscriber:
         directory = Path(session_dir)
         directory.mkdir(parents=True, exist_ok=True)
         self._artifacts = artifacts
-        self._path = directory / "trajectory.jsonl"
+        self._path = directory / TRAJECTORY
         # Line buffering exposes each event to readers without reopening on agent starts.
         self._file: IO[str] | None = open(self._path, "a", buffering=1, encoding="utf-8")
 
@@ -170,7 +171,7 @@ class EventJsonlSubscriber:
                     item["path"] = self._artifacts.relative_path(ref["artifact_id"])
             else:
                 record["images"] = []
-        self._file.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+        self._file.write(encode_event(record))
 
         if isinstance(event, AgentRunFinished):
             # Physical actions can still drain after the agent stops.
@@ -181,6 +182,7 @@ class EventJsonlSubscriber:
             stream, self._file = self._file, None
             try:
                 stream.flush()
+                os.fsync(stream.fileno())
             finally:
                 stream.close()
 
@@ -207,7 +209,8 @@ def event_to_record(event: Event) -> dict[str, Any]:
             for image in event.images
         ]
     record["type"] = {AgentRunStarted: "SessionStart", AgentRunFinished: "SessionEnd",
-                      ObservationSampled: "observation_sampled"}.get(
+                      ObservationSampled: "observation_sampled", NativeOutcome: "native_outcome",
+                      RunSummary: "run_summary"}.get(
         type(event), type(event).__name__,
     )
     # Omit empty fields to reduce record size.

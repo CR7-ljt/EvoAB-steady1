@@ -6,11 +6,6 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
-from evoab.records.telemetry.logging import get_logger
-
-logger = get_logger("artifact_store")
-
-
 def build_run_result(
     args,
     *,
@@ -96,15 +91,12 @@ def write_json_atomic(path, value, *, ensure_ascii=False, allow_nan=True, traili
         temporary.unlink(missing_ok=True)
 
 
-def write_result_json(session_dir, record) -> dict:
-    path = Path(session_dir) / "result.json"
+def normalize_run_result(session_dir, record) -> dict:
+    """Keep run-local paths portable in the persisted summary."""
     record = dict(record)
-    for name in ("provider_log_path",):
-        value = record.get(name)
-        if value and Path(value).is_absolute():
-            record[name] = str(Path(value).relative_to(path.parent.resolve()))
-    write_json_atomic(path, record)
-    logger.info("Evaluation result: task_success=%s -> %s", record["task_success"], path)
+    value = record.get("provider_log_path")
+    if value and Path(value).is_absolute() and Path(value).is_relative_to(Path(session_dir).resolve()):
+        record["provider_log_path"] = str(Path(value).relative_to(Path(session_dir).resolve()))
     return record
 
 
