@@ -211,7 +211,11 @@ or add a root with `EVOAB_METHODS_DIR`. If it needs something missing, add a com
 
 Each run writes a directory under `--output-dir`. The append-only
 `trajectory.jsonl` holds run events, the native outcome, the run summary, and
-the verification verdict when enabled. The directory also contains `recipe.json`,
+the verification verdict when enabled. Each new record begins with a readable
+English `label`, such as `Tool · move · Receipt` or `Verification Result`.
+The `type` field identifies the event schema. For `AgentActivity`, the original
+activity title is stored as `activity_label` in new records. Older runs may
+store it in `label`. The directory also contains `recipe.json`,
 `effective_prompt.md` and `tools.json` (the agent's prompt and tools), content-addressed `images/` and
 `artifacts/`, `roles/NNN_<role>/` for delegations and `direct/` for action-chunk
 requests. `evoab replay ./runs` replays saved runs in the browser without a model.

@@ -204,6 +204,8 @@ def event_to_record(event: Event) -> dict[str, Any]:
         record["step"] = record.pop("source_step")
     elif isinstance(event, ToolResult):
         record["step"] = record.pop("tool_execution_seq")
+    elif isinstance(event, AgentActivity):
+        record["activity_label"] = record.pop("label")
     if isinstance(event, AgentRunStarted):
         record["task"] = record.pop("instruction")
     if isinstance(event, ToolResult):

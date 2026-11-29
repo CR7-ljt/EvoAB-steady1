@@ -19,6 +19,24 @@ CONFIG_FIELDS = (
     "resource_scheduling", "observation_profile", "recipe", "act", "tool_style", "tool_modules",
     "roles", "experience_dir", "max_turns", "episode_timeout_s", "reasoning_effort", "telemetry",
 )
+EVENT_LABELS = {
+    "SessionOpened": "Session Opened",
+    "SessionClosed": "Session Closed",
+    "SessionStart": "Agent Run Started",
+    "SessionEnd": "Agent Run Finished",
+    "observation_sampled": "Camera Observation",
+    "native_outcome": "Environment Outcome",
+    "run_summary": "Run Summary",
+    "verification_completed": "Verification Result",
+    "ToolCallBatch": "Tool Call Batch",
+    "ToolQueueSnapshot": "Tool Queue Snapshot",
+    "AssistantText": "Assistant Message",
+    "ReasoningSummary": "Reasoning Summary",
+    "AgentActivity": "Agent Activity",
+    "ModelRequest": "Model Request",
+    "ErrorEvent": "Error",
+}
+TOOL_EVENT_DETAILS = {"ToolCall": "Call", "ToolResult": "Receipt", "ToolExecution": "Execution"}
 
 
 @dataclass(frozen=True)
@@ -37,8 +55,19 @@ def compact_summary(record: dict) -> dict:
             and not (key in CONFIG_FIELDS and key in config and config[key] == value)}
 
 
+def _event_label(record: dict) -> str:
+    kind = record.get("type", "Event")
+    if kind in TOOL_EVENT_DETAILS:
+        detail = TOOL_EVENT_DETAILS[kind]
+        if kind == "ToolExecution" and (phase := record.get("phase")):
+            detail = phase.replace("_", " ").title()
+        return " · ".join(part for part in ("Tool", record.get("tool_name"), detail) if part)
+    return EVENT_LABELS.get(kind, kind)
+
+
 def encode_event(record: dict) -> str:
-    """Write valid JSON even when an event captures a nonfinite tool argument."""
+    """Encode an event with its display label first and valid JSON values."""
+    record = {"label": _event_label(record), **record}
     try:
         return json.dumps(record, ensure_ascii=False, default=str, allow_nan=False) + "\n"
     except ValueError:
