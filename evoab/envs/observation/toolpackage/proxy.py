@@ -371,6 +371,12 @@ def build_proxy_router(service: ObservationProxyService) -> APIRouter:
     async def records(request: Request):
         return await _proxy(request, "/records", enhance_mode="snapshot")
 
+    @router.get("/state")
+    async def state(request: Request):
+        response = await _proxy(request, "/state")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @router.get("/artifacts/{artifact_id}")
     async def artifact(artifact_id: str, request: Request):
         local = await run_in_threadpool(service.read_local_artifact, artifact_id)

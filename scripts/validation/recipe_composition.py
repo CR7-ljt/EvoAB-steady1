@@ -284,7 +284,7 @@ class MultiRoleAssembly(unittest.TestCase):
 
         data = delegation_recipe().model_dump(mode="json")
         data["roles"]["helper"] = {"act": ["tools"],
-                                   "capabilities": [{"id": "gripper", "tools": ["hold"]}]}
+                                   "capabilities": [{"id": "gripper", "tools": ["move"]}]}
         data["roles"]["planner"]["capabilities"][-1]["options"]["roles"].append("helper")
         path = self.directory.parent / "fixture.yaml"
         path.write_text(json.dumps(data))
@@ -309,7 +309,7 @@ class MultiRoleAssembly(unittest.TestCase):
             self.assertEqual(report["steps"], 4)
             self.assertTrue((self.directory / "roles" / "001_controller" / "report.json").is_file())
             report = session._run_role("helper", "hold still")
-            self.assertEqual(seen["tools"], ["hold"])
+            self.assertEqual(seen["tools"], ["move"])
             self.assertIn("hold still", seen["prompt"])
             self.assertEqual(report["message"], "helped")
 

@@ -6,7 +6,7 @@ import numpy as np
 
 from evoab.envs.protocol.contracts import (
     ArmDescription, ArmState, CameraDescription, EnvironmentDescription,
-    EnvironmentState, Pose, PoseCommand, RequestRejected, StepReceipt,
+    EnvironmentState, Pose, PoseCommand, RequestRejected, StateMeasurement, StepReceipt,
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation, image_recording_stride
 
@@ -44,8 +44,12 @@ class CalvinAdapter:
         self.cameras = {camera.name: camera for camera in env.cameras}
         if set(self.cameras) != {"static", "gripper"}:
             raise ValueError("CALVIN requires the native static and gripper cameras")
+        robot = env.robot
+        joint_names = [env.p.getJointInfo(robot.robot_uid, index, physicsClientId=env.cid)[1].decode("utf-8")
+                       for index in robot.arm_joint_ids]
         self.description = EnvironmentDescription(
             arms=[ArmDescription(name="arm", control_frame="world", rotation_radius_m=.15,
+                joint_names=joint_names,
                 grasp_site_description="Native Panda TCP between the longer finger pads; binary opening, 0 closed and 1 open.")],
             cameras=[CameraDescription(name=name, has_depth=depth_enabled) for name in self.cameras],
             control_frequency_hz=float(env.control_freq), max_episode_steps=max_steps,
@@ -54,7 +58,6 @@ class CalvinAdapter:
                       "evaluation_protocol": "single_task", "observation_source": "native_calvin",
                       "image_recording_stride": image_recording_stride(env.control_freq)})
         from evoab.envs.robot_resources import add_robot_resources, urdf_kinematics
-        robot = env.robot
         model = urdf_kinematics(env.scene.data_path / robot.filename)
         model["control"] = {"base_position": list(robot.base_position),
             "base_quaternion_wxyz": [robot.base_orientation[3], *robot.base_orientation[:3]],
@@ -87,6 +90,9 @@ class CalvinAdapter:
         return EnvironmentState(arms={"arm": arm}, state_version=self.steps, native_steps=self.steps,
                                 ended=self.finished or self.success or self.steps >= self.max_steps,
                                 metadata={PROPRIOCEPTION: self.proprioception})
+
+    def measure_state(self) -> StateMeasurement:
+        return StateMeasurement(state=self.read_state(), measured_at=time.time())
 
     def validate_commands(self, commands, mode):
         if mode != "pose":

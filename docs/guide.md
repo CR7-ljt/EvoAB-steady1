@@ -207,6 +207,23 @@ check `recipe.json` and `effective_prompt.md`. Run it with `--recipe ./my_method
 or add a root with `EVOAB_METHODS_DIR`. If it needs something missing, add a component
 ([architecture](architecture.md#extend-evoab)), never special-case the method.
 
+For a prepared episode that supports live robot state, the `scene` capability
+exposes `get_robot_status`. It reads named joint angles in radians, end-effector
+poses with their control frames, normalized gripper openings, and a measurement
+timestamp. It captures no images and advances no action steps. LIBERO,
+LIBERO-PRO, CALVIN, and R1 Lite support the tool. Hardware feedback that fails
+the configured freshness checks returns an error. Use `view_env_state` to read
+a saved record. Generic Gym manifests currently expose recorded observations.
+
+The `move` tool also supports stationary arm and gripper operations. To hold all
+arms, call `move` with optional `steps` and no targets. To grasp or release,
+provide `targets` with the arm name and `gripper: "close"` or
+`gripper: "open"`, leaving out the pose. For example,
+`{"targets":[{"arm":"left","gripper":"open"}],"steps":6}` opens the left
+gripper while holding both arms. The controller resolves held poses at dispatch
+on the R1 Lite hardware service. Existing recipes and SDK calls should replace
+standalone `grasp`, `release`, and `hold` calls with these `move` arguments.
+
 ## Results
 
 Each run writes a directory under `--output-dir`. The append-only

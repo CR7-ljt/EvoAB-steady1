@@ -40,7 +40,7 @@ def validate_gripper_cli(args: Any) -> None:
 GRIPPER_MODULE = ToolModule("gripper",
     lambda session, selection: GripperTools(session.episode, names=selection.tools or gripper.NAMES),
     gripper.tool_policies(), tools=gripper.NAMES, compact_prompt_contributions=RESULT_NOTES,
-    label="Gripper motion", description="Move the registered grasp site, grasp, release and hold.")
+    label="Gripper motion", description="Use move for pose goals, grasp, release and hold.")
 
 #: Modules a Direct gripper environment can assemble; recipes select among them.
 DIRECT_TOOL_MODULES = (SKILLS_MODULE, SCENE_MODULE, GRIPPER_MODULE, EPISODE_MODULE)

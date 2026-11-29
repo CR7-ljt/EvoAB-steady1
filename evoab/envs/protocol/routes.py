@@ -16,6 +16,7 @@ from .contracts import (
     ProtocolError,
     RequestIdentity,
     RequestRejected,
+    StateMeasurement,
     StepRequest,
 )
 from .service import EnvironmentService, ServiceError
@@ -106,6 +107,11 @@ def build_router(service: EnvironmentService | None = None, *,
     @router.get("/records")
     def record(current: Current, index: int = -1):
         return current.record(index)
+
+    @router.get("/state")
+    def measure_state(current: Current, response: Response) -> StateMeasurement:
+        response.headers["Cache-Control"] = "no-store"
+        return current.measure_state()
 
     @router.get("/artifacts/{artifact_id}")
     def artifact(artifact_id: str, current: Current):

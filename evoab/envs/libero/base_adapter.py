@@ -7,7 +7,7 @@ import numpy as np
 from .osc import LiberoOSC
 from evoab.envs.protocol.contracts import (
     ArmCommand, ArmDescription, CameraDescription, EnvironmentDescription,
-    EnvironmentState, PoseCommand, RequestRejected, StepReceipt,
+    EnvironmentState, PoseCommand, RequestRejected, StateMeasurement, StepReceipt,
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation, image_recording_stride
 
@@ -50,6 +50,7 @@ class LiberoAdapter:
         self.outcome = None
         self.description = EnvironmentDescription(
             arms=[ArmDescription(name="arm", control_frame="world", rotation_radius_m=.15,
+                                 joint_names=self.binding.joint_names,
                                  grasp_site_description="Midpoint of the Panda finger pads; opening is normalized 0 closed, 1 open.")],
             cameras=[CameraDescription(name=name,
                 has_depth=depth_enabled and not (name == "agentview" and self.distorted_agentview),
@@ -72,6 +73,9 @@ class LiberoAdapter:
     def read_state(self):
         return EnvironmentState(arms=self.binding.read(self.commands), state_version=self.steps,
                                 native_steps=self.steps, ended=self.ended)
+
+    def measure_state(self) -> StateMeasurement:
+        return StateMeasurement(state=self.read_state(), measured_at=time.time())
 
     def validate_commands(self, commands, mode):
         if mode != "pose":
