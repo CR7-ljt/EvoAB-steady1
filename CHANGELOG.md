@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
+  A uv environment has no `pip`, so a bare `pip` installs into another Python;
+  `python3.11 -m venv` with pip still works.
+
 - Session verification can call a hosted multimodal model API through an EvoAB
   preset for evidence-based verdicts and failure diagnosis.
 
