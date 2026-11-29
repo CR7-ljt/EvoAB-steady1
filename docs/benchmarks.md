@@ -182,3 +182,89 @@ host directories mounted at the same paths; `gpu = true` requests the GPU.
 evoab setup --integration custom --runtime-profile NAME
 evoab run --integration custom --runtime-profile NAME --task TASK …
 ```
+
+## Galaxea R1 Lite in MuJoCo
+
+The [R1 Lite MuJoCo adapter](../evoab/envs/r1_lite/mujoco_sim.py) serves a
+prepared episode through the custom integration. It uses Galaxea's R1 Lite
+URDF and meshes, fixes the base and torso, and exposes both six-joint arms,
+both grippers, and one RGB scene camera. `stack_blocks` is an EvoAB tabletop
+task. Its native outcome requires the red block to rest on the blue block
+after release.
+
+On the remote Linux simulation runner, install Python 3.11 or newer and an
+offscreen OpenGL provider. For example, use `libosmesa6` on Debian or Ubuntu.
+From the EvoAB checkout, run the following in a dedicated Python environment.
+
+```bash
+python -m pip install -e '.[agent]' mujoco==3.3.7
+git clone --filter=blob:none --sparse https://github.com/OpenGalaxea/GalaxeaManipSim.git ../GalaxeaManipSim
+git -C ../GalaxeaManipSim sparse-checkout set galaxea_sim/assets/r1_lite
+git -C ../GalaxeaManipSim checkout --detach abe7f5161eeaa150e6eaffdf443af5df7f23f356
+MUJOCO_GL=osmesa python -m evoab.envs.r1_lite.mujoco_sim \
+  --native-root ../GalaxeaManipSim --task stack_blocks --seed 0 \
+  --run-id r1-lite-seed-0 --output-dir /tmp/r1-lite-seed-0 --port 18790
+```
+
+From a second terminal on the runner, connect EvoAB to the prepared episode.
+Use a fresh episode ID and output directory for each run.
+
+```bash
+evoab run --integration custom --env-url http://127.0.0.1:18790 \
+  --run-id r1-lite-seed-0 --task stack_blocks --recipe tools --model MODEL_PRESET
+```
+
+For acceptance, restart a fresh episode with the same seed and compare its
+initial joint state and scene image. Send a short joint-position command
+through the environment client and verify measured motion and the step
+receipt. Then complete a stacking episode and verify the service archives
+the RGB observations and reports native `task_success: true`.
+
+## Galaxea R1 Lite hardware
+
+The [R1 Lite hardware adapter](../evoab/embody/r1_lite/adapter.py) uses Galaxea's
+ROS 2 Humble pose controller, arm and gripper feedback, and a compressed RGB
+camera. It provides the existing EvoAB
+`move`, `grasp`, `release`, and `hold` tools in a prepared episode. It uses the
+SDK's end-effector origin in one fixed control frame. Keep the torso and
+chassis fixed. See Galaxea's [motion control interface](https://docs.galaxea-dynamics.com/R1Lite/en/docs/2026/software_interface/r1lite_motion_control/)
+and [driver interface](https://docs.galaxea-dynamics.com/R1Lite/en/docs/2026/software_interface/r1lite_driver/).
+
+Run the service on the SDK host. Install EvoAB in its Python 3.11+ environment
+and source the ROS 2 Humble and installed Galaxea SDK overlays in the same
+shell. The service starts a local child under the SDK's Python 3.10 to use
+`rclpy`. Pass `--ros-python` if the sourced SDK uses a different interpreter.
+Bring up the official **pose** controller in SDK target-topic mode and make
+sure it is the controller for both arms. Verify the robot has one command
+source and that the operator can stop it through the hardware controls.
+
+Create a TOML file with the installed `sdk_version`, fixed `frame_id`, and
+`[workspace.left]` and `[workspace.right]` sections. Each section supplies
+`lower_m` and `upper_m` XYZ arrays measured for that arm's clear tabletop
+work area. Set `feedback_frame_id` if the SDK uses a different header label
+for that **same** frame, including an empty label when the frame has been
+verified separately. Override `scene_topic` if the compressed head RGB
+topic differs on the installed SDK. Run a read-only probe first.
+
+```bash
+python -m evoab.embody.r1_lite.server --hardware-config r1-lite.toml --probe
+```
+
+After verifying the measured pose, gripper and RGB feedback and the work
+area, an operator can start a supervised episode.
+
+```bash
+python -m evoab.embody.r1_lite.server --hardware-config r1-lite.toml --enable-motion \
+  --instruction "Your tabletop task" --run-id r1-episode-1 --output-dir runs/r1-episode-1
+
+evoab run --integration r1_lite --env-url http://127.0.0.1:18790 \
+  --run-id r1-episode-1 --recipe tools --model MODEL_PRESET
+```
+
+A successful step receipt confirms publication and fresh measured feedback.
+Higher-level motion tools check pose arrival against that feedback. If
+publication might have occurred and feedback fails, the service reports
+uncertain execution and blocks subsequent motion for the episode. Resolve
+that state at the robot before starting a new episode. SDK topics do not give
+this adapter per-command acknowledgements or a confirmed stop. The adapter
+leaves native task success unknown until an evaluator is provided.

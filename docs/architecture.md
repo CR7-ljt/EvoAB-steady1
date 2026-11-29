@@ -63,10 +63,11 @@ evoab/
 │   └── team/        roles and delegate_<role>
 ├── tools/       System 1: model-visible tools (gripper, scene, skills, episode, hybrid policy, @tool)
 ├── runtime/     scheduling, resource exclusion, background jobs, replanning
-├── envs/        System 0: one adapter per benchmark, plus
+├── envs/        Simulation benchmarks and shared episode integration
 │   ├── protocol/    the environment HTTP protocol (snapshots, receipts)
 │   ├── observation/ observation pipeline and ToolPackage proxy
 │   └── docker/      setup and start of benchmark containers
+├── embody/      physical robot adapters and vendor SDK bindings
 ├── servers/     user-run services: actor (VLA/WAM), perception (SAM3), session verifier
 ├── records/     artifacts, telemetry and events of a run
 ├── apps/        console, Studio, replay and the runs/benchmarks commands (workbench/)
