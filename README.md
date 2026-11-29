@@ -50,12 +50,12 @@ flowchart LR
 
 ## Quickstart
 
-Linux, Python 3.11, Docker and an NVIDIA GPU with the NVIDIA Container Toolkit.
+Linux, [uv](https://docs.astral.sh/uv/), Docker and an NVIDIA GPU with the NVIDIA Container Toolkit.
 
 ```bash
 git clone https://github.com/Elvin-yk/EvoAB.git && cd EvoAB
-python3.11 -m venv .venv && source .venv/bin/activate
-pip install -e '.[agent]'
+uv venv -p 3.11 && source .venv/bin/activate          # uv fetches Python 3.11 if missing
+uv pip install -e '.[agent]'
 
 export MY_API_KEY=...                                  # any OpenAI-compatible endpoint
 evoab models add-provider "My API" --base-url https://host/v1 --key-env MY_API_KEY
@@ -127,7 +127,7 @@ Preparing each environment: [benchmarks](docs/benchmarks.md).
 Work is posted as issues on the [task board](https://github.com/Elvin-yk/EvoAB/issues/11);
 anyone can claim one. Decisions are collected in
 [#42](https://github.com/Elvin-yk/EvoAB/issues/42). Read [AGENTS.md](AGENTS.md),
-develop with `pip install -e '.[dev,agent]'`, and open pull requests against
+develop with `uv pip install -e '.[dev,agent]'`, and open pull requests against
 `main` that link their issue.
 
 ## License

@@ -6,16 +6,20 @@ simulator is in [benchmarks](benchmarks.md).
 
 ## Install
 
-Use Linux with Python 3.11 (3.12 works for the CLI) and Docker to run a benchmark.
+Use Linux with Python 3.11 (3.12 works for the CLI), [uv](https://docs.astral.sh/uv/) and Docker to run a benchmark.
 Methods that use a policy or SAM3 connect to a service you run separately. macOS can view runs and drive remote
 environments.
 
 ```bash
 git clone https://github.com/Elvin-yk/EvoAB.git ~/evoab && cd ~/evoab
-python3.11 -m venv .venv && source .venv/bin/activate
-pip install -e '.[agent]'
+uv venv -p 3.11 && source .venv/bin/activate
+uv pip install -e '.[agent]'
 evoab doctor
 ```
+
+Install uv with `curl -LsSf https://astral.sh/uv/install.sh | sh`; `uv venv -p 3.11`
+downloads Python 3.11 when the machine lacks it. The environment has no `pip`:
+install into it with `uv pip`, since a bare `pip` reaches another Python.
 
 If cloning fails, run `gh auth login` and `gh repo clone Elvin-yk/EvoAB ~/evoab`.
 Extras add harness-side dependencies only (`agent` is required; `benchmarks`,
@@ -28,8 +32,9 @@ restart Docker). Allow about 60 GiB of disk for the benchmark images.
 `evoab benchmarks check` reports anything missing.
 
 **Networks.** If proxy variables break HTTPS to PyPI, install without them
-(`env -u https_proxy -u http_proxy …`); in mainland China add
-`--index-url https://pypi.tuna.tsinghua.edu.cn/simple`. Start Studio with
+(`env -u https_proxy -u http_proxy …`); in mainland China set
+`UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple`, which
+`evoab images pull` also forwards into image builds. Start Studio with
 `env -u all_proxy -u ALL_PROXY` when `all_proxy` is a SOCKS proxy.
 
 **Coding agents installing EvoAB** check `nvidia-smi` and free disk, install as

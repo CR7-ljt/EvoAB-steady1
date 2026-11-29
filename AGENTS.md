@@ -70,9 +70,16 @@ families are examples of this architecture, not a closed list of allowed tools.
 - Preserve command identity, state ownership and receipt reconciliation. A lost
   physical acknowledgement does not justify replaying a motion. Distinguish
   tool completion, agent completion and environment task success.
+- One way to do each thing, in code and in documentation. Do not keep the old
+  way next to the new one: no deprecated aliases, legacy flags, fallback code
+  paths, compatibility shims or "alternatively …" instructions. When a contract
+  changes, update every caller and state the migration in `CHANGELOG.md`; users
+  migrate, the code does not carry the past. Handle failures that can actually
+  happen, explicitly; do not add defensive branches, guards or retries for cases
+  that cannot occur.
 - Use English for code comments, docstrings, model-facing text, and repository
-  documentation. Prefer explicit types and small functions; avoid speculative
-  compatibility layers. Set up with the [guide](docs/guide.md#install).
+  documentation. Prefer explicit types and small functions. Set up with the
+  [guide](docs/guide.md#install).
 - Run relevant validation and report failures/skips honestly. Follow
   [validation](docs/architecture.md#validation) and add focused
   tests for new behavior. CPU checks are not evidence of real-hardware success.
