@@ -136,9 +136,9 @@ The binding uses `active_groups=["arm"]` and delivers the agent-view and wrist
 images in the benchmark's training orientation. Each prediction is a chunk of
 native relative OSC actions. Use the policy recipe's default capabilities for
 mixed control. Initial state index and hash are recorded by the native service.
-For LIBERO-PRO, select `--integration libero_pro`. Managed launches use
-`--runtime-profile` to select the exact suite and `--init-state-index` to select
-the official starting state. The episode instruction comes from the selected
+For LIBERO-PRO, select `--benchmark libero_pro`. The task ID names the exact
+suite (`--task libero_spatial_lan/TASK`) and `--init-state-index` selects the
+official starting state. The episode instruction comes from the selected
 BDDL problem, including language variants.
 
 ## CALVIN
