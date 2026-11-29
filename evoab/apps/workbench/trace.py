@@ -28,6 +28,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from evoab.records.artifacts.trajectory import read_run_records
+
 EXCHANGES = "codex_responses"
 #: Tool namespace under which EvoAB registers its robot tools with Codex.
 ROBOT_NAMESPACE = "mcp__evoab"
@@ -405,7 +407,8 @@ def _frames(run_dir: Path) -> list[dict[str, Any]]:
 
 
 def _stages(run_dir: Path, events: list[dict[str, Any]], spans: list[dict[str, Any]],
-            frames: list[dict[str, Any]], first_request: float | None) -> list[dict[str, Any]]:
+            frames: list[dict[str, Any]], first_request: float | None,
+            result: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Harness stages before the agent's first model request (fixed code, no model involved)."""
     monitor = _read_json(run_dir / "monitor.json") or {}
     deployment = _read_json(run_dir / "deployment.json") or {}
@@ -421,7 +424,7 @@ def _stages(run_dir: Path, events: list[dict[str, Any]], spans: list[dict[str, A
     stages = [
         {"id": "launch", "title": "启动运行", "origin": "code", "at": started,
          "summary": "命令行解析配置，创建运行目录，开始记录。",
-         "detail": {"config": (_read_json(run_dir / "result.json") or {}).get("config")}},
+         "detail": {"config": (result or {}).get("config")}},
         {"id": "deploy", "title": "启动环境服务", "origin": "code", "at": started, "end": service_up,
          "summary": f"在本机启动 {deployment.get('runtime') or '环境'} 服务（{deployment.get('url') or '—'}），"
                     "校验回合身份（套件、任务、种子、初始状态）。",
@@ -522,7 +525,8 @@ def build_trace(run_dir: Path) -> dict[str, Any]:
     events = _jsonl(run_dir / "trajectory.jsonl")
     spans = _spans(run_dir)
     frames = _frames(run_dir)
-    result = _read_json(run_dir / "result.json")
+    run = read_run_records(run_dir, events=events)
+    result = run.result
     monitor = _read_json(run_dir / "monitor.json") or {}
 
     agent, model = _identity(run_dir, result or {}, monitor)
@@ -534,7 +538,7 @@ def build_trace(run_dir: Path) -> dict[str, Any]:
     t0 = monitor.get("started_at") or (rounds[0]["started_at"] if rounds else None)
     end_at = monitor.get("finished_at") or next((e.get("timestamp") for e in reversed(events)
                                                   if e.get("type") == "SessionClosed"), None)
-    ending = _ending(run_dir, result, rounds, calls, monitor.get("max_episode_steps"))
+    ending = _ending(run_dir, result, run.native_outcome or {}, rounds, calls, monitor.get("max_episode_steps"))
     return {
         "agent": agent, "model": model,
         "t0": t0,
@@ -542,7 +546,7 @@ def build_trace(run_dir: Path) -> dict[str, Any]:
         "live": result is None,
         "instruction": monitor.get("instruction"),
         "max_steps": monitor.get("max_episode_steps"),
-        "stages": _stages(run_dir, events, spans, frames, rounds[0]["started_at"] if rounds else None),
+        "stages": _stages(run_dir, events, spans, frames, rounds[0]["started_at"] if rounds else None, result),
         "rounds": rounds,
         "calls": calls,
         "frames": frames,
@@ -728,12 +732,11 @@ def _attach_nested(rounds: list[dict[str, Any]], calls: list[dict[str, Any]],
             call["executor"] = "script"
 
 
-def _ending(run_dir: Path, result: dict[str, Any] | None, rounds: list[dict[str, Any]],
+def _ending(run_dir: Path, result: dict[str, Any] | None, native: dict, rounds: list[dict[str, Any]],
             calls: list[dict[str, Any]], step_limit: int | None) -> dict[str, Any] | None:
     """Why the run ended and what decided the outcome, in plain terms."""
     if result is None:
         return None
-    native = _read_json(run_dir / "native_outcome.json") or {}
     finish = _read_json(run_dir / "finish_request.json") or {}
     finish_call = next((c for c in reversed(calls) if c["name"] == "finish"
                         or any(n["name"] == "finish" for n in c["nested"])), None)
@@ -783,7 +786,7 @@ def _ending(run_dir: Path, result: dict[str, Any] | None, rounds: list[dict[str,
 
 def round_detail(run_dir: Path, index: int) -> dict[str, Any]:
     """Everything sent and received in one round, untruncated."""
-    if _identity(run_dir, _read_json(run_dir / "result.json") or {}, {})[0] == "native":
+    if _identity(run_dir, read_run_records(run_dir).result or {}, {})[0] == "native":
         rows = _jsonl(run_dir / "agent/rounds.jsonl")
         if not 0 <= index < len(rows):
             raise IndexError(index)

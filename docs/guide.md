@@ -209,9 +209,14 @@ or add a root with `EVOAB_METHODS_DIR`. If it needs something missing, add a com
 
 ## Results
 
-Each run writes a directory under `--output-dir`: `result.json` (configuration,
-recipe, outcome), `recipe.json`, `effective_prompt.md` and `tools.json` (exactly
-what the agent saw), `trajectory.jsonl`, content-addressed `images/` and
+Each run writes a directory under `--output-dir`. The append-only
+`trajectory.jsonl` holds run events, the native outcome, the run summary, and
+the verification verdict when enabled. Each new record begins with a readable
+English `label`, such as `Tool · move · Receipt` or `Verification Result`.
+The `type` field identifies the event schema. For `AgentActivity`, the original
+activity title is stored as `activity_label` in new records. Older runs may
+store it in `label`. The directory also contains `recipe.json`,
+`effective_prompt.md` and `tools.json` (the agent's prompt and tools), content-addressed `images/` and
 `artifacts/`, `roles/NNN_<role>/` for delegations and `direct/` for action-chunk
 requests. `evoab replay ./runs` replays saved runs in the browser without a model.
 
@@ -230,11 +235,11 @@ its environment service publishes recorded image paths. For a wheel-based
 runtime, rebuild with the updated wheel. Each `observation_sampled` row in `trajectory.jsonl` identifies its
 native step, capture time, snapshot manifest and per-camera PNG paths.
 
-The stub exercises queueing, file access, atomic persistence and completion
+The stub exercises queueing, file access, durable append and completion
 acknowledgement. Its `verification.backend` is `stub` and its placeholder
 verdict is `insufficient_evidence`. The native evaluator supplies the task
 score. `--verifier-timeout-s` defaults to 30 seconds. When completion cannot
-be confirmed, the run reports a nonzero exit code. Inspect `result.json` for
+be confirmed, the run reports a nonzero exit code. Inspect `trajectory.jsonl` for
 the latest persisted verification status. A queued job can finish after the
 request times out.
 
@@ -256,7 +261,7 @@ next. The final request produces the verdict. By default each request carries
 up to four groups and twelve images. Adjust the per-request limits with
 `--max-camera-groups` and `--images-per-request`. The worker splits large
 groups across requests so every view is included.
-It writes the verdict and cited trajectory references to `result.json`.
+It appends the verdict and cited event references to `trajectory.jsonl`.
 The model can return an empty list of event citations. The worker still records
 the diagnosis with a reference to the native verdict and acknowledges completion.
 A boolean native verdict determines the score. When `task_success` is null or
