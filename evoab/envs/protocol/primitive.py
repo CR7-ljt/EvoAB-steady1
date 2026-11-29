@@ -9,12 +9,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from evoab.envs.protocol.contracts import (
     ActionCommand,
+    ArmCommand,
     EnvironmentState,
+    HoldTarget,
     JointCommand,
     NativeCommand,
     PathCommand,
     PoseCommand,
     RequestRejected,
+    StepReceipt,
 )
 
 from .backend import EnvironmentBackend
@@ -37,7 +40,7 @@ class PrimitiveExecutor:
     def step(self, command: ActionCommand) -> dict:
         """Execute exactly one pose, joint, native or whole-path command."""
         if isinstance(command, PoseCommand):
-            receipt = self.backend.step_pose(command)
+            receipt = self._step_pose(command)
         elif isinstance(command, JointCommand):
             receipt = self.backend.step_joints(command)
         elif isinstance(command, NativeCommand):
@@ -60,5 +63,21 @@ class PrimitiveExecutor:
             "requires_operator_recovery": receipt.requires_operator_recovery,
             "command": command.model_dump(mode="json"),
         }
+
+    def _step_pose(self, command: PoseCommand) -> StepReceipt:
+        holds = {name: arm for name, arm in command.arms.items() if isinstance(arm, HoldTarget)}
+        if not holds:
+            return self.backend.step_pose(command)
+        if native_hold := getattr(self.backend, "step_pose_with_hold", None):
+            return native_hold(command)
+        state = self.backend.read_state()
+        arms = dict(command.arms)
+        for name, hold in holds.items():
+            if name not in state.arms:
+                raise RequestRejected(f"Unknown arm {name!r}")
+            arm = state.arms[name]
+            arms[name] = ArmCommand(pose=arm.control_pose,
+                                    gripper=arm.gripper_command if hold.gripper is None else hold.gripper)
+        return self.backend.step_pose(PoseCommand(arms=arms, solver=command.solver))
 
 __all__ = ["PrimitiveExecutor"]

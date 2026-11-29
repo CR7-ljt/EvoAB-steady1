@@ -21,11 +21,13 @@ from evoab.envs.protocol.contracts import (
     EnvironmentDescription,
     EnvironmentState,
     FiniteFloat,
+    HoldTarget,
     JointCommand,
     NativeCommand,
     Pose,
     PoseCommand,
     RequestRejected,
+    StateMeasurement,
     StepReceipt,
     Vector3,
 )
@@ -119,6 +121,7 @@ class R1LiteHardware:
         self.outcome: dict | None = None
         self.feedback = self._read()
         self.gripper_targets = {side: arm.gripper_mm / 100 for side, arm in self.feedback.arms.items()}
+        self._sent_grippers: set[str] = set()
         # The planner uses the same bounds as the hardware adapter for individual waypoints.
         radius = max(0.1, config.max_step_m / config.max_step_rad)
         self.description = EnvironmentDescription(
@@ -174,7 +177,7 @@ class R1LiteHardware:
     def _read(self, *, image: bool = False) -> Feedback:
         return self._decode(self.transport.request("read", image=image))
 
-    def _state(self) -> EnvironmentState:
+    def _state(self, feedback: Feedback | None = None) -> EnvironmentState:
         return EnvironmentState(
             arms={
                 side: ArmState(
@@ -184,18 +187,22 @@ class R1LiteHardware:
                     gripper_command=self.gripper_targets[side],
                     metadata={"gripper_opening_measured": True},
                 )
-                for side, arm in self.feedback.arms.items()
+                for side, arm in (feedback or self.feedback).arms.items()
             },
             state_version=self.state_version,
             native_steps=self.steps,
             ended=self.ended,
-            metadata={"motion_fault": self.fault, "feedback_stale": True} if self.fault else {},
+            metadata={"motion_fault": self.fault, "feedback_stale": feedback is None} if self.fault else {},
         )
 
     def read_state(self) -> EnvironmentState:
         # The service reads the measurement paired with a receipt. Capture and
         # command preflight explicitly acquire fresh feedback.
         return self._state()
+
+    def measure_state(self) -> StateMeasurement:
+        feedback = self._read()
+        return StateMeasurement(state=self._state(feedback), measured_at=feedback.captured_at)
 
     def validate_commands(self, commands: list[ActionCommand], mode: str) -> None:
         if mode != "pose":
@@ -205,6 +212,8 @@ class R1LiteHardware:
                     or set(command.arms) != set(ARMS)):
                 raise RequestRejected("Supply exactly one native pose target per arm")
             for side, target in command.arms.items():
+                if isinstance(target, HoldTarget):
+                    continue
                 if not isinstance(target, ArmCommand):
                     raise RequestRejected("Joint targets are unavailable in SDK pose control mode")
                 if not self.config.workspace[side].contains(target.pose.position):
@@ -218,18 +227,26 @@ class R1LiteHardware:
             self.feedback = self._read()
         except (RuntimeError, ValueError, OSError) as error:
             raise RequestRejected(f"Fresh robot state is unavailable: {error}") from error
-        payload = {}
+        payload, held_poses = {}, {}
         for side, target in command.arms.items():
             measured = self.feedback.arms[side].pose
-            pose = target.pose
+            if isinstance(target, HoldTarget):
+                pose = measured
+                held_poses[side] = pose.model_dump(mode="json")
+                gripper = self.gripper_targets[side] if target.gripper is None else target.gripper
+                first_gripper_request = target.gripper is not None and side not in self._sent_grippers
+            else:
+                pose, gripper = target.pose, target.gripper
+                first_gripper_request = False
             if (not self.config.workspace[side].contains(measured.position)
                     or math.dist(pose.position, measured.position) > self.config.max_step_m
                     or angular_distance(measured, pose) > self.config.max_step_rad):
                 raise RequestRejected(f"{side} measured or requested pose exceeds the control limits")
             payload[side] = {
                 "pose": pose.model_dump(mode="json"),
-                "gripper": target.gripper,
-                "send_gripper": not math.isclose(target.gripper, self.gripper_targets[side], abs_tol=1e-9),
+                "gripper": gripper,
+                "send_gripper": first_gripper_request or not math.isclose(
+                    gripper, self.gripper_targets[side], abs_tol=1e-9),
             }
 
         try:
@@ -247,10 +264,16 @@ class R1LiteHardware:
                 requires_operator_recovery=True,
             )
         self.feedback = feedback
-        self.gripper_targets = {side: target.gripper for side, target in command.arms.items()}
+        self.gripper_targets = {side: target["gripper"] for side, target in payload.items()}
+        self._sent_grippers.update(side for side, target in payload.items() if target["send_gripper"])
         self.steps += 1
         self.state_version += 1
-        return StepReceipt(accepted=True, state=self._state(), diagnostics={"sdk_feedback": "post_dispatch"})
+        diagnostics = {"sdk_feedback": "post_dispatch"}
+        if held_poses:
+            diagnostics["held_poses_at_dispatch"] = held_poses
+        return StepReceipt(accepted=True, state=self._state(), diagnostics=diagnostics)
+
+    step_pose_with_hold = step_pose
 
     def step_joints(self, command: JointCommand) -> StepReceipt:
         raise RequestRejected("Joint targets are unavailable in SDK pose control mode")

@@ -20,6 +20,7 @@ from evoab.envs.protocol.contracts import (
     ProtocolError,
     RequestEnvelope,
     RequestIdentity,
+    StateMeasurement,
     StepRequest,
 )
 from evoab.servers.errors import HttpCallError
@@ -110,6 +111,9 @@ class EnvironmentClient:
         if type(index) is not int or index < -1:
             raise ValueError("record index must be -1 or nonnegative")
         return self._get(f"records?index={index}")
+
+    def measure_state(self) -> StateMeasurement:
+        return StateMeasurement.model_validate(self._get("state"))
 
     def sampled_images(self, start: int) -> list[dict]:
         return self._get(f"samples?start={start}")["samples"]

@@ -17,9 +17,12 @@ from evoab.envs.protocol.contracts import (
     CaptureRequest,
     EpisodeInfo,
     FinishRequest,
+    HOLD_CURRENT_POSE,
+    LIVE_ROBOT_STATE,
     PreviewRequest,
     RequestIdentity,
     RequestRejected,
+    StateMeasurement,
     StepRequest,
 )
 from evoab.envs.protocol.primitive import PrimitiveExecutor
@@ -48,6 +51,11 @@ class EnvironmentService:
     def __init__(self, backend: EnvironmentBackend, info: EpisodeInfo, artifacts, snapshots=None):
         self.backend, self.artifacts = backend, artifacts
         self._info = info.model_copy(deep=True)
+        if "pose" in self._info.capabilities and HOLD_CURRENT_POSE not in self._info.capabilities:
+            self._info.capabilities.append(HOLD_CURRENT_POSE)
+        self._measure_state: Callable[[], StateMeasurement] | None = getattr(backend, "measure_state", None)
+        if self._measure_state is not None and LIVE_ROBOT_STATE not in self._info.capabilities:
+            self._info.capabilities.append(LIVE_ROBOT_STATE)
         # Publish integration-owned static resources before any host exposes episode info.
         # This also covers prepared/batched hosts that do not use the standalone server.
         metadata = self._info.environment.metadata
@@ -112,6 +120,19 @@ class EnvironmentService:
 
     def record(self, index: int = -1) -> dict:
         return self.snapshots.record(index)
+
+    def measure_state(self) -> StateMeasurement:
+        """Read live measurements without creating a snapshot or action receipt."""
+        if self._measure_state is None:
+            raise ServiceError("unsupported_capability", "Live robot state is unavailable", status=404)
+        with self._motion_lock:
+            if self._closed:
+                raise ServiceError("episode_closed", "The episode is closed")
+            try:
+                return self._measure_state()
+            except (OSError, RuntimeError, ValueError) as error:
+                raise ServiceError("state_unavailable", f"Could not measure robot state: {error}",
+                                   status=503) from error
 
     def request_status(self, request_id: str) -> dict:
         with self._state_lock:

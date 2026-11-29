@@ -12,7 +12,7 @@ import numpy as np
 
 from evoab.envs.protocol.contracts import (
     ActionCommand, ArmControlCapabilities, ArmDescription, ArmState, CameraDescription, EnvironmentDescription,
-    EnvironmentState, JointCommand, JointTarget, Pose, PoseCommand, RequestRejected, StepReceipt,
+    EnvironmentState, JointCommand, JointTarget, Pose, PoseCommand, RequestRejected, StateMeasurement, StepReceipt,
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 from evoab.envs.simulation import serve_episode, server_parser, source_root
@@ -172,6 +172,10 @@ class R1Lite:
                 gripper_command=float(np.clip(np.mean(self.data.ctrl[arm.finger_drives] / FINGER_TRAVEL), 0, 1)),
             )
         return EnvironmentState(arms=arms, state_version=self.steps, native_steps=self.steps, ended=self.ended)
+
+    def measure_state(self) -> StateMeasurement:
+        state = self.read_state()
+        return StateMeasurement(state=state, measured_at=time.time())
 
     def validate_commands(self, commands: list[ActionCommand], mode: str) -> None:
         if mode not in ("pose", "joints"):

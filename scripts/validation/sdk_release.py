@@ -94,8 +94,8 @@ assert mixed.act == ('tools', 'code', 'action') and mixed.direct_config.represen
 assert resolved.tool_modules == ('skills', 'scene', 'gripper', 'episode')
 clean = SessionConfig(benchmark='libero_pro', env_url='http://127.0.0.1:18760', recipe='tools', recipe_overrides={
     'roles.main.style': 'compact', 'execution.return_mode': 'immediate', 'roles.main.capabilities': [
-        {'id': 'gripper', 'tools': ['move', 'hold']}, {'id': 'scene', 'tools': ['capture_scene']}, 'episode']}).resolve()
-assert clean.selected_tools == ('move', 'hold', 'capture_scene', 'finish')
+        {'id': 'gripper', 'tools': ['move']}, {'id': 'scene', 'tools': ['capture_scene']}, 'episode']}).resolve()
+assert clean.selected_tools == ('move', 'capture_scene', 'finish')
 hybrid = SessionConfig(benchmark='calvin', env_url='http://127.0.0.1:18760',
     recipe='tools', action_model_url='http://127.0.0.1:18769',
     benchmark_options={'action_model_checkpoint_sha256': 'a' * 64},

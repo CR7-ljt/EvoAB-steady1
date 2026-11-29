@@ -14,7 +14,7 @@ environment's ``motion_execution`` metadata selects one of two modes:
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 import numpy as np
@@ -23,6 +23,8 @@ from evoab.envs.protocol.contracts import (
     GoalRegionRequest,
     ArmCommand,
     EnvironmentState,
+    HOLD_CURRENT_POSE,
+    HoldTarget,
     JointCommand,
     JointTarget,
     NativeCommand,
@@ -34,10 +36,9 @@ from evoab.envs.protocol.contracts import (
     StepRequest,
 )
 from evoab.tools.gripper.contracts import (
-    GripperRequest,
-    HoldRequest,
     MotionParameters,
     MoveRequest,
+    StationaryRequest,
     motion_profiles,
 )
 from evoab.tools.gripper.pose import (
@@ -228,11 +229,16 @@ class MotionExecutor:
             raise RuntimeError("Environment state does not match its arm description")
         return state
 
-    def _held(self, state: EnvironmentState) -> dict[str, ArmCommand]:
-        return {
-            name: ArmCommand(pose=arm.control_pose, gripper=arm.gripper_command)
-            for name, arm in state.arms.items()
-        }
+    def _held(self, state: EnvironmentState, grippers: Mapping[str, float] | None = None,
+              *, moving: Collection[str] = ()) -> dict[str, ArmCommand | JointTarget | HoldTarget]:
+        grippers = grippers or {}
+        held = {name: arm for name, arm in state.arms.items() if name not in moving}
+        if getattr(self.backend, "supports_pose_hold", False):
+            return {name: HoldTarget(hold_current=True, gripper=grippers.get(name)) for name in held}
+        if held and self.backend.description.metadata.get("physical_hardware"):
+            raise RequestRejected("The hardware service must support holding the current pose at dispatch")
+        return {name: ArmCommand(pose=arm.control_pose, gripper=grippers.get(name, arm.gripper_command))
+                for name, arm in held.items()}
 
     def _held_joints(self, state: EnvironmentState, grippers: dict[str, float] | None = None) -> dict[str, JointTarget]:
         """Every arm at its measured joints; only the named grippers change."""
@@ -271,11 +277,13 @@ class MotionExecutor:
             self.on_step(receipt.state)
         return receipt
 
-    def _motion(self, before: EnvironmentState, after: EnvironmentState, active: set[str]) -> tuple[dict, list[str]]:
+    def _motion(self, before: EnvironmentState, receipt: StepReceipt, active: set[str]) -> tuple[dict, list[str]]:
         motions, unsafe = {}, []
+        held = receipt.diagnostics.get("held_poses_at_dispatch", {})
         for name in self.arms:
-            old = _pose_values(before.arms[name].control_pose)
-            new = _pose_values(after.arms[name].control_pose)
+            start = Pose.model_validate(held[name]) if name in held else before.arms[name].control_pose
+            old = _pose_values(start)
+            new = _pose_values(receipt.state.arms[name].control_pose)
             moved = float(np.linalg.norm(new[:3] - old[:3]))
             rotated = quaternion_distance(new[3:], old[3:])
             motions[name] = {"translation_m": moved, "rotation_rad": rotated}
@@ -314,7 +322,7 @@ class MotionExecutor:
             if state.ended:
                 reason = "native_end"
                 break
-            command_arms = self._held(start)
+            command_arms = self._held(start, moving=participants)
             waypoints = {name: tracker.waypoint() for name, tracker in trackers.items()}
             command_arms.update({
                 name: ArmCommand(pose=_pose(waypoint), gripper=trackers[name].gripper)
@@ -327,7 +335,7 @@ class MotionExecutor:
                 ik_statistics.update(arm.get("recovery", {}).get("stats", {}))
             if not receipt.accepted:
                 reason, evidence = _refusal_reason(receipt), _rejection_evidence(receipt.diagnostics)
-                motion, unsafe = self._motion(state, receipt.state, set(participants))
+                motion, unsafe = self._motion(state, receipt, set(participants))
                 state = receipt.state
                 # Rejection advances no command, but pooled physics may change observations.
                 # Refresh measurements without counting an attempt as tracking progress.
@@ -363,7 +371,7 @@ class MotionExecutor:
                         reason, evidence = "max_steps", None
                         continue
                 break
-            motion, unsafe = self._motion(state, receipt.state, set(participants))
+            motion, unsafe = self._motion(state, receipt, set(participants))
             state = receipt.state
             executed += 1
             failures = {}
@@ -509,9 +517,16 @@ class MotionExecutor:
             "stop_evidence": evidence, "no_execution": executed == 0,
         }
 
+    def stationary(self, request: StationaryRequest) -> dict:
+        self._participants(request.arms)
+        steps, grippers = request.steps, request.grippers
+        run = self._stationary_wholepath if self.wholepath else self._stationary
+        feedback = run(steps, grippers)
+        for name in request.closing_arms:
+            feedback["arms"][name]["closing_command"] = True
+        return feedback
+
     def _stationary(self, steps: int, grippers: dict[str, float]) -> dict:
-        if self.wholepath:
-            return self._stationary_wholepath(steps, grippers)
         start = state = self._state()
         metadata = self.backend.description.metadata
         openings = {name: tracker for name, value in grippers.items()
@@ -525,15 +540,12 @@ class MotionExecutor:
             if state.ended:
                 reason = "native_end"
                 break
-            arms = self._held(state)
-            for name, opening in grippers.items():
-                arms[name] = ArmCommand(pose=arms[name].pose, gripper=opening)
-            receipt = self._advance(PoseCommand(arms=arms))
+            receipt = self._advance(PoseCommand(arms=self._held(state, grippers)))
             if receipt.accepted or receipt.execution_outcome in {"partial", "unknown"}:
                 no_execution = False
             if not receipt.accepted:
                 reason, evidence = _refusal_reason(receipt), _rejection_evidence(receipt.diagnostics)
-                motion, unsafe = self._motion(state, receipt.state, set())
+                motion, unsafe = self._motion(state, receipt, set())
                 state = receipt.state
                 for name, opening in openings.items():
                     opening.update(state.arms[name], advanced=False)
@@ -543,7 +555,7 @@ class MotionExecutor:
                     reason, evidence = "unsafe_motion", {"arms": motion, "unsafe_arms": unsafe,
                                                         "rejection": evidence}
                 break
-            motion, unsafe = self._motion(state, receipt.state, set())
+            motion, unsafe = self._motion(state, receipt, set())
             state = receipt.state
             executed += 1
             for name, opening in openings.items():
@@ -566,25 +578,6 @@ class MotionExecutor:
         }
         return feedback
 
-    def gripper(self, request: GripperRequest) -> dict:
-        participants = self._participants(request.arms)
-        target = 0.0 if request.action == "grasp" else 1.0
-        if not set(request.openings) <= set(participants) or any(not 0 <= value <= 1 for value in request.openings.values()):
-            raise RequestRejected("Invalid gripper targets")
-        if request.action == "grasp" and request.openings:
-            raise RequestRejected("grasp preserves the native closing preload")
-        targets = {name: request.openings.get(name, target) for name in participants}
-        feedback = self._stationary(request.steps, targets)
-        feedback["action"] = request.action
-        return feedback
-
-    def hold(self, request: HoldRequest) -> dict:
-        feedback = self._stationary(request.steps, {})
-        feedback["action"] = "hold"
-        return feedback
-
-
-
 class ClientPrimitiveBackend:
     """Adapt ``EnvironmentClient`` to the motion program's step interface.
 
@@ -600,6 +593,7 @@ class ClientPrimitiveBackend:
         if client.info is None:
             raise RuntimeError("EnvironmentClient.connect() must precede motion tools")
         self.description = client.info.environment
+        self.supports_pose_hold = HOLD_CURRENT_POSE in client.info.capabilities
         self._state = state.model_copy(deep=True) if state is not None else None
         self.last_reply = None
         self.on_reply = on_reply

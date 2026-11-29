@@ -29,7 +29,7 @@ Two rules hold everywhere:
    `run_program`), and `action` (the model itself emits action chunks). Acting
    only through `action` is the stateless Direct loop; next to `tools` or `code`,
    the chunk is one more call in the agent's session. There is no fourth way.
-2. **Everything else is a tool.** Motion primitives (`move`, `grasp`), perception
+2. **Everything else is a tool.** Motion and gripper control (`move`), perception
    (`locate`) and **policies** are tools reached through `tools` or `code`; motion
    tools are not "direct control". A policy (a VLA, a world-action
    model, a scripted or learned controller) maps observations and an instruction
@@ -105,7 +105,7 @@ checked against:
 
   | Module | Tools | Options |
   |---|---|---|
-  | `gripper` | `move`, `grasp`, `release`, `hold` | |
+  | `gripper` | `move` | Pose goals, grasp, release, and hold |
   | `scene` | `view_env_state`, `capture_scene`, `locate` | `segmentation` (SAM3) |
   | `skills` | `list_skills`, `read_skill`, optional `write_skill` | `write` |
   | `episode` | `finish` | |
@@ -134,10 +134,17 @@ capability is tracked in [#12](https://github.com/Elvin-yk/EvoAB/issues/12).
 Environments are HTTP services (`envs/protocol/`, protocol v4). The
 environment owns native state, immutable snapshots, one primitive step at a time
 and execution receipts. Tools compose those steps into higher-level actions and
-check stopping conditions; there are no server-side `move` or `grasp` routes.
+check stopping conditions; the service exposes one primitive step per request.
 
 - **Snapshots** bind images, calibration and robot state; `locate` reads a
   snapshot, so it can run while the arm moves.
+- **Live state** is an optional adapter operation advertised as
+  `live_robot_state`. `GET /state` serializes the measurement with the episode's
+  execution lock. It leaves the snapshot store, action sequence and receipts intact.
+- **Pose holds** use an explicit per-arm intent on the pose-step protocol.
+  The service resolves it from measured state, and the R1 Lite hardware
+  adapter resolves it from the same feedback used to check motion bounds
+  immediately before publishing the command.
 - **Receipts** settle every command. A lost acknowledgement is reconciled, never
   replayed. Model-request retries never authorize physical retries.
 - **Metadata** in the environment description adjusts shared tools without new

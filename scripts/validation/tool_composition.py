@@ -30,7 +30,7 @@ from evoab.tools.toolkit import ToolOutput
 INTEGRATIONS = ("libero", "libero_pro", "calvin")
 HYBRID = ("calvin", "libero", "libero_pro")
 BASE_TOOLS = {"list_skills", "read_skill", "view_env_state", "capture_scene",
-              "locate", "move", "grasp", "release", "hold", "finish"}
+              "locate", "move", "finish"}
 JOBS = set(TOOL_GROUPS["@jobs"])
 
 
@@ -125,7 +125,7 @@ def assembled(configuration, directory, *, command="run", binding_error=False, c
     with ExitStack() as stack:
         stack.enter_context(patch("evoab.envs.prepared_episode.EnvironmentClient",
                                   return_value=environment))
-        stack.enter_context(patch("evoab.tools.gripper.provider.GripperTools.hold",
+        stack.enter_context(patch("evoab.tools.gripper.provider.GripperTools.move",
                                   return_value=ToolOutput(extra={"held": True})))
         actor_mock = stack.enter_context(patch("evoab.envs.hybrid.ActorClient",
                                               side_effect=actor))
@@ -218,7 +218,7 @@ class CompositionChecks(unittest.TestCase):
                                 self.assertEqual(bridge.get_tool_schemas(), assembly.executor.get_tool_schemas())
                                 bridge.close()
                                 # Keep actual gripper policies and scheduling; replace only physical work.
-                                result = assembly.executor.call("hold", {"steps": 1})
+                                result = assembly.executor.call("move", {"steps": 1})
                                 if mode == "immediate":
                                     self.assertEqual(result.status, "completed")
                                     self.assertTrue(result.output.success)
@@ -263,8 +263,8 @@ class CompositionChecks(unittest.TestCase):
             "    return str(robot.view_env_state(cameras=['missing']))\n"
             "@tool\n"
             "def settle(robot, steps: int) -> dict:\n"
-            "    \"\"\"Hold the arm for some steps through the physical hold tool.\"\"\"\n"
-            "    return {'held': robot.hold(steps=steps)['success']}\n")
+            "    \"\"\"Hold the arm for some steps through the move tool.\"\"\"\n"
+            "    return {'held': robot.move(steps=steps)['success']}\n")
         capabilities = [{"id": "scene"}, {"id": "gripper"}, {"id": "episode"},
                         {"id": "user_tools", "options": {"file": str(file)}}]
         cfg = config(tool_return_mode="immediate", overrides={"roles.main.capabilities": capabilities})
@@ -312,7 +312,7 @@ class CompositionChecks(unittest.TestCase):
             args = resolve_settings(parser.parse_args(argv), spec, agent_enabled=False)
             self.assertEqual((args.recipe_id, args.tool_style, args.tool_return_mode), ("clean", "compact", "immediate"))
             self.assertEqual(args.max_turns, 7)
-            self.assertEqual(args.selected_tools, ("move", "hold", "capture_scene", "finish"))
+            self.assertEqual(args.selected_tools, ("move", "capture_scene", "finish"))
         self.assertFalse({"isaacsim", "mujoco", "torch"} & set(sys.modules))
 
     def test_observation_and_skill_writing_remain_optional(self):
@@ -431,13 +431,13 @@ class CompositionChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "require action in act"):
             config(overrides={"roles.main.action": {"horizon": [1, 4]}}).resolve()
 
-    def test_clean_method_is_the_compact_four_tool_contract(self):
+    def test_clean_method_is_the_compact_three_tool_contract(self):
         observation = patch("evoab.envs.prepared_episode.Episode.observation", return_value={})
         images = patch("evoab.tools.scene.perception.snapshot_images", return_value=[])
         metadata = patch("evoab.tools.scene.perception.snapshot_metadata", return_value={"snapshot_id": "fixture"})
         with observation, images, metadata, \
                 assembled(config(profile="clean"), self.directory, calibrated=False) as (assembly, *_):
-            self.assertEqual(surface(assembly), {"move", "hold", "capture_scene", "finish"})
+            self.assertEqual(surface(assembly), {"move", "capture_scene", "finish"})
             prompt = assembly.build_prompt("Fixture").flatten()
             self.assertIn("Clean result format", prompt)
             self.assertTrue((self.directory / "initial_observation.json").is_file())

@@ -108,7 +108,7 @@ function teamPresets(role, groups) {
     "观察与规划": [...(groups.skills || []), ...(groups.scene || []), "finish"],
   } : {
     "常用工具": ordinary([...(groups.scene || []), ...(groups.gripper || []), ...groups.jobs]),
-    "基础执行": ["capture_scene", "move", "grasp", "release", "hold"],
+    "基础执行": ["capture_scene", "move"],
     "Direct 执行": ["capture_scene", DIRECT_TOOL],
   };
   return Object.fromEntries(Object.entries(presets)

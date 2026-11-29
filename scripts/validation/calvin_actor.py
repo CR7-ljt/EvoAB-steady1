@@ -55,6 +55,9 @@ class NativeFixture:
     def getJointStates(self, robot, joints, **kwargs):
         return [(0.,)] * len(joints)
 
+    def getJointInfo(self, robot, joint, **kwargs):
+        return joint, f"panda_joint{joint + 1}".encode()
+
     def observation(self):
         step = len(self.actions)
         return {"rgb_obs": {"rgb_static": np.full((200, 200, 3), step, np.uint8),

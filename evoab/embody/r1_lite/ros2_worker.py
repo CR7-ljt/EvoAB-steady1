@@ -80,7 +80,8 @@ class SDK:
                 "joints": list(joints.position[:6]),
                 "gripper_mm": grip.position[0],
             }
-        stamp = min(self.samples["pose", side][0] for side in ARMS)
+        stamp = min(self.samples[field, side][0]
+                    for side in ARMS for field in ("pose", "joints", "gripper"))
         data = {"arms": arms, "captured_at": stamp / 1e9}
         if image:
             stamp, frame = self.samples["scene", None]

@@ -99,7 +99,7 @@ line by line, and `CARD.md`), and a recipe can enable any combination:
 Everything else is a recipe option over these three: a VLA policy as a tool
 ([`policy.yaml`](examples/recipes/policy.yaml)), programs kept across episodes
 as in RAX ([`code_iterate.yaml`](examples/recipes/code_iterate.yaml)), a
-four-tool baseline ([`clean.yaml`](examples/recipes/clean.yaml)), all three ways
+three-tool baseline ([`clean.yaml`](examples/recipes/clean.yaml)), all three ways
 in one session ([`all.yaml`](examples/recipes/all.yaml)), or several roles that
 delegate to each other. More reproductions are on the
 [method roadmap](https://github.com/Elvin-yk/EvoAB/issues/34).

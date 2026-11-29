@@ -241,8 +241,8 @@ the RGB observations and reports native `task_success: true`.
 
 The [R1 Lite hardware adapter](../evoab/embody/r1_lite/adapter.py) uses Galaxea's
 ROS 2 Humble pose controller, arm and gripper feedback, and a compressed RGB
-camera. It provides the existing EvoAB
-`move`, `grasp`, `release`, and `hold` tools in a prepared episode. It uses the
+camera. In a prepared episode, the EvoAB `move` tool controls arm pose and
+supports grasping, releasing, and holding in place. It uses the
 SDK's end-effector origin in one fixed control frame. Keep the torso and
 chassis fixed. See Galaxea's [motion control interface](https://docs.galaxea-dynamics.com/R1Lite/en/docs/2026/software_interface/r1lite_motion_control/)
 and [driver interface](https://docs.galaxea-dynamics.com/R1Lite/en/docs/2026/software_interface/r1lite_driver/).
