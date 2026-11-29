@@ -29,6 +29,18 @@ class IntegrationOptions(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+@dataclass(frozen=True)
+class Suite:
+    """A named group of a benchmark's tasks; its task IDs are ``SUITE/TASK``.
+
+    Which suites exist is decided by the benchmark image's task catalog; a
+    benchmark declares suites only to order them and say what each one tests.
+    """
+
+    name: str
+    summary: str = ""
+
+
 @dataclass
 class IntegrationSpec:
     """Static integration configuration and its single session entry point."""
@@ -47,6 +59,8 @@ class IntegrationSpec:
     requires_env_url: bool = True
     deployment_module: str | None = None
     config_model: type[IntegrationOptions] = IntegrationOptions
+    # Optional suite descriptions in display order (``evoab benchmarks tasks``); none for flat benchmarks.
+    suites: tuple[Suite, ...] = ()
 
 
 @dataclass(frozen=True)
