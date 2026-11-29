@@ -1,8 +1,8 @@
 # Benchmarks
 
-How to prepare each environment. EvoAB supports only benchmarks with a
-published, ready-to-pull simulator image, so preparing one never builds a
-simulator. Running methods on a prepared environment is in
+How to prepare each environment. Managed deployments use a published,
+ready-to-pull simulator image. The R1 Lite simulator is started as a separate
+prepared service. Running methods on a prepared environment is in
 the [guide](guide.md#run-from-the-command-line); adding a new environment is in
 [architecture](architecture.md#extend-evoab).
 
@@ -11,6 +11,7 @@ the [guide](guide.md#run-from-the-command-line); adding a new environment is in
 | `libero` | Original LIBERO | Public | Motion, policy (StarVLA) | Spatial, Object, Goal, Long, 90 |
 | `libero_pro` | LIBERO-PRO suites | Public | Motion, policy (StarVLA) | `_env`, `_object`, `_swap`, `_task`, `_lan` variants |
 | `calvin` | CALVIN Panda | Public | Motion, policy (StarVLA) | One task per episode |
+| `r1_lite_mujoco` | Galaxea R1 Lite in MuJoCo | Prepared service | Motion | [Start the simulator service](#galaxea-r1-lite-in-mujoco) |
 | `NAME` (custom) | Your Gym-style benchmark | Your image | Motion | See [custom benchmarks](#custom-benchmarks) |
 
 ## Simulation image recording
@@ -203,7 +204,7 @@ evoab run --benchmark NAME --task TASK …
 ## Galaxea R1 Lite in MuJoCo
 
 The [R1 Lite MuJoCo adapter](../evoab/envs/r1_lite/mujoco_sim.py) serves a
-prepared episode through the custom integration. It uses Galaxea's R1 Lite
+prepared episode for the `r1_lite_mujoco` benchmark. It uses Galaxea's R1 Lite
 URDF and meshes, fixes the base and torso, and exposes both six-joint arms,
 both grippers, and one RGB scene camera. `stack_blocks` is an EvoAB tabletop
 task. Its native outcome requires the red block to rest on the blue block
@@ -227,7 +228,7 @@ From a second terminal on the runner, connect EvoAB to the prepared episode.
 Use a fresh episode ID and output directory for each run.
 
 ```bash
-evoab run --integration custom --env-url http://127.0.0.1:18790 \
+evoab run --benchmark r1_lite_mujoco --env-url http://127.0.0.1:18790 \
   --run-id r1-lite-seed-0 --task stack_blocks --recipe tools --model MODEL_PRESET
 ```
 
@@ -274,7 +275,7 @@ area, an operator can start a supervised episode.
 python -m evoab.embody.r1_lite.server --hardware-config r1-lite.toml --enable-motion \
   --instruction "Your tabletop task" --run-id r1-episode-1 --output-dir runs/r1-episode-1
 
-evoab run --integration r1_lite --env-url http://127.0.0.1:18790 \
+evoab run --benchmark r1_lite --env-url http://127.0.0.1:18790 \
   --run-id r1-episode-1 --recipe tools --model MODEL_PRESET
 ```
 

@@ -15,6 +15,7 @@ from evoab.envs.protocol.contracts import (
     EnvironmentState, JointCommand, JointTarget, Pose, PoseCommand, RequestRejected, StateMeasurement, StepReceipt,
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
+from evoab.envs.r1_lite_mujoco import BENCHMARK_NAME
 from evoab.envs.simulation import serve_episode, server_parser, source_root
 
 GALAXEA_REVISION = "abe7f5161eeaa150e6eaffdf443af5df7f23f356"
@@ -153,11 +154,11 @@ class R1Lite:
             cameras=[CameraDescription(name=CAMERA, has_depth=False, has_calibration=False)],
             control_frequency_hz=CONTROL_HZ,
             max_episode_steps=max_steps,
-            metadata={"benchmark": "r1_lite_mujoco", "observation_source": "mujoco"},
+            metadata={"benchmark": BENCHMARK_NAME, "observation_source": "mujoco"},
         )
 
     def episode_identity(self):
-        return INSTRUCTION, {"benchmark": "r1_lite_mujoco", "task_id": TASK, "seed": self.seed,
+        return INSTRUCTION, {"benchmark": BENCHMARK_NAME, "task_id": TASK, "seed": self.seed,
                              "native_revision": GALAXEA_REVISION, "simulator_version": mujoco.__version__}
 
     def read_state(self) -> EnvironmentState:
@@ -312,7 +313,7 @@ def main():
         parser.error(f"Use task {TASK}, a nonnegative seed, a positive step limit and RGB observations")
     root = source_root(args.native_root, GALAXEA_REVISION)
     assets = root / "galaxea_sim" / "assets" / "r1_lite"
-    serve_episode(lambda: R1Lite(assets, args.run_id, args.seed, args.max_steps), args, "custom",
+    serve_episode(lambda: R1Lite(assets, args.run_id, args.seed, args.max_steps), args, BENCHMARK_NAME,
                   capabilities=("pose", "joints", "published_observations"))
 
 
