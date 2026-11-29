@@ -42,7 +42,7 @@ dependencies and records the image and the tasks it ships under `~/.cache/evoab`
 | `evoab images check BENCHMARK` | Start one task's environment from the pulled image once, then stop it (GPU, rendering, assets) |
 | `evoab images list` | Benchmark images on this machine and their task counts |
 | `evoab images rm BENCHMARK` | Remove one benchmark's image and record; runs stay |
-| `evoab benchmarks tasks BENCHMARK` | Task IDs, e.g. `libero_spatial/pick_up_the_black_bowl_…` (the suite is the prefix) |
+| `evoab benchmarks tasks BENCHMARK` | Its suites with task counts and what each tests; `--suite NAME` lists that suite's task IDs (e.g. `libero_spatial/pick_up_the_black_bowl_…`), `--all` every task. A benchmark without suites lists its tasks directly |
 
 Each launch then starts one container with
 host networking, the run directory mounted at the same path and EvoAB's own code

@@ -463,6 +463,42 @@ def tasks_for(integration: str, profile: str) -> list[dict[str, Any]]:
     return []
 
 
+def suite_of(task_id: str) -> str | None:
+    """The suite a task ID names (``SUITE/TASK``), or None for a benchmark without suites."""
+    suite, separator, _ = task_id.rpartition("/")
+    return suite if separator and suite else None
+
+
+def declared_suites(integration: str) -> dict[str, str]:
+    """Suite name -> summary, in the order the benchmark declares them; {} when it declares none."""
+    try:
+        from evoab.envs import load_integration
+        spec = load_integration(integration).get_integration_spec()
+        return {suite.name: suite.summary for suite in spec.suites}
+    except Exception:  # noqa: BLE001 - suites still group by task ID without descriptions.
+        return {}
+
+
+def suite_overview(integration: str, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per suite present in the task catalog; [] when the benchmark has no suites.
+
+    The catalog (task IDs in the pulled image) decides which suites exist; the
+    benchmark's declared suites only order them and describe them. Undeclared
+    suites follow, alphabetically, without a summary.
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for task in tasks:
+        suite = suite_of(task["task"])
+        if suite is None:
+            return []
+        groups.setdefault(suite, []).append(task)
+    declared = declared_suites(integration)
+    order = [name for name in declared if name in groups] + sorted(set(groups) - set(declared))
+    return [{"suite": name, "tasks": len(groups[name]), "summary": declared.get(name, ""),
+             "max_steps": sorted({t["max_steps"] for t in groups[name] if t.get("max_steps")})}
+            for name in order]
+
+
 def task_info(integration: str, profile: str, task: str) -> dict[str, Any] | None:
     return next((t for t in tasks_for(integration, profile) if t["task"] == task), None)
 

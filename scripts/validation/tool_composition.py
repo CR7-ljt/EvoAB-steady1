@@ -388,6 +388,26 @@ class CompositionChecks(unittest.TestCase):
         from evoab.apps.workbench.images import build_parser as images_parser
         self.assertEqual(images_parser().parse_args(["pull", "libero"]).benchmark, "libero")
 
+    def test_suite_overview(self):
+        """Suites come from task IDs; declared suites order and describe them; flat benchmarks have none."""
+        from evoab.apps.workbench.benchmarks import suite_overview
+        tasks = [{"task": f"{suite}/t{i}", "max_steps": steps} for suite, steps, count in
+                 (("libero_goal", 300, 2), ("libero_spatial", 220, 3), ("custom_extra", None, 1))
+                 for i in range(count)]
+        rows = suite_overview("libero", tasks)
+        self.assertEqual([(r["suite"], r["tasks"]) for r in rows],
+                         [("libero_spatial", 3), ("libero_goal", 2), ("custom_extra", 1)])
+        self.assertTrue(rows[0]["summary"] and rows[0]["max_steps"] == [220])
+        self.assertEqual((rows[2]["summary"], rows[2]["max_steps"]), ("", []))  # undeclared, still listed
+        self.assertEqual(suite_overview("calvin", [{"task": "open_drawer"}]), [])
+        self.assertEqual(suite_overview("no_such_benchmark", [{"task": "a/b"}])[0]["summary"], "")
+        from evoab.envs import load_integration
+        for name in ("libero", "libero_pro"):  # every declared suite is one the image recipe admits
+            from importlib import import_module
+            admitted = import_module(f"evoab.envs.{name}.server")
+            admitted = getattr(admitted, "SUITE_BUDGETS", None) or admitted.SUITES
+            self.assertEqual({s.name for s in load_integration(name).get_integration_spec().suites}, set(admitted))
+
     def test_act_combinations(self):
         """tools, code and action combine in one session: one chunk tool, both prompts, never partial chunks."""
         chunk = "emit_eef_actions"

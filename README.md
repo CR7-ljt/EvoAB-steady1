@@ -62,7 +62,8 @@ evoab models add-provider "My API" --base-url https://host/v1 --key-env MY_API_K
 evoab models add-preset my-model --provider my_api --model MODEL_ID
 
 evoab images pull libero                              # AllenAI's LIBERO image + EvoAB's dependencies, once
-evoab benchmarks tasks libero --suite libero_spatial  # task IDs are SUITE/TASK
+evoab benchmarks tasks libero                         # 5 suites, 130 tasks: what each suite tests
+evoab benchmarks tasks libero --suite libero_spatial  # its 10 task IDs (SUITE/TASK)
 evoab run --benchmark libero --recipe tools --model my-model --output-dir ./runs \
   --task libero_spatial/pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate
 evoab replay ./runs                                    # step through what the agent saw, did and spent
