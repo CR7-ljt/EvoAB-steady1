@@ -6,6 +6,6 @@ anything the web client can do is also available from the command line (and,
 through ``--json``, to scripts and other agents).
 """
 
-from evoab.apps.workbench.service import Conflict, Invalid, NotFound, Workbench, WorkbenchError, default_runs_root
+from evoab.apps.workbench.service import Conflict, Invalid, NotFound, Workbench, WorkbenchError
 
-__all__ = ["Conflict", "Invalid", "NotFound", "Workbench", "WorkbenchError", "default_runs_root"]
+__all__ = ["Conflict", "Invalid", "NotFound", "Workbench", "WorkbenchError"]

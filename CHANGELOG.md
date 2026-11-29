@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### One runs directory
+
+`evoab run`, `evoab deploy env`, the verifier stub, `evoab doctor`, Studio and
+`evoab runs` all use the same root: `$EVOAB_RUNS_ROOT`, else `~/evoab-runs`.
+Before, `run` wrote to `./outputs` and `deploy env` to `./runs`, relative to the
+current directory, where Studio did not see them. `EVOAB_OUTPUT_DIR` is removed;
+set `EVOAB_RUNS_ROOT` instead. The SDK's `DeploymentConfig.output_dir` defaults
+to the same root. Move old `./outputs` or `./runs` directories into
+`~/evoab-runs` to see them in Studio. `--output-dir` still picks another root
+for one run.
+
 - Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
   The environment has no `pip`; install into it with `uv pip`.
 

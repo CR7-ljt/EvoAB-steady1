@@ -112,7 +112,7 @@ def assemble_session(args) -> SessionAssembly:
     executor = None
     observation_profile = None
     obs_proxy = None
-    output_dir = args.output_dir or "outputs"
+    output_dir = args.output_dir
     session_id = (
         f"{args.integration}_{args.agent_backend or 'tools'}_{int(time.time())}_{uuid4().hex[:8]}"
     )
@@ -644,7 +644,7 @@ def run(args) -> None:
         if getattr(args, "monitor", False) and not getattr(args, "_monitor_parent", False):
             from evoab.apps.web.runtime import LiveMonitor
             if not getattr(args, "_session_dir", None):
-                args._session_dir = str(Path(args.output_dir or "outputs") / f"{args.integration}_{int(time.time())}_{uuid4().hex[:8]}")
+                args._session_dir = str(Path(args.output_dir) / f"{args.integration}_{int(time.time())}_{uuid4().hex[:8]}")
             monitor = LiveMonitor(args, args._session_dir).start()
             if args.env_url:
                 monitor.attach(args.env_url)
