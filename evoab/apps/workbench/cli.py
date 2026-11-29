@@ -173,8 +173,19 @@ def _models(bench, args) -> None:
         print("saved")
 
 
+def _target(benchmark: str | None) -> tuple[str | None, str]:
+    """(integration, Studio profile) for a benchmark name; a custom benchmark is its own profile."""
+    if not benchmark:
+        return None, "default"
+    from evoab.envs import resolve_benchmark
+    integration, manifest = resolve_benchmark(benchmark)
+    return integration, manifest or "default"
+
+
 def _runs_launch(bench, args) -> None:
     from evoab.apps.workbench.launcher import preferred_choice
+
+    args.integration, profile = _target(args.benchmark)
 
     settings = bench.settings()
     method, agent = args.method, args.agent
@@ -190,7 +201,7 @@ def _runs_launch(bench, args) -> None:
         params[name] = value
     payload = {
         "integration": args.integration,
-        "profile": args.profile,
+        "profile": profile,
         "task": args.task,
         "model": args.model or settings.get("default_model"),
         "reasoning_effort": args.effort or settings.get("default_effort") or "low",
@@ -212,6 +223,7 @@ def _runs_launch(bench, args) -> None:
 
 def _methods(bench, args) -> None:
     action = getattr(args, "action", None) or "list"
+    args.integration = _target(getattr(args, "benchmark", None))[0]
     if action == "list":
         items = bench.methods(args.integration)
         if args.json:
@@ -239,7 +251,7 @@ def _methods(bench, args) -> None:
         for name, role in compiled.roles.items():
             print(f"{name:12} {'+'.join(role.act):18} tools={', '.join(role.selected_tools) or '—'}"
                   + (f" delegates={', '.join(role.delegates)}" if role.delegates else ""))
-        print(f"{method.id}: valid for {args.integration}")
+        print(f"{method.id}: valid for {args.benchmark}")
 
 
 def _runs_stop(bench, args) -> None:
@@ -283,35 +295,36 @@ def _clip(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
+def _task_count(bench, integration: str, profile: str) -> str:
+    """'130 (5 suites)', '34', or '—' when the benchmark's image is not pulled."""
+    tasks = bench.tasks(integration, profile)
+    if not tasks:
+        return "—"
+    suites = bench.suites(integration, profile)
+    return f"{len(tasks)} ({len(suites)} suites)" if suites else str(len(tasks))
+
+
 def _benchmarks(bench, args) -> None:
     if args.action == "list":
         items = bench.benchmarks()
         if args.json:
             _print_json(items)
             return
-        # Ready when any profile is prepared.
-        _table([[b["integration"], b["title"],
-                 "ready" if any(p["status"] == "ready" for p in b["profiles"]) else "not prepared"]
-                for b in items],
-               ["INTEGRATION", "TITLE", "STATUS"])
+        rows = []
+        for b in items:
+            # One row per registered custom benchmark; a benchmark is ready when its image is pulled.
+            entries = ([(p["profile"], [p]) for p in b["profiles"]] if b["integration"] == "custom"
+                       else [(b["integration"], b["profiles"])])
+            for name, profiles in entries:
+                ready = next((p for p in profiles if p["status"] == "ready"), None)
+                rows.append([name, b["title"], _task_count(bench, *_target(name)) if ready else "—",
+                             "image pulled" if ready else "no image"])
+        _table(rows, ["BENCHMARK", "TITLE", "TASKS", "STATUS"])
+        print("\nTasks of a benchmark:  evoab benchmarks tasks BENCHMARK")
     elif args.action == "tasks":
-        tasks = bench.tasks(args.integration, args.profile)
-        if args.suite:
-            tasks = [t for t in tasks if t["suite"] == args.suite]
-        if args.json:
-            _print_json(tasks)
-            return
-        embodiments = {t.get("embodiment") for t in tasks}
-        dimensions = any(t.get("category") for t in tasks)
-        if len(embodiments) == 1 and None not in embodiments:
-            print(f"Robot: {embodiments.pop()}")
-            embodiments = set()
-        _table([[t["task"], *([_dimension(t)] if dimensions else []), *([t.get("embodiment")] if embodiments else []),
-                 t.get("max_steps") or "—", _clip(t.get("instruction") or "—", 70)] for t in tasks],
-               ["TASK", *(["DIMENSION"] if dimensions else []), *(["ROBOT"] if embodiments else []),
-                "MAX_STEPS", "INSTRUCTION"])
-    elif args.action == "prepare":
-        _print_json(bench.prepare(args.integration, args.profile, accept_license=args.accept_license))
+        _tasks(bench, args)
+    elif args.action == "previews":
+        _previews(args.benchmark)
     elif args.action == "check":
         result = bench.system_check()
         if args.json:
@@ -319,6 +332,59 @@ def _benchmarks(bench, args) -> None:
             return
         for check in result["checks"]:
             print(f"{'ok ' if check['ok'] else 'NO '} {check['key']:<15} {check['detail']}" + (f"\n      fix: {check['fix']}" if check["fix"] else ""))
+
+
+def _tasks(bench, args) -> None:
+    """Suites first for a benchmark that has them; tasks of one suite (--suite) or all (--all)."""
+    integration, profile = _target(args.benchmark)
+    tasks = bench.tasks(integration, profile)
+    if not tasks:
+        raise ValueError(f"{args.benchmark} has no tasks yet; pull its image first: evoab images pull {args.benchmark}")
+    suites = bench.suites(integration, profile)
+    from evoab.apps.workbench.benchmarks import suite_of
+    if args.suite:
+        if args.suite not in {s["suite"] for s in suites}:
+            known = ", ".join(s["suite"] for s in suites) or "none (this benchmark has no suites)"
+            raise ValueError(f"{args.benchmark} has no suite {args.suite!r}; suites: {known}")
+        tasks = [t for t in tasks if suite_of(t["task"]) == args.suite]
+    elif suites and not args.all:
+        if args.json:
+            _print_json(suites)
+            return
+        _table([[s["suite"], s["tasks"], "/".join(map(str, s["max_steps"])) or "—", s["summary"] or "—"]
+                for s in suites], ["SUITE", "TASKS", "MAX_STEPS", "WHAT IT TESTS"])
+        print(f"\nTasks of one suite:  evoab benchmarks tasks {args.benchmark} --suite {suites[0]['suite']}")
+        print(f"All {len(tasks)} tasks:       evoab benchmarks tasks {args.benchmark} --all")
+        return
+    if args.json:
+        _print_json(tasks)
+        return
+    embodiments = {t.get("embodiment") for t in tasks}
+    dimensions = any(t.get("category") for t in tasks)
+    if len(embodiments) == 1 and None not in embodiments:
+        print(f"Robot: {embodiments.pop()}")
+        embodiments = set()
+    _table([[t["task"], *([_dimension(t)] if dimensions else []), *([t.get("embodiment")] if embodiments else []),
+             t.get("max_steps") or "—", _clip(t.get("instruction") or "—", 70)] for t in tasks],
+           ["TASK", *(["DIMENSION"] if dimensions else []), *(["ROBOT"] if embodiments else []),
+            "MAX_STEPS", "INSTRUCTION"])
+    print(f"\nRun one:  evoab run --benchmark {args.benchmark} --task {tasks[0]['task']} --recipe action --model PRESET")
+
+
+def _previews(benchmark: str) -> None:
+    """Download a benchmark's optional expert preview videos (Studio shows them beside tasks)."""
+    from types import SimpleNamespace
+    from evoab.envs import apply_benchmark
+    from evoab.envs.docker.config import adapter_for
+    from evoab.envs.docker.runtime import read_runtime
+    args = SimpleNamespace(benchmark=benchmark, task=None, command="images", cache_dir=None)
+    apply_benchmark(args)
+    adapter = adapter_for(args)
+    download = getattr(adapter, "prepare_previews", None)
+    if download is None:
+        raise ValueError(f"{benchmark} has no expert previews")
+    download(read_runtime(args, adapter.recipe(args)))
+    print(f"{benchmark}: expert previews downloaded")
 
 
 def _usage(bench, args) -> None:
@@ -373,8 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--round", type=int, help="Full input and output of round N (1-based), as JSON")
     p.set_defaults(handler=_runs_trace)
     p = runs.add_parser("launch", parents=[common], help="Start a run in the background (same as Studio)")
-    p.add_argument("--integration", default="libero_pro")
-    p.add_argument("--profile", default="default", help="Prepared runtime profile")
+    p.add_argument("--benchmark", required=True, help="libero, libero_pro, calvin or a registered custom benchmark")
     p.add_argument("--task", required=True, help="Task ID as listed by `evoab benchmarks tasks`, e.g. libero_object/pick_up_...")
     p.add_argument("--model", help="Model preset (default: the last one launched)")
     p.add_argument("--effort", help="Reasoning effort (default: settings.default_effort or low)")
@@ -386,14 +451,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     me = sub.add_parser("methods", help="The method library and its components").add_subparsers(dest="action")
     p = me.add_parser("list", parents=[common], help="Methods and how they act")
-    p.add_argument("--integration", help="Only methods usable on this integration")
+    p.add_argument("--benchmark", help="Only methods usable on this benchmark")
     p.set_defaults(handler=_methods)
     p = me.add_parser("components", parents=[common], help="Building blocks a recipe can name")
-    p.add_argument("--integration", help="Include this integration's tool modules")
+    p.add_argument("--benchmark", help="Include this benchmark's tool modules")
     p.set_defaults(handler=_methods)
-    p = me.add_parser("validate", parents=[common], help="Compile a method id or recipe file against an integration")
+    p = me.add_parser("validate", parents=[common], help="Compile a method id or recipe file against a benchmark")
     p.add_argument("recipe")
-    p.add_argument("--integration", required=True)
+    p.add_argument("--benchmark", required=True)
     p.set_defaults(handler=_methods)
 
     models = sub.add_parser("models", parents=[common], help="Model providers and presets (default: list)")
@@ -436,18 +501,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name")
     p.set_defaults(handler=_models)
 
-    bm = sub.add_parser("benchmarks", help="Benchmarks, their tasks and preparation").add_subparsers(dest="action", required=True)
-    p = bm.add_parser("list", parents=[common])
+    bm = sub.add_parser("benchmarks", help="Benchmarks and their tasks (images: evoab images)").add_subparsers(
+        dest="action", required=True)
+    p = bm.add_parser("list", parents=[common], help="Benchmarks and whether their image is pulled")
     p.set_defaults(handler=_benchmarks)
-    for name in ("tasks", "prepare"):
-        p = bm.add_parser(name, parents=[common])
-        p.add_argument("integration")
-        p.add_argument("--profile", default="default")
-        if name == "tasks":
-            p.add_argument("--suite")
-        else:
-            p.add_argument("--accept-license", metavar="NAME", help="Accept the licence the container recipe names")
-        p.set_defaults(handler=_benchmarks)
+    p = bm.add_parser("tasks", parents=[common],
+                      help="A benchmark's suites, or its task IDs (--suite NAME, --all) from the pulled image")
+    p.add_argument("benchmark")
+    choice = p.add_mutually_exclusive_group()
+    choice.add_argument("--suite", help="Tasks of this suite, e.g. libero_spatial")
+    choice.add_argument("--all", action="store_true", help="Every task, without the suite overview")
+    p.set_defaults(handler=_benchmarks)
+    p = bm.add_parser("previews", parents=[common], help="Download optional expert preview videos (LIBERO-PRO)")
+    p.add_argument("benchmark")
+    p.set_defaults(handler=_benchmarks)
 
     p = bm.add_parser("check", parents=[common], help="Check Docker, GPU containers, disk and model presets for deployment")
     p.set_defaults(handler=_benchmarks)
@@ -475,7 +542,7 @@ def main(argv: list[str]) -> int:
     if args.command == "settings" and not getattr(args, "action", None):
         args.action, args.json, args.runs_root, args.handler = "show", False, None, _settings
     if args.command == "methods" and not getattr(args, "action", None):
-        args.action, args.json, args.runs_root, args.handler, args.integration = "list", False, None, _methods, None
+        args.action, args.json, args.runs_root, args.handler, args.benchmark = "list", False, None, _methods, None
     bench = Workbench(args.runs_root)
     try:
         args.handler(bench, args)

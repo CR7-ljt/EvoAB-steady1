@@ -5,6 +5,15 @@ from evoab.envs.simulation import server_parser, source_root
 
 BUDGETS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 300, "libero_10": 520}
 
+#: What each LIBERO suite tests, in the order the LIBERO paper reports them.
+SUITE_SUMMARIES = {
+    "libero_spatial": "Same objects in different layouts: spatial relations",
+    "libero_object": "Same pick-and-place motion with different objects",
+    "libero_goal": "Same scene with different goals",
+    "libero_10": "Long-horizon tasks with two steps each",
+    "libero_90": "90 tasks across 20 kitchen, living-room and study scenes",
+}
+
 
 def parser(*, suites=tuple(BUDGETS), description=__doc__, port=18801):
     p = server_parser(description, port)

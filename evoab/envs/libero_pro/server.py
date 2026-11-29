@@ -1,9 +1,10 @@
 """Serve a pinned LIBERO-PRO task without generating or rewriting its assets."""
 from evoab.envs.libero.family import BUDGETS, parser as family_parser, prepare as prepare_family
 from evoab.envs.simulation import serve_episode
+from . import VARIANTS
 
 REVISION = "eafdb809426b13153aa1e4c42d6601844217dfec"
-SUITES = tuple(base + suffix for base in BUDGETS for suffix in ("", "_env", "_object", "_swap", "_task", "_lan"))
+SUITES = tuple(base + suffix for base in BUDGETS for suffix in VARIANTS)
 
 
 def parser():

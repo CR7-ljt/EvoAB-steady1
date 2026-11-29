@@ -20,4 +20,11 @@ def get_integration_spec():
     spec.add_cli_args = add_cli_args
     spec.config_model = LiberoOptions
     spec.deployment_module = "evoab.envs.libero.deployment"
+    spec.suites = suites()
     return spec
+
+
+def suites():
+    from evoab.envs.base import Suite
+    from .family import SUITE_SUMMARIES
+    return tuple(Suite(name, summary) for name, summary in SUITE_SUMMARIES.items())
