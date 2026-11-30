@@ -85,10 +85,13 @@ def create_app(runs_root: Path) -> FastAPI:
 
     @app.post("/api/episodes/probe")
     def probe(integration: str = Body(...), env_url: str = Body(...), profile: str = Body(...)) -> dict:
-        from evoab.envs import load_integration, probe_episode
+        from evoab.embody import ROBOT_BACKENDS
+        from evoab.envs import probe_episode
+        target = ROBOT_BACKENDS.get(integration)
+        if target is None or target.backend != profile:
+            raise HTTPException(status_code=400, detail="Select a robot backend to inspect an episode URL")
         try:
-            load_integration(integration)
-            return probe_episode(integration, env_url, profile)
+            return probe_episode(integration, env_url)
         except (ValueError, OSError, RuntimeError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 

@@ -302,15 +302,14 @@ function benchmarkName(bench, profile) {
   return profile === "default" ? bench.title : `${bench.title} / ${profile}`;
 }
 
-function preparedConnection(body, robotMode) {
+function robotConnection(body) {
   const w = S.wizard;
-  const catalog = robotMode ? S.config.robots : S.benchmarks.filter((entry) => entry.profiles.length);
-  const nameOf = (entry) => robotMode ? entry.robot : (entry.name || entry.integration);
-  const selected = w.bench?.info ? w.bench : null;
-  const selector = h("select", { class: "input", "aria-label": robotMode ? "机器人" : "评测集" },
-    [...new Map(catalog.map((entry) => [nameOf(entry), entry.title || nameOf(entry)])).entries()]
+  const catalog = S.config.robots;
+  const selected = w.bench;
+  const selector = h("select", { class: "input", "aria-label": "机器人" },
+    [...new Map(catalog.map((entry) => [entry.robot, entry.title || entry.robot])).entries()]
       .map(([name, label]) => h("option", { value: name }, label)));
-  if (selected) selector.value = selected.robot || (selected.integration === "custom" ? selected.profile : selected.integration);
+  if (selected) selector.value = selected.robot;
   const backend = h("select", { class: "input", "aria-label": "机器人后端" });
   const address = h("input", { class: "input", type: "url", required: true, placeholder: "http://<host>:<port>",
     value: selected?.url || "", "aria-label": "环境服务地址" });
@@ -323,11 +322,9 @@ function preparedConnection(body, robotMode) {
   const refreshBackends = () => put(backend, h("option", { value: "" }, "选择后端"),
     catalog.filter((entry) => entry.robot === selector.value).map((entry) =>
       h("option", { value: entry.backend }, `${entry.physical ? "真机" : "仿真"}（${entry.backend}）`)));
-  if (robotMode) {
-    refreshBackends();
-    if (selected) backend.value = selected.backend;
-  }
-  selector.onchange = () => { if (robotMode) refreshBackends(); invalidate(); };
+  refreshBackends();
+  if (selected) backend.value = selected.backend;
+  selector.onchange = () => { refreshBackends(); invalidate(); };
   backend.onchange = address.oninput = invalidate;
   if (selected) {
     const { info } = selected;
@@ -336,33 +333,28 @@ function preparedConnection(body, robotMode) {
   }
   const inspect = h("button", { class: "btn", onclick: async () => {
     if (!address.reportValidity()) return;
-    const entry = catalog.find((item) => nameOf(item) === selector.value && (!robotMode || item.backend === backend.value));
+    const entry = catalog.find((item) => item.robot === selector.value && item.backend === backend.value);
     if (!entry) { status.textContent = "请选择目标和后端。"; return; }
-    const profile = robotMode ? entry.backend : (entry.name || "default");
     const url = address.value.trim();
     invalidate();
     status.textContent = "正在读取回合信息…";
     inspect.disabled = selector.disabled = backend.disabled = address.disabled = true;
     try {
-      const info = await api("/api/episodes/probe", { method: "POST", json: { integration: entry.integration, profile, env_url: url } });
+      const info = await api("/api/episodes/probe", { method: "POST", json: { integration: entry.integration, profile: entry.backend, env_url: url } });
       if (!body.isConnected) return;
       if (info.lifecycle !== "active") throw new Error("此回合已结束，请启动新回合。");
-      selectBenchmark({ kind: w.kind, integration: entry.integration, title: entry.title || entry.robot }, { profile });
+      selectBenchmark({ kind: w.kind, integration: entry.integration, title: entry.title || entry.robot }, { profile: entry.backend });
       Object.assign(w.bench, { url, info, robot: entry.robot, backend: entry.backend, physical: entry.physical });
       route();
     } catch (error) { put(status, h("div", { class: "notice error" }, `检测失败：${error.message}`)); }
     finally { inspect.disabled = selector.disabled = backend.disabled = address.disabled = false; }
   } }, "只读检测连接");
-  const fields = [
-    h("label", { class: "field" }, robotMode ? "机器人" : "评测集", selector),
-    robotMode && h("label", { class: "field" }, "后端", backend),
-    h("label", { class: "field" }, "环境服务地址", address,
-      h("small", { class: "hint" }, "填写 Studio 服务器可访问的回合服务 URL。检测仅读取信息。")), inspect, status,
-  ];
-  if (robotMode) body.append(h("h1", { class: "wizard-title" }, "连接机器人"),
-    h("div", { class: "card card-pad connection-form" }, ...fields));
-  else body.append(h("details", { class: "card card-pad connection-form", open: !!selected },
-    h("summary", {}, "连接已启动的评测容器"), ...fields));
+  body.append(h("h1", { class: "wizard-title" }, "连接机器人"),
+    h("div", { class: "card card-pad connection-form" },
+      h("label", { class: "field" }, "机器人", selector),
+      h("label", { class: "field" }, "后端", backend),
+      h("label", { class: "field" }, "环境服务地址", address,
+        h("small", { class: "hint" }, "填写 Studio 服务器可访问的回合服务 URL。检测仅读取信息。")), inspect, status));
 }
 
 function updateWizardButtons() {
@@ -372,10 +364,10 @@ function updateWizardButtons() {
   if (next) next.disabled = !wizardReady(step);
 }
 
-function preparedTask(body) {
+function robotTask(body) {
   const w = S.wizard;
   const { info, robot } = w.bench;
-  const instruction = h("textarea", { class: "input", "aria-label": "任务指令", required: true, readonly: !robot, rows: 3 });
+  const instruction = h("textarea", { class: "input", "aria-label": "任务指令", required: true, rows: 3 });
   instruction.value = w.task?.instruction ?? info.instruction ?? "";
   const syncTask = () => {
     const text = instruction.value.trim();
@@ -385,16 +377,16 @@ function preparedTask(body) {
   syncTask();
   instruction.oninput = () => { syncTask(); updateWizardButtons(); };
   body.append(h("h1", { class: "wizard-title" }, "任务指令"), h("div", { class: "card card-pad" },
-    h("label", { class: "field" }, robot ? "希望机器人完成什么任务？" : "此回合的标准任务（只读）", instruction)));
+    h("label", { class: "field" }, "希望机器人完成什么任务？", instruction)));
 }
 
 function stepBench(body) {
   const w = S.wizard;
-  if (w.kind === "robot") return preparedConnection(body, true);
+  if (w.kind === "robot") return robotConnection(body);
   const cards = [];
   for (const bench of S.benchmarks.filter((b) => b.kind === w.kind)) {
     for (const p of bench.profiles.filter((profile) => profile.launchable)) {
-      const selected = !w.bench?.info && w.bench?.integration === bench.integration && w.bench.profile === p.profile;
+      const selected = w.bench?.integration === bench.integration && w.bench.profile === p.profile;
       cards.push(h("button", { class: `choice bench-choice${selected ? " selected" : ""}`,
         onclick: () => {
           if (!selected) selectBenchmark(bench, p);
@@ -411,7 +403,6 @@ function stepBench(body) {
     cards.length ? h("div", { class: "choice-grid" }, cards)
       : h("div", { class: "card empty" }, h("b", {}, "暂无可启动的 Docker 评测集"),
         h("a", { class: "btn primary", href: "#settings/benchmarks" }, "前往评测集管理")));
-  preparedConnection(body, false);
 }
 
 // Base suites as rows, perturbations as columns; each cell selects one suite.
@@ -499,7 +490,7 @@ function categorizedTasks(tasks, list, renderTask) {
 
 async function stepTask(body) {
   const w = S.wizard;
-  if (w.bench.info) return preparedTask(body);
+  if (w.bench.robot) return robotTask(body);
   body.append(h("div", { class: "muted" }, "加载任务…"));
   const tasks = await loadTasks(w.bench, w.bench.profile);
   if (tasks.length && tasks.every((t) => t.category && t.base_task)) return stepCategorizedTask(body, tasks);
@@ -706,8 +697,8 @@ function commandPreview() {
   const parts = [
     "evoab run",
     ...(w.bench.robot ? [`--robot ${shellQuote(w.bench.robot)}`, `--backend ${shellQuote(w.bench.backend)}`,
-      `--instruction ${shellQuote(w.task.instruction)}`] : [`--benchmark ${shellQuote(benchmark)}`, `--task ${shellQuote(w.task.task)}`]),
-    ...(w.bench.url ? [`--env-url ${shellQuote(w.bench.url)}`, `--run-id ${shellQuote(w.bench.info.episode_id)}`] : []),
+      `--instruction ${shellQuote(w.task.instruction)}`, `--env-url ${shellQuote(w.bench.url)}`, `--run-id ${shellQuote(w.bench.info.episode_id)}`]
+      : [`--benchmark ${shellQuote(benchmark)}`, `--task ${shellQuote(w.task.task)}`]),
     method.external_evaluator ? `--recipe ${shellQuote(method.id)}` : "--recipe team.recipe.json",
     ...(agent.id !== method.agent ? [`--agent ${agent.id}`] : []),
     `--model ${shellQuote(w.model)}`, `--reasoning-effort ${method.fixed_effort || w.effort}`,
@@ -731,8 +722,8 @@ function stepConfirm(body) {
   const agent = selectedAgent();
   const options = w.agentOptions.get(agent.id) || {};
   const rows = [
-    ["环境", `${benchmarkName(w.bench, w.bench.profile)}（${KINDS[w.kind]}）`], ...(w.bench.info ? [
-      ...(w.bench.robot ? [["执行位置", w.bench.physical ? "真机" : "仿真"]] : []), ["环境服务地址", w.bench.url], ["回合", w.bench.info.episode_id]] : w.task.category ? [["类别", (TASK_CATEGORIES.find(([id]) => id === w.task.category) || [, w.task.category])[1]]]
+    ["环境", `${benchmarkName(w.bench, w.bench.profile)}（${KINDS[w.kind]}）`], ...(w.bench.robot ? [
+      ["执行位置", w.bench.physical ? "真机" : "仿真"], ["环境服务地址", w.bench.url], ["回合", w.bench.info.episode_id]] : w.task.category ? [["类别", (TASK_CATEGORIES.find(([id]) => id === w.task.category) || [, w.task.category])[1]]]
       : [["套件", `${suiteLabel(w.task.suite)}（${w.task.suite}）`]]), ...(w.task.task ? [["任务", taskName(w.task.task)]] : []),
     ...(w.task.variant ? [["布局版本", VARIANT_LABEL[w.task.variant]]] : []),
     ...(w.task.seeds ? [["评测场景", `种子 ${w.seed} · 布局 ${w.layoutId}（该任务每组 ${w.task.layouts_per_seed} 个布局）`]] : []),
@@ -762,8 +753,7 @@ async function launchRun(event) {
     await api("/api/runs", {
       method: "POST",
       json: { integration: w.bench.integration, profile: w.bench.profile, task: w.task.task,
-              ...(w.bench.url ? { env_url: w.bench.url, episode_id: w.bench.info.episode_id } : {}),
-              ...(w.bench.robot ? { instruction: w.task.instruction } : {}),
+              ...(w.bench.robot ? { env_url: w.bench.url, episode_id: w.bench.info.episode_id, instruction: w.task.instruction } : {}),
               ...(w.task.seeds ? { seed: w.seed, layout_id: w.layoutId } : {}),
               model: w.model, reasoning_effort: selectedMethod().fixed_effort || w.effort, method: w.method,
               ...(agent.id !== selectedMethod().agent ? { agent: agent.id } : {}),

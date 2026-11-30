@@ -160,8 +160,6 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .mode-grid .mode-choice { padding: 18px; gap: 6px; }
 .mode-choice .title { font-size: 18px; }
 .connection-form { margin-top: 12px; }
-.connection-form summary { cursor: pointer; }
-.connection-form[open] summary { margin-bottom: 16px; }
 .connection-form [role="status"]:not(:empty) { margin-top: 12px; overflow-wrap: anywhere; }
 .choice-arrow { position: absolute; right: 14px; top: 16px; color: var(--muted); }
 .bench-choice .meta { margin-top: auto; padding-top: 8px; }

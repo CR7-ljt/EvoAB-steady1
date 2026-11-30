@@ -7,7 +7,9 @@
   `--benchmark r1_lite` in scripts and SDK configuration. Restart the simulator
   using `python -m evoab.embody.r1_lite.mujoco_sim` so it publishes its backend
   identity. SDK callers use `SessionConfig(robot=..., backend=..., env_url=...)`.
-  Studio offers both backends under **连接机器人**. Studio tool and team endpoints
+  Studio offers both backends under **连接机器人**. **运行评测集** starts the
+  selected task in a managed Docker container. Studio accepts episode URLs for
+  robot probes and robot launches only. Studio tool and team endpoints
   move from `/api/benchmarks/{integration}/` to `/api/targets/{integration}/`.
   Existing run archives remain readable. Completed simulations now have a Studio
   single camera area for the event timeline and saved recordings. The R1 Lite

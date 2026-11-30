@@ -199,15 +199,12 @@ def free_port() -> int:
 def _build_command(request: LaunchRequest, method: dict, agent: AgentLaunch, output_root: Path,
                    recipe_path: Path | None = None) -> list[str]:
     target = ROBOT_BACKENDS.get(request.integration)
-    benchmark = request.profile if request.integration == "custom" else request.integration
     if target:
-        flags = ["--robot", target.robot, "--backend", target.backend, "--instruction", request.instruction]
+        flags = ["--robot", target.robot, "--backend", target.backend, "--instruction", request.instruction,
+                 "--env-url", request.env_url, "--run-id", request.episode_id]
     else:
-        flags = ["--benchmark", benchmark, "--task", request.task]
-    if request.env_url:
-        flags += ["--env-url", request.env_url, "--run-id", request.episode_id]
-    else:
-        flags += ["--deploy", "local", "--env-port", str(free_port())]
+        benchmark = request.profile if request.integration == "custom" else request.integration
+        flags = ["--benchmark", benchmark, "--task", request.task, "--deploy", "local", "--env-port", str(free_port())]
     command = [
         sys.executable, "-m", "evoab", "run", *flags,
         "--recipe", str(recipe_path) if recipe_path else method["id"],
@@ -241,18 +238,15 @@ def _check_episode_choice(request: LaunchRequest, task: dict) -> None:
 def validate(request: LaunchRequest) -> dict:
     request, method, agent = resolve_selection(request)
     target = ROBOT_BACKENDS.get(request.integration)
-    if request.env_url:
-        if not request.episode_id:
+    if target:
+        if not request.env_url or not request.episode_id:
             raise ValueError("Inspect the prepared episode before launching")
-        if target and (request.profile != target.backend or not request.instruction):
+        if request.profile != target.backend or not request.instruction:
             raise ValueError("Select a robot backend and enter an instruction")
-        if not target and (not request.task or request.instruction):
-            raise ValueError("A benchmark uses its prepared task and instruction")
-        task = {"suite": None if target else request.profile, "embodiment": target.robot if target else "",
-                "instruction": request.instruction}
+        task = {"suite": None, "embodiment": target.robot, "instruction": request.instruction}
     else:
-        if target or request.episode_id or request.instruction:
-            raise ValueError("A robot or prepared episode requires an environment URL")
+        if request.env_url or request.episode_id or request.instruction:
+            raise ValueError("Studio launches benchmark tasks in managed Docker containers. Select a catalog task.")
         benchmarks.launch_target(request.integration, request.profile, request.task)
         task = benchmarks.task_info(request.integration, request.profile, request.task)
         if task is None:
@@ -350,10 +344,12 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path) -> str:
         recipe_path.parent.mkdir(parents=True, exist_ok=True)
         recipe_path.write_text(recipe.model_dump_json(indent=2), encoding="utf-8")
     target = ROBOT_BACKENDS.get(request.integration)
+    env = os.environ.copy()
+    env.pop("EVOAB_ENV_URL", None)
     jobs.start(
         _build_command(request, method, agent, runs_root, recipe_path),
         runs_root / STUDIO_DIR / f"{launch_id}.json",
-        env=dict(os.environ),
+        env=env,
         launch_id=launch_id,
         integration=request.integration,
         profile=request.profile,

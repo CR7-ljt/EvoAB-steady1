@@ -67,11 +67,12 @@ tmux new-session -d -s evoab-studio "evoab studio --runs-root ~/evoab-runs --por
 
 Open `http://<host>:8770`. The header shows the commit Studio runs and turns
 amber when that build has local changes or was updated while the page was open.
-Under **发起任务**, choose **运行评测集** to select a task from a managed Docker
-benchmark, or **连接机器人** to connect a simulation or hardware backend.
-For a prepared episode, enter its service URL and choose **只读检测连接**.
-Review the active episode ID and cameras before continuing. Editing the
-target or address requires a new probe. The final confirmation starts the run.
+Under **发起任务**, choose **运行评测集** and select a task from a deployed
+benchmark. Starting the run launches its Docker container on the Studio host.
+If the catalog is empty, deploy a benchmark under **设置 → 评测集**.
+For robot simulation or hardware, choose **连接机器人**, select the backend,
+enter its service URL and choose **只读检测连接**. Review the active episode ID
+and cameras before continuing. Editing the target or address requires a new probe.
 Studio and `evoab runs list` read runs throughout the configured runs root,
 including sessions inside experiment folders. Search **运行记录** by task, run ID,
 or relative directory. The CLI accepts that directory as a run reference even
