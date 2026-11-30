@@ -31,7 +31,7 @@ from evoab.records.artifacts.usage import (
 #: An unfinalized run whose files changed this recently counts as running.
 RUNNING_WINDOW_S = 180
 USAGE_CACHE = "studio_usage.json"
-USAGE_CACHE_VERSION = 2
+USAGE_CACHE_VERSION = 3
 #: Launch records and logs written by Studio under the runs root.
 STUDIO_DIR = ".studio"
 _RUN_DIR_LINE = re.compile(r"--run-dir (\S+)")
@@ -213,6 +213,10 @@ def summarize_run(
             supervisor.get("error") if supervisor.get("state") == "evaluator_failed" else None
         ) or launch.get("error"),
         "usage": _usage(run_dir, finished, result),
+        "usage_by_source": (result or {}).get("usage_by_source"),
+        "usage_by_role": (result or {}).get("usage_by_role"),
+        "usage_by_phase": (result or {}).get("usage_by_phase"),
+        "timing": (result or {}).get("timing"),
     }
 
 
@@ -247,8 +251,11 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "task_success": None,
         "agent_message": None,
         "error": None if alive else launch.get("log_tail"),
-        "usage": {"requests": 0, "input_tokens": 0, "cached_input_tokens": 0,
-                  "output_tokens": 0, "reasoning_tokens": 0, "total_tokens": 0},
+        "usage": empty_usage(),
+        "usage_by_source": None,
+        "usage_by_role": None,
+        "usage_by_phase": None,
+        "timing": None,
     }
 
 

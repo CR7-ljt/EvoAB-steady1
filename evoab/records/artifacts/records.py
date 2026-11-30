@@ -47,6 +47,11 @@ class RunResult:
         raw = self.record.get("usage")
         return dict(raw) if isinstance(raw, dict) else empty_usage()
 
+    @property
+    def timing(self) -> dict[str, Any]:
+        raw = self.record.get("timing")
+        return dict(raw) if isinstance(raw, dict) else {}
+
 
 @dataclass(frozen=True)
 class RunRecord:

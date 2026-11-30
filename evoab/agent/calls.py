@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from nanobot.agent.hook import AgentHook
 from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.utils.helpers import build_image_content_blocks
 
+from evoab.records.artifacts.usage import normalize_usage
 from evoab.runtime import ToolExecutor
 
 
@@ -41,8 +43,9 @@ class ImageInbox:
 class RobotTool(Tool):
     """One EvoAB tool; calls go through the session executor (scheduling, resources, events)."""
 
-    def __init__(self, spec: dict[str, Any], executor: ToolExecutor, inbox: ImageInbox):
-        self._spec, self._executor, self._inbox = spec, executor, inbox
+    def __init__(self, spec: dict[str, Any], executor: ToolExecutor, inbox: ImageInbox,
+                 hook: "RecordingHook | None" = None):
+        self._spec, self._executor, self._inbox, self._hook = spec, executor, inbox, hook
 
     @property
     def name(self) -> str:
@@ -57,7 +60,21 @@ class RobotTool(Tool):
         return self._spec.get("input_schema") or self._spec.get("parameters") or {"type": "object", "properties": {}}
 
     async def execute(self, **kwargs: Any) -> Any:
-        result = await asyncio.to_thread(self._executor.call, self.name, kwargs)
+        started_at = time.time()
+        clock = time.perf_counter()
+        try:
+            result = await asyncio.to_thread(self._executor.call, self.name, kwargs)
+        finally:
+            finished_at = time.time()
+            duration_s = round(max(0.0, time.perf_counter() - clock), 4)
+            if self._hook is not None:
+                self._hook.record_tool_timing(
+                    name=self.name,
+                    arguments=kwargs,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    duration_s=duration_s,
+                )
         output = result.output
         if output is None:
             return json.dumps(result.to_dict(), ensure_ascii=False)
@@ -67,8 +84,8 @@ class RobotTool(Tool):
         return text if output.success and not output.error else ToolResult.error(text)
 
 
-def robot_tools(executor, inbox: ImageInbox) -> list[RobotTool]:
-    return [RobotTool(spec, executor, inbox) for spec in executor.get_tool_schemas()]
+def robot_tools(executor, inbox: ImageInbox, hook: "RecordingHook | None" = None) -> list[RobotTool]:
+    return [RobotTool(spec, executor, inbox, hook=hook) for spec in executor.get_tool_schemas()]
 
 
 def _scrub(content: Any) -> Any:
@@ -78,36 +95,144 @@ def _scrub(content: Any) -> Any:
     return content
 
 
-class RecordingHook(AgentHook):
-    """Append one record per model round to ``rounds.jsonl``."""
+def _round_usage(usage) -> dict[str, Any] | None:
+    if usage is None:
+        return None
+    normalized = normalize_usage(usage, requests=1)
+    normalized.pop("requests", None)
+    return {**normalized, "estimated": bool(getattr(usage, "estimated_tokens", 0))}
 
-    def __init__(self, root: Path):
+
+class RecordingHook(AgentHook):
+    """Append one record per model round (including LLM vs tool timing) to ``rounds.jsonl``."""
+
+    def __init__(self, root: Path, *, role: str = "main"):
         super().__init__()
         self.root = root
+        self.role = role
         root.mkdir(parents=True, exist_ok=True)
         self.path = root / "rounds.jsonl"
         self.started = 0.0
         self.seen = 0
+        self._iter_clock = 0.0
+        self._model_clock: float | None = None
+        self._tools_clock: float | None = None
+        self._lock = threading.Lock()
+        self._tool_timings: list[dict[str, Any]] = []
+        self._queued_exec: dict[str, float] = {}
+        self._round_queue_wait_s = 0.0
+
+    def observe_event(self, event: Any) -> None:
+        """Track scheduler queue wait for tools executed during the active iteration."""
+        if type(event).__name__ != "ToolExecution":
+            return
+        event_role = getattr(event, "role", "") or "main"
+        if event_role != (self.role or "main"):
+            return
+        eid = getattr(event, "execution_id", "") or getattr(event, "job_id", "")
+        ts = getattr(event, "timestamp_unix_s", None)
+        phase = getattr(event, "phase", "")
+        if not eid or ts is None:
+            return
+        with self._lock:
+            if phase == "queued":
+                self._queued_exec[eid] = float(ts)
+            elif phase == "started" and eid in self._queued_exec:
+                self._round_queue_wait_s += max(0.0, float(ts) - self._queued_exec.pop(eid))
+
+    def record_tool_timing(
+        self,
+        *,
+        name: str,
+        arguments: dict[str, Any],
+        started_at: float,
+        finished_at: float,
+        duration_s: float,
+    ) -> None:
+        with self._lock:
+            self._tool_timings.append({
+                "name": name,
+                "arguments": arguments,
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "duration_s": duration_s,
+            })
 
     async def before_iteration(self, context) -> None:
+        del context
         self.started = time.time()
+        self._iter_clock = time.perf_counter()
+        self._model_clock = None
+        self._tools_clock = None
+        with self._lock:
+            self._tool_timings = []
+            self._round_queue_wait_s = 0.0
+
+    async def before_model_request(self) -> None:
+        if self._model_clock is None:
+            self._model_clock = time.perf_counter()
+
+    async def before_execute_tools(self, context) -> None:
+        del context
+        self._tools_clock = time.perf_counter()
 
     async def after_iteration(self, context) -> None:
+        finished_at = time.time()
+        end_clock = time.perf_counter()
+        round_s = round(max(0.0, end_clock - self._iter_clock), 4)
+        model_start = self._model_clock if self._model_clock is not None else self._iter_clock
+        if self._tools_clock is not None:
+            llm_s = round(max(0.0, self._tools_clock - model_start), 4)
+            tool_s = round(max(0.0, end_clock - self._tools_clock), 4)
+        else:
+            llm_s = round(max(0.0, end_clock - model_start), 4)
+            tool_s = 0.0
+        with self._lock:
+            pending_timings = list(self._tool_timings)
+            queue_wait_s = round(self._round_queue_wait_s, 4)
+
+        tool_calls: list[dict[str, Any]] = []
+        for c in context.tool_calls:
+            entry: dict[str, Any] = {"id": c.id, "name": c.name, "arguments": c.arguments}
+            idx = next(
+                (i for i, t in enumerate(pending_timings)
+                 if t["name"] == c.name and (t["arguments"] == c.arguments or isinstance(c.arguments, str))),
+                None,
+            )
+            if idx is None:
+                idx = next((i for i, t in enumerate(pending_timings) if t["name"] == c.name), None)
+            if idx is not None:
+                matched = pending_timings.pop(idx)
+                entry.update(
+                    started_at=matched["started_at"],
+                    finished_at=matched["finished_at"],
+                    duration_s=matched["duration_s"],
+                )
+            tool_calls.append(entry)
+
         response = context.response
         usage = context.usage
         new = context.messages[self.seen:]
         self.seen = len(context.messages)
         record = {
-            "iteration": context.iteration, "started_at": self.started, "finished_at": time.time(),
+            "iteration": context.iteration,
+            "started_at": self.started,
+            "finished_at": finished_at,
+            "timing": {
+                "round_s": round_s,
+                "llm_s": llm_s,
+                "tool_s": tool_s,
+                "queue_wait_s": queue_wait_s,
+            },
             "input": [{"role": m.get("role"), "name": m.get("name"), "content": _scrub(m.get("content"))} for m in new],
-            "content": getattr(response, "content", None), "reasoning": getattr(response, "reasoning_content", None),
+            "content": getattr(response, "content", None),
+            "reasoning": getattr(response, "reasoning_content", None),
             "finish_reason": getattr(response, "finish_reason", None),
-            "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in context.tool_calls],
-            "tool_events": context.tool_events, "stop_reason": context.stop_reason, "error": context.error,
-            "usage": None if usage is None else {"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
-                                                 "total_tokens": usage.total_tokens,
-                                                 "cached_input_tokens": usage.cache_read_tokens,
-                                                 "reasoning_tokens": int(getattr(usage, "reasoning_tokens", 0) or 0)},
+            "tool_calls": tool_calls,
+            "tool_events": context.tool_events,
+            "stop_reason": context.stop_reason,
+            "error": context.error,
+            "usage": _round_usage(usage),
         }
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")

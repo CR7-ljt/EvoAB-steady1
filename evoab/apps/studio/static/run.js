@@ -131,11 +131,14 @@ function buildMoments(tr) {
 function renderHead() {
   const run = RV.run;
   const tr = RV.trace;
-  const u = tr?.agent === "native" ? {
+  const u = (run.usage?.requests ? run.usage : null) || (tr?.agent === "native" ? {
     input_tokens: tr.rounds.reduce((n, r) => n + r.usage.input, 0),
     output_tokens: tr.rounds.reduce((n, r) => n + r.usage.output, 0),
     cached_input_tokens: tr.rounds.reduce((n, r) => n + r.usage.cached, 0),
-  } : run.usage || {};
+    cache_write_tokens: tr.rounds.reduce((n, r) => n + (r.usage.cache_write || 0), 0),
+    reasoning_tokens: tr.rounds.reduce((n, r) => n + (r.usage.reasoning || 0), 0),
+  } : run.usage || {});
+  const tm = run.timing || {};
   const direct = tr?.kind === "direct";
   const robotCalls = !tr ? null : direct ? tr.totals.steps
     : tr.calls.filter((c) => c.executor === "robot").length + tr.calls.reduce((n, c) => n + c.nested.length, 0);
@@ -152,8 +155,11 @@ function renderHead() {
     ["控制频率", policy.control_hz && `${policy.control_hz} Hz`], ["开始", fmtTime(run.started_at)],
     ["同任务同模型", run.attempt && `第 ${run.attempt} 次`],
     ["输入词元", fmtTokens(u.input_tokens)], ["输出词元", fmtTokens(u.output_tokens)],
-    ["缓存词元", u.cached_input_tokens && fmtInt(u.cached_input_tokens)],
+    ["缓存命中", u.cached_input_tokens && fmtInt(u.cached_input_tokens)],
+    ["缓存写入", u.cache_write_tokens && fmtInt(u.cache_write_tokens)],
     ["推理词元", u.reasoning_tokens && fmtInt(u.reasoning_tokens)],
+    ["模型总耗时", tm.llm_s != null && secs(tm.llm_s)],
+    ["工具总耗时", tm.tools_s != null && secs(tm.tools_s)],
     ["机器人动作", !direct && robotCalls != null ? String(robotCalls) : null],
   ];
   const method = methodLabel(run.method);
@@ -557,11 +563,12 @@ function roundStep(r, calls) {
         kv("接口", `${r.endpoint || "—"}（${r.wire_profile || "—"}）`),
         kv("开始 → 结束", `${clock(r.started_at)} → ${clock(r.finished_at)}`),
         kv(nativeReplay() ? "整轮耗时（含工具执行）" : "耗时", secs(r.duration_s)),
-        kv("尝试", r.attempts.length ? r.attempts.map((a) => `#${a.attempt} ${a.status ?? "—"} ${secs(a.elapsed_s)}`).join("，") : "—"),
+        r.timing ? kv("模型 / 工具耗时", `${secs(r.timing.llm_s)} / ${secs(r.timing.tool_s)}${r.timing.queue_wait_s ? `（排队 ${secs(r.timing.queue_wait_s)}）` : ""}`) : null,
+        kv("尝试", r.attempts.length ? r.attempts.map((a) => `#${a.attempt}${a.phase === "compaction" ? " [压缩]" : ""} ${a.status ?? "—"} ${secs(a.elapsed_s)}`).join("，") : "—"),
         kv("状态", r.error ? `出错：${r.error}` : r.complete ? "完成" : "进行中"))),
     section("消耗",
       h("div", { class: "kv-grid" },
-        kv("输入词元", `${fmtInt(u.input)}（缓存命中 ${fmtInt(u.cached)}，${u.input ? Math.round((100 * u.cached) / u.input) : 0}%）`),
+        kv("输入词元", `${fmtInt(u.input)}（缓存命中 ${fmtInt(u.cached)}，${u.input ? Math.round((100 * u.cached) / u.input) : 0}%${u.cache_write ? `，缓存写入 ${fmtInt(u.cache_write)}` : ""}）`),
         kv("输出词元", `${fmtInt(u.output)}（其中推理 ${fmtInt(u.reasoning)}）`))),
     section("输出", r.output.length ? r.output.map(itemView) : h("div", { class: "muted small" }, "无输出")),
     section("去向", outCalls.length

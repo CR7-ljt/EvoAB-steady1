@@ -179,10 +179,10 @@ class Completion:
 def _usage(usage) -> dict[str, Any]:
     if usage is None:
         return {}
-    return {"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
-            "total_tokens": usage.total_tokens, "cached_input_tokens": usage.cache_read_tokens,
-            "reasoning_tokens": int(getattr(usage, "reasoning_tokens", 0) or 0),
-            "estimated": usage.estimated_tokens > 0}
+    from evoab.records.artifacts.usage import normalize_usage
+    normalized = normalize_usage(usage, requests=1)
+    normalized.pop("requests", None)
+    return {**normalized, "estimated": bool(getattr(usage, "estimated_tokens", 0))}
 
 
 class ModelClient:
@@ -196,6 +196,7 @@ class ModelClient:
             raise ValueError(f"unknown model preset {preset!r} (configured: {known})")
         from nanobot.llm_usage.service import record_llm_call
         from nanobot.providers.factory import make_provider
+        from evoab.records.artifacts.usage import record_run_llm_call
         self.preset = preset
         self.model = resolved.model
         self.provider_name = resolved.provider
@@ -204,7 +205,12 @@ class ModelClient:
         self.temperature = resolved.temperature
         self.context_window_tokens = resolved.context_window_tokens
         self._provider = make_provider(config, preset_name=preset)
-        self._provider.set_llm_call_observer(record_llm_call)  # every physical call lands in the usage store
+
+        def _observe_llm_call(call) -> None:
+            record_llm_call(call)
+            record_run_llm_call(call, preset=preset)
+
+        self._provider.set_llm_call_observer(_observe_llm_call)  # global store + active run ledger
         self._loop = asyncio.new_event_loop()
 
     def describe(self) -> dict[str, Any]:

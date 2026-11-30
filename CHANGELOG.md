@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Fine-grained token accounting and per-step timing breakdown across all run
+  modes: `ModelClient` now appends physical provider attempts (including retries
+  and transcript compaction) to run-local `llm_calls.jsonl` while preserving
+  global `llm_usage.sqlite3`. Canonical `usage` adds `cache_write_tokens`,
+  `uncached_input_tokens`, and `estimated_tokens`, infers hidden
+  `reasoning_tokens` when `total_tokens > input_tokens + output_tokens`, and
+  records `usage_by_role` and `usage_by_phase` alongside `usage_by_source`.
+  `agent/rounds.jsonl` splits iteration timing into `round_s`, `llm_s`,
+  `tool_s`, and `queue_wait_s`; `ProgramTools.run` records script `duration_s`;
+  `run_summary.timing` and `RunResult.timing` report startup/agent/finalize
+  phases, LLM latency, tool and queue-wait breakdown (`tools_by_name`) without
+  requiring `--telemetry standard`; and repeated recipes write
+  `sequence_summary.json`. `evoab runs show|trace` and Studio display the
+  fine-grained metrics.
+
 - Automatic per-run token usage accounting: runs now record normalized `usage`
   (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
   `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in

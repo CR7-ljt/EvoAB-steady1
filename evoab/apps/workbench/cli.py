@@ -71,10 +71,31 @@ def _runs_show(bench, args) -> None:
             print(f"{key:18} {run[key]}")
     print(f"{'started':18} {_when(run.get('started_at'))}")
     usage = run.get("usage") or {}
+    cache_bits = [f"{_tokens(usage.get('cached_input_tokens'))} cached"]
+    if usage.get("cache_write_tokens"):
+        cache_bits.append(f"{_tokens(usage.get('cache_write_tokens'))} cache_write")
     reasoning = f", {_tokens(usage.get('reasoning_tokens'))} reasoning" if usage.get("reasoning_tokens") else ""
+    estimated = f" ({_tokens(usage.get('estimated_tokens'))} est)" if usage.get("estimated_tokens") else ""
     print(f"{'usage':18} {usage.get('requests', 0)} requests, {_tokens(usage.get('input_tokens'))} in "
-          f"({_tokens(usage.get('cached_input_tokens'))} cached), {_tokens(usage.get('output_tokens'))} out"
-          f"{reasoning}, {_tokens(usage.get('total_tokens'))} total")
+          f"({', '.join(cache_bits)}), {_tokens(usage.get('output_tokens'))} out"
+          f"{reasoning}, {_tokens(usage.get('total_tokens'))} total{estimated}")
+    by_phase = run.get("usage_by_phase") or {}
+    if len(by_phase) > 1 or "compaction" in by_phase:
+        parts = [f"{k}={_tokens(v.get('total_tokens'))} ({v.get('requests', 0)} req)" for k, v in by_phase.items()]
+        print(f"{'usage_by_phase':18} {', '.join(parts)}")
+    by_role = run.get("usage_by_role") or {}
+    if len(by_role) > 1:
+        parts = [f"{k}={_tokens(v.get('total_tokens'))} ({v.get('requests', 0)} req)" for k, v in by_role.items()]
+        print(f"{'usage_by_role':18} {', '.join(parts)}")
+    timing = run.get("timing") or {}
+    if timing:
+        print(f"{'timing':18} llm {timing.get('llm_s', 0):.1f}s, tools {timing.get('tools_s', 0):.1f}s, "
+              f"queue {timing.get('queue_wait_s', 0):.2f}s "
+              f"(startup {timing.get('startup_s', 0):.1f}s, finalize {timing.get('finalize_s', 0):.1f}s)")
+        tools_by_name = timing.get("tools_by_name") or {}
+        if tools_by_name:
+            top = [f"{k} {v['duration_s']:.1f}s ({v['calls']}x)" for k, v in list(tools_by_name.items())[:5]]
+            print(f"{'tools_timing':18} {', '.join(top)}")
 
 
 def _runs_trace(bench, args) -> None:
@@ -101,8 +122,13 @@ def _runs_trace(bench, args) -> None:
     calls = {c["call_id"]: c for c in trace["calls"]}
     for r in trace["rounds"]:
         u = r["usage"]
+        rt = r.get("timing") or {}
+        split = f" (llm {rt['llm_s']:.1f}s, tool {rt['tool_s']:.1f}s)" if "llm_s" in rt else ""
+        cw = f", cw {_tokens(u['cache_write'])}" if u.get("cache_write") else ""
+        rs = f", rsn {_tokens(u['reasoning'])}" if u.get("reasoning") else ""
         print(f"{clock(r['started_at'])}  [round {r['index'] + 1:>3}] {r['trigger']['kind']:<18} "
-              f"{r['duration_s'] or 0:6.1f}s  in {_tokens(u['input'])} (cached {_tokens(u['cached'])})  out {_tokens(u['output'])}")
+              f"{r['duration_s'] or 0:6.1f}s{split}  in {_tokens(u['input'])} (cached {_tokens(u['cached'])}{cw})  "
+              f"out {_tokens(u['output'])}{rs}")
         for item in r["output"]:
             if item["type"] == "message" and item.get("text"):
                 print(f"           say: {item['text'][:160]!r}")
@@ -402,8 +428,10 @@ def _usage(bench, args) -> None:
            ["PROVIDER", "MODEL", "REQUESTS", "IN", "CACHED", "OUT"])
     print("\nby run:")
     _table([[row["key"], row.get("runs"), row.get("success"), row.get("requests"), _tokens(row.get("input_tokens")),
-             _tokens(row.get("output_tokens"))] for row in data["runs"]["by_model"]],
-           ["MODEL", "RUNS", "OK", "REQUESTS", "IN", "OUT"])
+             _tokens(row.get("cached_input_tokens")), _tokens(row.get("output_tokens")),
+             _tokens(row.get("reasoning_tokens")), _tokens(row.get("total_tokens"))]
+            for row in data["runs"]["by_model"]],
+           ["MODEL", "RUNS", "OK", "REQUESTS", "IN", "CACHED", "OUT", "REASONING", "TOTAL"])
 
 
 def _settings(bench, args) -> None:

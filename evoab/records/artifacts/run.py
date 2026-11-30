@@ -20,6 +20,9 @@ def build_run_result(
     artifact_storage=None,
     usage=None,
     usage_by_source=None,
+    usage_by_role=None,
+    usage_by_phase=None,
+    timing=None,
 ) -> dict:
     """Combine the episode outcome, agent result and persistence status into a run record."""
     from evoab.config import public_config
@@ -71,6 +74,12 @@ def build_run_result(
     }
     if usage_by_source:
         record["usage_by_source"] = {name: normalize_usage(bucket) for name, bucket in usage_by_source.items()}
+    if usage_by_role:
+        record["usage_by_role"] = {name: normalize_usage(bucket) for name, bucket in usage_by_role.items()}
+    if usage_by_phase:
+        record["usage_by_phase"] = {name: normalize_usage(bucket) for name, bucket in usage_by_phase.items()}
+    if timing:
+        record["timing"] = dict(timing)
     errors = dict(storage_errors or {})
     if artifact_storage is not None:
         record["artifact_layout_version"] = 1

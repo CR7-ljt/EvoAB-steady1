@@ -112,8 +112,11 @@ class ActorRunner:
                           "prediction": prediction.prediction.model_dump(mode="json")}
                 archive.write_chunk(index, record, proposal=proposal)
                 stage = "reviewer"
-                decision = self.reviewer.decide(context=context, images=images, actions_per_chunk=actions_per_chunk,
-                    record=lambda attempt, evidence, index=index: archive.write_review(index, attempt, evidence))
+                decision = self.reviewer.decide(
+                    context=context, images=images, actions_per_chunk=actions_per_chunk,
+                    record=lambda attempt, evidence, index=index: archive.write_review(index, attempt, evidence),
+                    run_dir=episode.output, role=current_role.get() or "reviewer",
+                )
                 stage = "actor"
                 record["decision"] = decision
                 archive.write_chunk(index, record)

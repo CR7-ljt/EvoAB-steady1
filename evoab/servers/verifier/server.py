@@ -89,7 +89,8 @@ def process_job(job: VerificationJob, root: Path, *, model_preset: str | None = 
     if model_preset:
         from .model import evaluate
         verdict = evaluate(model_preset, result, run.native_outcome, actions, samples,
-                           max_camera_groups, images_per_request, native_event_seq=run.native_event_seq)
+                           max_camera_groups, images_per_request, native_event_seq=run.native_event_seq,
+                           run_dir=trajectory.parent)
     else:
         verdict = {"backend": "stub", "result": "insufficient_evidence",
                    "evidence": [{"event_seq": s["event_seq"], "snapshot_ref": s["snapshot_ref"]} for s in samples],

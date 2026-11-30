@@ -233,10 +233,15 @@ standalone `grasp`, `release`, and `hold` calls with these `move` arguments.
 
 Each run writes a directory under `--output-dir`. The append-only
 `trajectory.jsonl` holds run events, the native outcome, the run summary
-(including aggregated `usage` and `usage_by_source` across agent rounds, Direct
-inferences, delegated roles, chunk reviews and observation auto-prompting), and
-the verification verdict (with its own `usage` when model-backed verification
-is enabled). Each new record begins with a readable
+(including fine-grained `usage`, `usage_by_source`, `usage_by_role`,
+`usage_by_phase`, and `timing`), and the verification verdict (with its own
+`usage` and `latency_s` when model-backed verification is enabled). Physical
+provider attempts across agent rounds, transcript compaction, retries, Direct
+inferences and VLA chunk reviews are appended to `llm_calls.jsonl`; each row in
+`agent/rounds.jsonl` also records per-iteration `timing` (`round_s`, `llm_s`,
+`tool_s`, `queue_wait_s`). Multi-episode methods (`loop.episodes.repeat > 1`)
+write `sequence_summary.json` aggregating episode outcomes, usage and timing.
+Each new record begins with a readable
 English `label`, such as `Tool · move · Receipt` or `Verification Result`.
 The `type` field identifies the event schema. For `AgentActivity`, the original
 activity title is stored as `activity_label` in new records. Older runs may
@@ -304,7 +309,7 @@ result = run(SessionConfig(
     recipe="code", recipe_overrides={"roles.main.act": ["tools", "code"]},
     agent=AgentConfig(model="my-model"),
 ))
-print(result.task_success)
+print(result.task_success, result.usage, result.timing)
 ```
 
 `Session(SessionConfig(...))` gives direct access to the episode's tools;

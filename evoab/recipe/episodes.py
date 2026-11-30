@@ -2,30 +2,178 @@
 
 Each episode is an ordinary ``evoab run`` child process with its own environment
 reset and run directory; the shared experience directory carries skills and
-programs forward. The sequence stops early on success when the recipe asks.
+programs forward. The sequence stops early on success when the recipe asks and
+persists aggregated token usage and timing in ``sequence_summary.json``.
 """
 
 from __future__ import annotations
 
 import subprocess
 import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from evoab.records.artifacts.run import write_json_atomic
+from evoab.records.artifacts.trajectory import read_run_records
+from evoab.records.artifacts.usage import (
+    add_usage,
+    collect_run_accounting,
+    collect_run_timing,
+    empty_usage,
+    normalize_usage,
+)
+
+SEQUENCE_SUMMARY = "sequence_summary.json"
+_TIMING_SUM_KEYS = ("startup_s", "agent_s", "finalize_s", "total_s", "llm_s", "tools_s", "queue_wait_s")
+
+
+def _snapshot_dirs(root: Path) -> set[Path]:
+    if not root.is_dir():
+        return set()
+    return {child.resolve() for child in root.iterdir() if child.is_dir()}
+
+
+def _summarize_episode_dir(run_dir: Path, *, index: int, exit_code: int) -> dict[str, Any]:
+    result = read_run_records(run_dir).result or {}
+    if isinstance(result.get("usage"), dict) and "requests" in result["usage"]:
+        usage = normalize_usage(result["usage"])
+    else:
+        usage = collect_run_accounting(run_dir)["usage"]
+    timing = result.get("timing") if isinstance(result.get("timing"), dict) else collect_run_timing(run_dir)
+    return {
+        "episode_index": index,
+        "run_id": run_dir.name,
+        "run_dir": str(run_dir),
+        "exit_code": exit_code,
+        "task_success": result.get("task_success"),
+        "steps": result.get("steps"),
+        "elapsed_s": result.get("elapsed_s"),
+        "usage": usage,
+        "timing": timing,
+    }
+
+
+def build_sequence_summary(
+    *,
+    recipe_id: str | None,
+    repeat_budget: int,
+    stop_on_success: bool,
+    started_at: float,
+    finished_at: float,
+    episode_records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Aggregate token usage, timing, and outcomes across repeated episodes."""
+    total_usage = empty_usage()
+    timing_totals = {key: 0.0 for key in _TIMING_SUM_KEYS}
+    tools_by_name: dict[str, dict[str, Any]] = {}
+    for ep in episode_records:
+        ep_usage = normalize_usage(ep.get("usage"))
+        add_usage(total_usage, ep_usage, requests=ep_usage["requests"])
+        ep_timing = ep.get("timing") if isinstance(ep.get("timing"), dict) else {}
+        for key in _TIMING_SUM_KEYS:
+            timing_totals[key] += float(ep_timing.get(key) or 0.0)
+        for tname, tinfo in (ep_timing.get("tools_by_name") or {}).items():
+            if not isinstance(tinfo, dict):
+                continue
+            bucket = tools_by_name.setdefault(tname, {"calls": 0, "duration_s": 0.0, "queue_wait_s": 0.0})
+            bucket["calls"] += int(tinfo.get("calls") or 0)
+            bucket["duration_s"] += float(tinfo.get("duration_s") or 0.0)
+            bucket["queue_wait_s"] += float(tinfo.get("queue_wait_s") or 0.0)
+
+    rounded_tools = {
+        name: {
+            "calls": item["calls"],
+            "duration_s": round(item["duration_s"], 3),
+            "queue_wait_s": round(item["queue_wait_s"], 3),
+        }
+        for name, item in sorted(tools_by_name.items(), key=lambda kv: (-kv[1]["duration_s"], kv[0]))
+    }
+    successes = sum(1 for ep in episode_records if ep.get("task_success") is True)
+    return {
+        "recipe": recipe_id,
+        "repeat_budget": repeat_budget,
+        "stop_on_success": stop_on_success,
+        "episodes_run": len(episode_records),
+        "success_count": successes,
+        "task_success": successes > 0,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "sequence_elapsed_s": round(max(0.0, finished_at - started_at), 3),
+        "usage": total_usage,
+        "timing": {
+            **{key: round(val, 3) for key, val in timing_totals.items()},
+            "tools_by_name": rounded_tools,
+        },
+        "episodes": episode_records,
+    }
+
+
+def _persist_sequence_summary(summary: dict[str, Any], *, output_dir: Path, experience_dir: str | None) -> None:
+    targets = [output_dir / SEQUENCE_SUMMARY]
+    if experience_dir:
+        exp_path = Path(experience_dir).resolve() / SEQUENCE_SUMMARY
+        if exp_path != targets[0].resolve():
+            targets.append(exp_path)
+    for target in targets:
+        try:
+            write_json_atomic(target, summary, trailing_newline=True)
+        except OSError:
+            continue
 
 
 def run_sequence(argv: list[str], args) -> int:
     episodes = args.recipe.loop.episodes
+    output_dir = Path(getattr(args, "output_dir", None) or "outputs").resolve()
+    started_at = time.time()
+    episode_records: list[dict[str, Any]] = []
     code = 1
-    for index in range(episodes.repeat):
-        command = [sys.executable, "-m", "evoab", *argv, "--set", "loop.episodes.repeat=1"]
-        if args.experience_dir:
-            command += ["--experience-dir", args.experience_dir]
-        print(f"[evoab] episode {index + 1}/{episodes.repeat} of {args.recipe_id}", file=sys.stderr, flush=True)
-        try:
-            code = subprocess.call(command)
-        except KeyboardInterrupt:
-            return 130
-        if code == 0 and episodes.stop_on_success:
-            break
-        if code not in (0, 1, 75):
-            # A crash or interruption is not a learning outcome; stop the sequence.
-            break
+    try:
+        for index in range(episodes.repeat):
+            before = _snapshot_dirs(output_dir)
+            ep_started = time.time()
+            command = [sys.executable, "-m", "evoab", *argv, "--set", "loop.episodes.repeat=1"]
+            if args.experience_dir:
+                command += ["--experience-dir", args.experience_dir]
+            print(f"[evoab] episode {index + 1}/{episodes.repeat} of {args.recipe_id}", file=sys.stderr, flush=True)
+            try:
+                code = subprocess.call(command)
+            except KeyboardInterrupt:
+                return 130
+            new_dirs = sorted(_snapshot_dirs(output_dir) - before, key=lambda p: p.stat().st_mtime)
+            if new_dirs:
+                for ep_dir in new_dirs:
+                    episode_records.append(_summarize_episode_dir(ep_dir, index=index + 1, exit_code=code))
+            else:
+                episode_records.append({
+                    "episode_index": index + 1,
+                    "run_id": None,
+                    "run_dir": None,
+                    "exit_code": code,
+                    "task_success": True if code == 0 else None,
+                    "steps": None,
+                    "elapsed_s": round(max(0.0, time.time() - ep_started), 3),
+                    "usage": empty_usage(),
+                    "timing": {},
+                })
+            if code == 0 and episodes.stop_on_success:
+                break
+            if code not in (0, 1, 75):
+                # A crash or interruption is not a learning outcome; stop the sequence.
+                break
+    finally:
+        if episode_records:
+            summary = build_sequence_summary(
+                recipe_id=getattr(args, "recipe_id", None),
+                repeat_budget=episodes.repeat,
+                stop_on_success=bool(episodes.stop_on_success),
+                started_at=started_at,
+                finished_at=time.time(),
+                episode_records=episode_records,
+            )
+            _persist_sequence_summary(
+                summary,
+                output_dir=output_dir,
+                experience_dir=getattr(args, "experience_dir", None),
+            )
     return code
