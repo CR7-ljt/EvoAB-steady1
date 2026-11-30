@@ -20,8 +20,10 @@ from typing import Any
 from evoab.apps.workbench import jobs
 from evoab.records.artifacts.trajectory import read_run_records
 from evoab.records.artifacts.usage import (
+    add_usage,
     collect_run_usage,
     empty_usage,
+    has_native_primary_records,
     has_native_usage_records,
     normalize_usage,
 )
@@ -29,6 +31,7 @@ from evoab.records.artifacts.usage import (
 #: An unfinalized run whose files changed this recently counts as running.
 RUNNING_WINDOW_S = 180
 USAGE_CACHE = "studio_usage.json"
+USAGE_CACHE_VERSION = 2
 #: Launch records and logs written by Studio under the runs root.
 STUDIO_DIR = ".studio"
 _RUN_DIR_LINE = re.compile(r"--run-dir (\S+)")
@@ -57,11 +60,7 @@ def _usage_from_body(raw: str) -> dict[str, Any] | None:
     return usage
 
 
-def collect_usage(run_dir: Path) -> dict[str, int]:
-    """Sum token usage over every recorded model call of one run."""
-    totals, _ = collect_run_usage(run_dir)
-    if totals["requests"] or has_native_usage_records(run_dir):
-        return totals
+def _collect_legacy_primary_usage(run_dir: Path) -> dict[str, int]:
     totals = empty_usage()
     q0_metas = sorted(run_dir.glob("q0/sessions/*/api/*/attempt_*/meta.json"))
     if q0_metas:
@@ -70,29 +69,7 @@ def collect_usage(run_dir: Path) -> dict[str, int]:
             usage = (meta or {}).get("usage")
             if not isinstance(usage, dict) or not usage:
                 continue
-            totals["requests"] += 1
-            prompt = usage.get("input_tokens", usage.get("prompt_tokens", 0)) or 0
-            completion = usage.get("output_tokens", usage.get("completion_tokens", 0)) or 0
-            prompt_details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
-            completion_details = usage.get("output_tokens_details") or usage.get("completion_tokens_details") or {}
-            cached = (
-                prompt_details.get("cached_tokens")
-                or usage.get("cached_input_tokens")
-                or usage.get("cache_read_input_tokens")
-                or usage.get("cache_read_tokens")
-                or 0
-            )
-            reasoning = (
-                completion_details.get("reasoning_tokens")
-                or usage.get("reasoning_tokens")
-                or usage.get("thinking_tokens")
-                or 0
-            )
-            totals["input_tokens"] += int(prompt)
-            totals["output_tokens"] += int(completion)
-            totals["cached_input_tokens"] += int(cached)
-            totals["reasoning_tokens"] += int(reasoning)
-            totals["total_tokens"] += int(usage.get("total_tokens") or int(prompt) + int(completion))
+            add_usage(totals, usage, requests=1)
         return totals
     for body in sorted(run_dir.glob("*_responses/exchange_*/response.body.gz")):
         totals["requests"] += 1
@@ -102,15 +79,17 @@ def collect_usage(run_dir: Path) -> dict[str, int]:
             continue
         if not usage:
             continue
-        prompt = usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0
-        completion = usage.get("completion_tokens", usage.get("output_tokens", 0)) or 0
-        prompt_details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
-        completion_details = usage.get("completion_tokens_details") or usage.get("output_tokens_details") or {}
-        totals["input_tokens"] += int(prompt)
-        totals["output_tokens"] += int(completion)
-        totals["cached_input_tokens"] += int(prompt_details.get("cached_tokens") or 0)
-        totals["reasoning_tokens"] += int(completion_details.get("reasoning_tokens") or 0)
-        totals["total_tokens"] += int(usage.get("total_tokens") or prompt + completion)
+        add_usage(totals, usage, requests=0)
+    return totals
+
+
+def collect_usage(run_dir: Path) -> dict[str, int]:
+    """Sum token usage over every recorded model call of one run."""
+    totals, by_source = collect_run_usage(run_dir)
+    if "agent" not in by_source and "direct" not in by_source and not has_native_primary_records(run_dir):
+        legacy = _collect_legacy_primary_usage(run_dir)
+        if legacy["requests"]:
+            add_usage(totals, legacy, requests=legacy["requests"])
     return totals
 
 
@@ -120,12 +99,16 @@ def _usage(run_dir: Path, finished: bool, result: dict[str, Any] | None = None) 
     cache = run_dir / USAGE_CACHE
     if finished:
         cached = _read_json(cache)
-        if cached is not None and (cached.get("requests") or not has_native_usage_records(run_dir)):
+        if (
+            cached is not None
+            and cached.get("schema_version") == USAGE_CACHE_VERSION
+            and (cached.get("requests") or not has_native_usage_records(run_dir))
+        ):
             return normalize_usage(cached)
     usage = collect_usage(run_dir)
     if finished:
         try:
-            cache.write_text(json.dumps(usage), encoding="utf-8")
+            cache.write_text(json.dumps({"schema_version": USAGE_CACHE_VERSION, **usage}), encoding="utf-8")
         except OSError:
             pass
     return usage

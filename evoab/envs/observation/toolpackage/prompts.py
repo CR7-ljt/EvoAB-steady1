@@ -94,6 +94,14 @@ def extract_prompts_by_rule(instruction: str, *, max_targets: int = 6) -> list[T
     return targets
 
 
+class _VLMPromptParseError(ValueError):
+    """Raised when an HTTP 200 VLM response returns malformed target JSON after spending tokens."""
+
+    def __init__(self, message: str, usage_meta: dict[str, Any]):
+        super().__init__(message)
+        self.usage_meta = usage_meta
+
+
 def extract_prompts_by_vlm(
     instruction: str,
     config: AutoPromptConfig,
@@ -144,11 +152,26 @@ def extract_prompts_by_vlm(
     )
     response.raise_for_status()
     body = response.json()
-    content = body["choices"][0]["message"]["content"]
-    parsed = _parse_json_object(content)
-    items = parsed.get("targets") if isinstance(parsed, dict) else None
-    if not isinstance(items, list):
-        raise ValueError("VLM response missing 'targets' list")
+    raw_usage = body.get("usage") if isinstance(body, dict) else None
+    try:
+        usage_counts = normalize_usage(raw_usage, requests=1)
+    except Exception:  # noqa: BLE001 - malformed usage fields must not discard extracted targets
+        usage_counts = normalize_usage(None, requests=1)
+    meta: dict[str, Any] = {
+        "strategy": "vlm",
+        "model": config.vlm_model,
+        "elapsed_s": round(time.monotonic() - started, 3),
+        **usage_counts,
+    }
+    try:
+        content = body["choices"][0]["message"]["content"]
+        parsed = _parse_json_object(content)
+        items = parsed.get("targets") if isinstance(parsed, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("VLM response missing 'targets' list")
+    except Exception as error:
+        raise _VLMPromptParseError(str(error), meta) from error
+
     seen: set[str] = set()
     result: list[TargetSpec] = []
     for item in items:
@@ -166,12 +189,6 @@ def extract_prompts_by_vlm(
         result.append(TargetSpec(label=label, prompt=prompt, source="auto_vlm"))
         if len(result) >= config.max_targets:
             break
-    meta: dict[str, Any] = {
-        "strategy": "vlm",
-        "model": config.vlm_model,
-        "elapsed_s": round(time.monotonic() - started, 3),
-        **normalize_usage(body.get("usage"), requests=1),
-    }
     return result, meta
 
 
@@ -223,6 +240,7 @@ def resolve_targets_with_metadata(
     if not auto_prompt.enabled:
         return (), {"strategy": "disabled", **empty_usage()}
 
+    spent_vlm_meta: dict[str, Any] | None = None
     if auto_prompt.strategy in ("vlm", "hybrid"):
         has_vlm = bool(
             auto_prompt.vlm_base_url
@@ -236,9 +254,12 @@ def resolve_targets_with_metadata(
                 )
                 if extracted:
                     return tuple(extracted), meta
+                spent_vlm_meta = meta
             except Exception as error:
                 if auto_prompt.strategy == "vlm":
                     raise
+                if isinstance(error, _VLMPromptParseError):
+                    spent_vlm_meta = error.usage_meta
                 logger.warning("VLM auto-prompt failed, falling back to rule extractor: %s", error)
         elif auto_prompt.strategy == "vlm":
             raise ValueError(
@@ -247,9 +268,12 @@ def resolve_targets_with_metadata(
             )
 
     fallback_text = instruction or short_task.replace("_", " ")
-    return tuple(extract_prompts_by_rule(fallback_text, max_targets=auto_prompt.max_targets)), {
-        "strategy": "rule", **empty_usage(),
-    }
+    fallback_meta = (
+        {**spent_vlm_meta, "strategy": "hybrid_rule_fallback"}
+        if spent_vlm_meta is not None
+        else {"strategy": "rule", **empty_usage()}
+    )
+    return tuple(extract_prompts_by_rule(fallback_text, max_targets=auto_prompt.max_targets)), fallback_meta
 
 
 def resolve_targets(

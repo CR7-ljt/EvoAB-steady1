@@ -126,9 +126,12 @@ class PerRunAggregationTests(unittest.TestCase):
             _write_jsonl(run_dir / "direct" / "calls.jsonl", [
                 {"index": 1, "start_step": 0, "tool": "emit_eef_actions", "targets": [[0, 0, 0, 1, 0, 0, 0, 0]], "executed": [{"row": 0, "step": 1}]},
             ])
-            # Simulate an old pre-fix run sealed without run_summary.usage and with a stale 0-token studio_usage.json cache.
+            # Simulate an old pre-fix run sealed without run_summary.usage and with an unversioned non-zero studio_usage.json cache.
             _write_sealed_run(run_dir, usage=None)
-            (run_dir / USAGE_CACHE).write_text(json.dumps(empty_usage()), encoding="utf-8")
+            (run_dir / USAGE_CACHE).write_text(json.dumps({
+                "requests": 1, "input_tokens": 100, "cached_input_tokens": 0,
+                "output_tokens": 10, "reasoning_tokens": 0, "total_tokens": 110,
+            }), encoding="utf-8")
 
             totals, by_source = collect_run_usage(run_dir)
             self.assertEqual(list(by_source), ["agent"])
@@ -479,6 +482,54 @@ class SessionFinalizeUsageTests(unittest.TestCase):
                 summary = summarize_run(assembly.session_dir)
                 assert summary is not None
                 self.assertEqual(summary["usage"], expected)
+
+    def test_legacy_q0_with_obs_rule_and_malformed_artifacts_and_vlm_hybrid_fallback(self):
+        # 1. Legacy q0 run that also has rule-based obs_toolpackage/targets.json must still read q0 meta.json.
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "legacy_q0"
+            meta_path = run_dir / "q0" / "sessions" / "s1" / "api" / "r1" / "attempt_0" / "meta.json"
+            meta_path.parent.mkdir(parents=True)
+            meta_path.write_text(json.dumps({
+                "usage": {"prompt_tokens": 400, "completion_tokens": 50, "total_tokens": 450},
+            }), encoding="utf-8")
+            obs_dir = run_dir / "obs_toolpackage"
+            obs_dir.mkdir()
+            (obs_dir / "targets.json").write_text(json.dumps({
+                "prompt_usage": {"strategy": "rule", **empty_usage()}, "targets": [],
+            }), encoding="utf-8")
+            self.assertEqual(collect_usage(run_dir)["total_tokens"], 450)
+            self.assertEqual(collect_usage(run_dir)["requests"], 1)
+
+            # Corrupted non-list attempts in direct/calls.jsonl must not crash collect_run_usage.
+            _write_jsonl(run_dir / "direct" / "calls.jsonl", [{"index": 1, "attempts": 123}])
+            totals, _ = collect_run_usage(run_dir)
+            self.assertEqual(totals, empty_usage())
+
+        # 2. Hybrid VLM auto-prompt returning malformed JSON after HTTP 200 retains spent token usage on rule fallback.
+        class _BadJsonResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "choices": [{"message": {"content": "not-json"}}],
+                    "usage": {"prompt_tokens": 310, "completion_tokens": 12, "total_tokens": 322},
+                }
+
+        cfg = AutoPromptConfig(
+            enabled=True, strategy="hybrid", vlm_base_url="http://127.0.0.1:9999/v1",
+            vlm_model="vlm-test", vlm_api_key_env="TEST_OBS_VLM_KEY", include_first_frame=False,
+        )
+        with patch.dict(os.environ, {"TEST_OBS_VLM_KEY": "secret"}), \
+             patch("evoab.envs.observation.toolpackage.prompts.httpx.post", return_value=_BadJsonResp()):
+            targets, meta = resolve_targets_with_metadata(
+                task="pick_cup", instruction="Pick up the blue cup",
+                targets_config=TargetsConfig(), auto_prompt=cfg,
+            )
+            self.assertTrue(any("blue cup" in t.prompt for t in targets))
+            self.assertEqual(meta["strategy"], "hybrid_rule_fallback")
+            self.assertEqual(meta["requests"], 1)
+            self.assertEqual(meta["total_tokens"], 322)
 
 
 if __name__ == "__main__":

@@ -144,7 +144,10 @@ def _collect_direct_calls(path: Path) -> dict[str, int]:
     if not path.is_file():
         return totals
     for record in _read_jsonl(path):
-        for attempt in record.get("attempts") or ():
+        attempts = record.get("attempts")
+        if not isinstance(attempts, list):
+            continue
+        for attempt in attempts:
             if isinstance(attempt, dict):
                 add_usage(totals, attempt.get("usage"), requests=1)
     return totals
@@ -197,11 +200,18 @@ def _collect_obs_prompt(run_dir: Path) -> dict[str, int]:
     return totals
 
 
-def has_native_usage_records(run_dir: Path) -> bool:
-    """Return whether ``run_dir`` contains any native-runtime usage artifact paths."""
+def has_native_primary_records(run_dir: Path) -> bool:
+    """Return whether ``run_dir`` has primary built-in agent or Direct usage artifacts."""
     return (
         (run_dir / "agent" / "rounds.jsonl").is_file()
         or (run_dir / "direct" / "calls.jsonl").is_file()
+    )
+
+
+def has_native_usage_records(run_dir: Path) -> bool:
+    """Return whether ``run_dir`` contains any native-runtime usage artifact paths."""
+    return (
+        has_native_primary_records(run_dir)
         or (run_dir / "roles").is_dir()
         or (run_dir / "actor_sessions").is_dir()
         or (run_dir / "obs_toolpackage" / "targets.json").is_file()

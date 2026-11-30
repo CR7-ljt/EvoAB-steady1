@@ -15,7 +15,7 @@ from uuid import uuid4
 from evoab.records.artifacts.run import build_run_result, normalize_run_result
 from evoab.records.artifacts.records import RunResult
 from evoab.records.artifacts.trajectory import TRAJECTORY, compact_summary, read_run_records, write_start_failure
-from evoab.records.artifacts.usage import collect_run_usage
+from evoab.records.artifacts.usage import collect_run_usage, normalize_usage
 from evoab.tools.client import ToolClient
 from evoab.config import SessionConfig
 from evoab.records.events import SessionOpened, SessionClosed
@@ -579,7 +579,11 @@ class Session:
         finally:
             with self._role_lock:
                 self._role_agents.discard(agent)
-        role_usage, _ = collect_run_usage(run_dir, fallback_agent_usage=result.usage)
+        try:
+            role_usage, _ = collect_run_usage(run_dir, fallback_agent_usage=result.usage)
+        except Exception as error:  # noqa: BLE001 - accounting must not abort role completion.
+            logger.warning("Could not collect role usage for %s: %s", role, error)
+            role_usage = normalize_usage(result.usage)
         report = {"role": role, "act": list(compiled.act), "success": result.success,
                   "message": result.message[:4000], "error": result.error, "stop_reason": result.stop_reason,
                   "turns": result.turns_used, "tool_calls": result.tool_calls, "steps": result.steps_used,
@@ -765,10 +769,16 @@ def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, 
     storage_errors = {**(storage_errors or {}), **subscriptions.errors} or None
     artifact_storage = finish_artifacts(assembly.artifacts)
     finally_error = None
-    usage, usage_by_source = collect_run_usage(
-        assembly.session_dir,
-        fallback_agent_usage=getattr(result, "usage", None),
-    )
+    try:
+        usage, usage_by_source = collect_run_usage(
+            assembly.session_dir,
+            fallback_agent_usage=getattr(result, "usage", None),
+        )
+    except Exception as error:  # noqa: BLE001 - accounting is secondary to sealing the episode outcome.
+        logger.warning("Could not collect run usage: %s", error)
+        storage_errors = {**(storage_errors or {}), "usage": f"{type(error).__name__}: {error}"}
+        usage = normalize_usage(getattr(result, "usage", None))
+        usage_by_source = None
     record = build_run_result(
             args,
             agent_result=result,
