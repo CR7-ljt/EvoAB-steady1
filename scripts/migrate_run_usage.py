@@ -50,6 +50,9 @@ def _imported(raw, *, requests=None, **fields):
     invalid = []
     usage = normalize_usage(raw, requests=requests, invalid=invalid)
     row = {"role": "unattributed", **fields, "usage": usage}
+    if fields.get("model") is not None and not isinstance(fields["model"], str):
+        row.pop("model")
+        invalid.append("invalid model identity")
     if not isinstance(raw, dict) or not raw or invalid:
         row["accounting_complete"] = False
     return row
@@ -122,6 +125,31 @@ def _attempt_key(row):
     return row.get("role_run"), row.get("inference"), row.get("attempt")
 
 
+def _restore_attempts(phase, attempts, covered, *, aggregate_exists=False):
+    """Match archived attempts against only their own source and invocation."""
+    keys = {_attempt_key(row) for row in covered if "inference" in row}
+    unkeyed = any(row["usage"].get("requests") and "inference" not in row for row in covered)
+    new = []
+    for row in attempts:
+        if "inference" in row:
+            key = _attempt_key(row)
+            if key in keys:
+                continue
+            keys.add(key)
+            if unkeyed or aggregate_exists:
+                new.append({**row, "origin": "archived", "attempt_usage": row["usage"], "usage": empty_usage()})
+                continue
+        elif unkeyed or aggregate_exists:
+            continue
+        new.append({**row, "origin": "archived"})
+    if not aggregate_exists:
+        missing = _balance(phase, sum_usages(r["usage"] for r in attempts), covered + new)
+        for row in missing:
+            row["role_run"] = attempts[0].get("role_run")
+        new.extend(missing)
+    return new
+
+
 def migrate(directory: Path) -> int:
     by_phase = defaultdict(list)
     for row in archived_usage(directory):
@@ -146,28 +174,24 @@ def migrate(directory: Path) -> int:
                     damaged.add(row["artifact"])
             sealed = [r for r in available if r.get("origin") == "sealed"]
             attempts = [r for r in available if r.get("origin") != "sealed"]
-            coarse = any(r["usage"].get("requests") and "inference" not in r for r in covered)
-            keys = {_attempt_key(r) for r in covered if "inference" in r}
-            whole_run = phase != "unattributed" and any(_source(r) == "unattributed" and r["usage"].get("requests") for r in existing)
-            new = []
-            for attempt in attempts:
-                if "inference" in attempt:
-                    key = _attempt_key(attempt)
-                    if key in keys:
-                        continue
-                    keys.add(key)
-                    if coarse or whole_run:
-                        # An existing unkeyed total may already pay for this attempt. Keep
-                        # its archive breakdown for replay without charging the run twice.
-                        new.append({**attempt, "origin": "archived", "attempt_usage": attempt["usage"], "usage": empty_usage()})
-                        continue
-                elif coarse or whole_run:
-                    continue
-                new.append({**attempt, "origin": "archived"})
-            rows.extend(new)
-            target = sealed or attempts
-            if target and not whole_run:
-                rows.extend(_balance(phase, sum_usages(r["usage"] for r in target), covered + new))
+            whole_run = phase != "unattributed" and any(
+                _source(r) == "unattributed" and r.get("origin") == "archived" and r["usage"].get("requests")
+                for r in existing)
+            role_total = phase == "roles" and any(
+                r["phase"] == "roles" and not r.get("role_run") and r.get("origin") == "archived"
+                and r["usage"].get("requests") for r in covered)
+            groups = defaultdict(list)
+            for row in attempts:
+                groups[row["phase"], row.get("role_run")].append(row)
+            restored = []
+            for (attempt_phase, role_run), group in groups.items():
+                peers = [r for r in covered if r.get("role_run") == role_run and (
+                    r["phase"] == attempt_phase or (attempt_phase == "agent" and r["phase"] == "compaction"))]
+                restored.extend(_restore_attempts(attempt_phase, group, peers, aggregate_exists=whole_run or role_total))
+            rows.extend(restored)
+            aggregate = sealed or (attempts if role_total else [])
+            if aggregate and not whole_run:
+                rows.extend(_balance(phase, sum_usages(r["usage"] for r in aggregate), covered + restored))
         append_call_lines(ledger, b"".join((json.dumps(row) + "\n").encode() for row in rows))
         return len(rows)
 

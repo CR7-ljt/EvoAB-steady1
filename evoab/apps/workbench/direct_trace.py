@@ -26,7 +26,10 @@ def _attempt_usage(run_dir: Path) -> dict[tuple[int, int], list[dict]]:
     groups = defaultdict(list)
     archived = {}
     nested = run_dir.parent.name == "roles"
-    calls, _ = read_run_calls(run_dir.parent.parent if nested else run_dir)
+    calls, complete = read_run_calls(run_dir.parent.parent if nested else run_dir, check_measurements=False)
+    if not complete:
+        # A dropped row may be a retry for any attempt, including one with other valid rows.
+        return {}
     for row in calls:
         if (row["phase"] != "direct" or row.get("role_run") != (run_dir.name if nested else None)
                 or "inference" not in row):

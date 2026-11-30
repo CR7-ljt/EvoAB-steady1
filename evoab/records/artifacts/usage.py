@@ -99,7 +99,10 @@ def _first_float(*values: Any) -> float | None:
 
 def normalize_usage(raw: Any, *, requests: int | None = None, invalid: list[str] | None = None) -> dict[str, int]:
     """Convert provider, runtime, or persisted usage payloads into canonical integer counts."""
+    measured = False
+
     def count(*values: Any) -> int:
+        nonlocal measured
         for value in values:
             if value is None:
                 continue
@@ -107,6 +110,7 @@ def normalize_usage(raw: Any, *, requests: int | None = None, invalid: list[str]
                 number = int(value)
                 if isinstance(value, bool) or number < 0 or (isinstance(value, float) and value != number):
                     raise ValueError
+                measured = True
                 return number
             except (TypeError, ValueError, OverflowError):
                 if invalid is not None:
@@ -123,6 +127,8 @@ def normalize_usage(raw: Any, *, requests: int | None = None, invalid: list[str]
         _get(raw, "cached_input_tokens"),
         _get(raw, "cache_read_tokens"),
         _get(raw, "cache_read_input_tokens"),
+        _get(raw, "cached_tokens"),
+        _get(raw, "prompt_cache_hit_tokens"),
         _get(input_details, "cached_tokens"),
     )
     cache_write_tokens = count(
@@ -156,6 +162,8 @@ def normalize_usage(raw: Any, *, requests: int | None = None, invalid: list[str]
         estimated_tokens,
         total_tokens,
     ))
+    if invalid is not None and not measured:
+        invalid.append("no token counters reported")
     if requests is not None:
         req_count = count(requests)
     elif (raw_requests := _get(raw, "requests")) is not None and not isinstance(raw_requests, bool):
@@ -303,6 +311,7 @@ def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, An
     scope = _LLM_CALL_SCOPE.get()
     if scope is None:
         return None
+    receipt = uuid4().hex if scope.phase == "verifier" else None
     try:
         started_at_ms = _first_int(_get(call, "started_at_ms"))
         duration_ms = _first_int(_get(call, "duration_ms"))
@@ -336,14 +345,20 @@ def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, An
         if (invalid or _get(raw_usage, "accounting_complete") is False or raw_usage is None
                 or isinstance(raw_usage, (str, list, int, float))):
             row["accounting_complete"] = False
-        if scope.phase == "verifier":
-            row["attempt_id"] = uuid4().hex
+        if receipt:
+            row["attempt_id"] = receipt
         if attempt := _DIRECT_ATTEMPT.get():
             row["inference"], row["attempt"] = attempt
         flush_run_calls(scope.run_dir, row)
         return row
     except OSError:
         logger.exception("Provider call pending for %s", scope.run_dir / LLM_CALLS_FILE)
+        if receipt:
+            from .trajectory import note_pending_verifier_call
+            try:
+                note_pending_verifier_call(scope.run_dir, receipt)
+            except (OSError, KeyError, TypeError, ValueError):
+                logger.exception("Could not persist verifier accounting receipt for %s", scope.run_dir)
         return None
 
 
@@ -364,7 +379,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def read_run_calls(run_dir: Path) -> tuple[list[dict[str, Any]], bool]:
+def read_run_calls(run_dir: Path, *, check_measurements: bool = True) -> tuple[list[dict[str, Any]], bool]:
     """Read usable call records and indicate whether every stored row was usable."""
     complete = True
     try:
@@ -379,11 +394,11 @@ def read_run_calls(run_dir: Path) -> tuple[list[dict[str, Any]], bool]:
         return [], False
     with ledger:
         fcntl.flock(ledger, fcntl.LOCK_SH)
-        records, intact = decode_call_rows(ledger)
+        records, intact = decode_call_rows(ledger, check_measurements=check_measurements)
     return records, complete and intact
 
 
-def decode_call_rows(ledger) -> tuple[list[dict[str, Any]], bool]:
+def decode_call_rows(ledger, *, check_measurements: bool = True) -> tuple[list[dict[str, Any]], bool]:
     """Decode validated JSONL rows from a ledger the caller already locked."""
     records = []
     complete = True
@@ -405,7 +420,7 @@ def decode_call_rows(ledger) -> tuple[list[dict[str, Any]], bool]:
                     not all(type(row.get(key)) is int for key in ("inference", "attempt")))):
             complete = False
             continue
-        if row.get("accounting_complete") is False:
+        if check_measurements and row.get("accounting_complete") is False:
             complete = False
         records.append(row)
     return records, complete
@@ -421,9 +436,13 @@ def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
     by_source: dict[str, dict[str, int]] = {}
     calls, complete = read_run_calls(Path(run_dir))
     from .trajectory import verification_pending_receipts
-    pending = verification_pending_receipts(Path(run_dir))
-    if pending:
-        complete = complete and pending.issubset({call.get("attempt_id") for call in calls})
+    try:
+        pending = verification_pending_receipts(Path(run_dir))
+    except (OSError, KeyError, TypeError, ValueError):
+        complete = False
+    else:
+        if pending:
+            complete = complete and pending.issubset({call.get("attempt_id") for call in calls})
     for call in calls:
         if "attempt_usage" in call:
             continue

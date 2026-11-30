@@ -1223,14 +1223,14 @@ class ArchiveAndProviderTests(unittest.TestCase):
             root = Path(name)
             client = ModelClient("p")
             try:
-                with patch.object(client._provider, "_ensure_client", return_value=sdk), llm_call_scope(root):
+                client._provider._client = sdk
+                with llm_call_scope(root):
                     self.assertEqual(client.complete(messages).usage["reasoning_tokens"], 25)
                     reply = client._loop.run_until_complete(client._provider.chat_stream_with_retry(messages=messages))
                     self.assertEqual(reply.usage.reasoning_tokens, 25)
                     raw_usage.pop("completion_tokens_details")
                     self.assertEqual(client.complete(messages).usage["reasoning_tokens"], 0)
             finally:
-                client._loop.run_until_complete(sdk.close())
                 client.close()
             self.assertEqual(observed.call_count, 3)
             calls, intact = read_run_calls(root)
@@ -1278,7 +1278,10 @@ class ArchiveAndProviderTests(unittest.TestCase):
 
     def test_reviewer_from_delegated_tool_execution(self):
         from unittest.mock import Mock
-        from evoab.runtime.correlation import execution_role, current_role, current_role_run
+        from evoab.runtime.correlation import execution_role
+        from evoab.tools.hybrid.contracts import HybridCapabilities, Proposal
+        from evoab.tools.hybrid.observations import ObservationInputs
+        from evoab.tools.hybrid.runner import ActorRunner
         from evoab.tools.hybrid.reviewer import ChunkReviewer
         from evoab.records.artifacts.usage import read_run_calls
         reviewer = ChunkReviewer(enabled=False, model="fixture", prompt_path="", validator=lambda decision, *_: decision)
@@ -1286,15 +1289,135 @@ class ArchiveAndProviderTests(unittest.TestCase):
         def reply(*args, **kwargs):
             record_run_llm_call({"usage": {"total_tokens": 13}, "started_at_ms": 1000, "duration_ms": 500})
             return SimpleNamespace(error=False, finish_reason="tool_calls", tool_calls=[
-                {"name": "submit_review", "arguments": {"mode": "stop"}}])
+                {"name": "submit_review", "arguments": {"mode": "stop", "continuation": "done"}}])
         reviewer._client = Mock(complete=reply)
         with tempfile.TemporaryDirectory() as name, patch("evoab.tools.hybrid.reviewer.decision_schema", return_value={}):
             root = Path(name)
-            with execution_role("worker", "worker-7"):
-                reviewer.decide(context={"request_id": "test"}, images={}, actions_per_chunk=1, run_dir=root,
-                                role=current_role.get(), role_run=current_role_run.get())
+            episode = SimpleNamespace(output=root, instruction="fixture", latest_feedback=None, recent_observations=[],
+                task_requirements=None, storage_errors={}, require_active=lambda: None, state=SimpleNamespace(state_version=1, ended=False),
+                env=SimpleNamespace(uncertain=False, capture=lambda _: {"state_version": 1}))
+            model_info = SimpleNamespace(model="fixture", model_id="fixture", runtime="fixture", model_config_name="fixture",
+                                         profile=SimpleNamespace(model_dump=lambda **_: {}))
+            prediction = SimpleNamespace(sequence=1, checkpoint_sha256="", prediction=SimpleNamespace(model_dump=lambda **_: {"kind":"fixture"}))
+            actor = SimpleNamespace(info=model_info, predict=lambda _: prediction)
+            binding = SimpleNamespace(action_horizon=1, capabilities=HybridCapabilities(("arm",), {}, default_actions=1, max_actions=1),
+                encode_observation=lambda *_: {}, validate_scope=lambda *_: {}, preview=lambda *_: {}, review_context=lambda *_: {},
+                decode_prediction=lambda *_: Proposal([], 1, {}, {}, [], []))
+            with execution_role("worker", "worker-7"), patch.object(ObservationInputs, "capture", return_value=ObservationInputs({}, {})):
+                result = ActorRunner(episode, actor=actor, binding=binding, reviewer=reviewer).run("fixture", ["arm"])
+            self.assertIsNone(result["error"])
+            self.assertFalse(result["execution_started"])
             self.assertEqual(read_run_calls(root)[0][0]["role_run"], "worker-7")
             self.assertEqual(collect_run_timing(root, role_run="worker-7")["llm_s"], .5)
+
+    def test_endpoint_fallback_and_malformed_provider_breakdowns(self):
+        import httpx
+        from nanobot.config.schema import Config
+        from openai import AsyncOpenAI
+        from evoab.agent.models.catalog import ModelClient
+        from evoab.records.artifacts.usage import read_run_calls
+        cfg = Config.model_validate({"providers": {"wire": {"api_key": "fixture", "api_base": "http://fixture.invalid/v1",
+            "api": {"supported_apis": ["responses", "chat_completions"], "preferred_api": "responses"}}},
+            "model_presets": {"p": {"model": "fixture", "provider": "wire"}}})
+        sent = []
+        raw = {"prompt_tokens": 100, "completion_tokens": "unavailable", "prompt_tokens_details": {
+            "cached_tokens": 80, "cache_write_tokens": 5}}
+        async def reply(request):
+            sent.append(request.url.path)
+            await asyncio.sleep(.012)
+            if request.url.path.endswith("/responses"):
+                return httpx.Response(400, json={"error": {"code": "unsupported_parameter",
+                                                         "param": "max_output_tokens", "message": "unsupported parameter"}})
+            return httpx.Response(200, json={"id": "test", "created": 1, "object": "chat.completion", "model": "fixture",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+                "usage": raw})
+        sdk = AsyncOpenAI(api_key="fixture", base_url="http://fixture.invalid/v1",
+                          http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)))
+        with tempfile.TemporaryDirectory() as name, patch("evoab.agent.models.catalog.load_config", return_value=cfg), \
+                patch("nanobot.llm_usage.service.record_llm_call"):
+            root = Path(name)
+            client = ModelClient("p")
+            client._provider._client = sdk
+            try:
+                messages = [{"role": "user", "content": "test"}]
+                with llm_call_scope(root):
+                    self.assertEqual(client.complete(messages).content, "ok")
+                self.assertEqual(sent, ["/v1/responses", "/v1/chat/completions"])
+                rows, intact = read_run_calls(root)
+                self.assertFalse(intact)
+                self.assertEqual([r["finish_reason"] for r in rows], ["error","stop"])
+                self.assertEqual(rows[0]["error_status_code"], 400)
+                self.assertTrue(all(r["latency_s"] >= .01 for r in rows))
+                self.assertGreater(rows[1]["started_at"], rows[0]["started_at"])
+                self.assertEqual([rows[1]["usage"][k] for k in ("input_tokens","cached_input_tokens","cache_write_tokens","uncached_input_tokens")],
+                                 [100, 80, 5, 15])
+            finally:
+                client.close()
+
+        from evoab.agent.models.provider import _OpenAIProvider
+        for usage, total, valid in (({"prompt_tokens": 10, "completion_tokens": 7, "total_tokens": "unknown"}, 17, False),
+                                     ({"prompt_tokens": 10, "completion_tokens": 7}, 17, True),
+                                     ({"prompt_tokens": 0, "completion_tokens": 0}, 0, True), ({}, 0, False)):
+            parsed = _OpenAIProvider._extract_usage({"usage": usage})
+            self.assertEqual((parsed.total_tokens, getattr(parsed, "accounting_complete", True)), (total, valid))
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            for raw in ({}, {"unrelated": 0}, {"total_tokens": 0}):
+                _record(root, "main", "obs_prompt", raw)
+            rows, _ = read_run_calls(root)
+            self.assertEqual([r.get("accounting_complete", True) for r in rows], [False, False, True])
+            self.assertEqual(collect_run_accounting(root)["usage"]["requests"], 3)
+
+    def test_independent_role_attempts_and_invalid_archived_model(self):
+        from scripts.migrate_run_usage import migrate
+        from evoab.apps.workbench.direct_trace import build
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            _record(root, "worker", "agent", {"total_tokens": 100}, role_run="001_worker")
+            role = root / "roles/002_worker"
+            _write_jsonl(role / "direct/calls.jsonl", [{"index": 1, "attempts": [{"attempt": 1, "usage": {"total_tokens": 15}}]}])
+            meta = root / "q0/sessions/s/api/a/attempt_0/meta.json"
+            meta.parent.mkdir(parents=True)
+            meta.write_text('{"model":17,"usage":{"total_tokens":18}}')
+            self.assertEqual((migrate(root), migrate(root)), (2, 0))
+            info = collect_run_accounting(root)
+            self.assertFalse(info["usage_complete"])
+            self.assertEqual(info["usage_by_source"]["roles"]["total_tokens"], 115)
+            self.assertEqual(info["usage"]["total_tokens"], 133)
+            self.assertEqual(build(role)["calls"][0]["usage"]["total_tokens"], 15)
+            with (root / LLM_CALLS_FILE).open("ab") as stream:
+                stream.write(b'{"phase":')
+            self.assertIsNone(build(role)["calls"][0]["usage"])
+            self.assertEqual(collect_run_accounting(root)["usage"]["total_tokens"], 133)
+
+    def test_verifier_receipt_survives_loss_of_its_process_before_the_verdict(self):
+        from evoab.records.artifacts.trajectory import append_verification
+        from evoab.records.artifacts.usage import open_call_ledger
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            _record(root, "main", "agent", {"total_tokens": 8})
+            _write_jsonl(root / TRAJECTORY, [{"type": "run_summary", "event_seq": 1,
+                "summary": {"config": {}, "verification": {"request_id": "v", "status": "pending"}}},
+                {"type": "SessionClosed", "event_seq": 2, "accepted": True}])
+            def storage(path, mode, **options):
+                if mode == "a+b":
+                    raise PermissionError("ledger offline")
+                return open_call_ledger(path, mode, **options)
+            with patch("evoab.records.artifacts.usage.open_call_ledger", side_effect=storage), self.assertLogs(level="ERROR"):
+                _record(root, "verifier", "verifier", {"total_tokens": 6})
+            with patch("evoab.records.artifacts.usage._pending_calls", {}):
+                self.assertFalse(collect_run_accounting(root)["usage_complete"])
+                append_verification(root / TRAJECTORY, {"request_id": "v", "status": "completed"})
+                self.assertFalse(collect_run_accounting(root)["usage_complete"])
+            rows = [json.loads(line) for line in (root / TRAJECTORY).read_text().splitlines()]
+            self.assertEqual([r["event_seq"] for r in rows], [1, 2, 3, 4])
+            self.assertEqual(rows[-2]["type"], "verification_accounting_pending")
+            self.assertNotIn("usage", rows[-2])
+            self.assertTrue(collect_run_accounting(root)["usage_complete"])
+            with patch("evoab.records.artifacts.trajectory.verification_pending_receipts", side_effect=PermissionError("trajectory offline")):
+                partial = collect_run_accounting(root)
+            self.assertEqual(partial["usage"]["total_tokens"], 14)
+            self.assertFalse(partial["usage_complete"])
 
     def test_one_bad_counter_keeps_the_vlm_prediction(self):
         response = SimpleNamespace(raise_for_status=lambda: None, json=lambda: {

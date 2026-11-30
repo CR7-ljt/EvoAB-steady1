@@ -491,6 +491,8 @@ The append-only
 Read token counts from the run's `llm_calls.jsonl`. Each provider attempt
 writes one row, including retries, compaction, Direct action inference,
 delegated roles, chunk review, observation prompts and later verifier calls.
+If an OpenAI-compatible endpoint rejects Responses and the client falls back to
+Chat Completions, the rejected request and successful request each have their own timing.
 `RunResult.usage`, the CLI and Studio derive current totals from these rows.
 OpenAI-compatible Chat Completions and Responses retain explicitly reported reasoning tokens,
 including streamed responses. Other transports use the breakdown exposed by their adapter. An unexplained difference
@@ -502,7 +504,8 @@ Across overlapping calls, the overall `llm_s` counts wall time once. The
 available telemetry intervals.
 Group by `role` or `phase` to separate execution costs from verification.
 Accounting assumes a trusted run directory. Processes with write access can change these files.
-A verifier whose ledger write is still pending attaches receipt IDs to its verdict.
+A verifier whose ledger write fails records a receipt ID in the sealed trajectory.
+Its verdict also identifies writes still pending at completion.
 The totals stay marked incomplete until the corresponding calls become readable.
 Each `agent/rounds.jsonl` entry records iteration, model, tool and queue
 timings. Repeated recipes write a sequence summary of the outcomes, usage
