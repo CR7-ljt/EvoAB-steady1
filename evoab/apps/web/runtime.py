@@ -7,10 +7,11 @@ import signal
 import threading
 import time
 
+from evoab.records.artifacts.discovery import discover
 from evoab.records.artifacts.run import write_json_atomic
 from evoab.servers.hosting import HttpServer
 from .media import SnapshotReader
-from .server import Collection, create_monitor_app, discover
+from .server import Collection, create_monitor_app
 
 logger = logging.getLogger(__name__)
 

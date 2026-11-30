@@ -67,8 +67,40 @@ tmux new-session -d -s evoab-studio "evoab studio --port 8770"
 
 Open `http://<host>:8770`. The header shows the commit Studio runs and turns
 amber when that build has local changes or was updated while the page was open.
-**发起任务** picks benchmark, task, method and model; **运行记录** replays runs step by step with token
-cost; **设置** manages models and benchmark runtimes. Every Studio action is also
+Under **发起任务**, choose **运行评测集** and select a task from a deployed
+benchmark. Starting the run launches its Docker container on the Studio host.
+If the catalog is empty, deploy a benchmark under **设置 → 评测集**.
+For robot simulation or hardware, choose **连接机器人**, select the backend,
+enter its service URL and choose **只读检测连接**. Review the active episode ID
+and cameras before continuing. Editing the target or address requires a new probe.
+Studio reserves the service-generated episode instance ID until the run exits.
+Launchers sharing the same Studio configuration reject a duplicate with HTTP 409
+across all addresses of that service. Independent services can reuse a run ID.
+Studio trusts its callers to choose services reachable from the Studio host.
+Use its default loopback binding and an authenticated tunnel for remote operators.
+Studio's stop action interrupts the local run process. Use the robot's hardware
+controls to stop physical motion and confirm it has stopped.
+Studio and `evoab runs list` read runs throughout the configured runs root,
+including sessions inside experiment folders. Search **运行记录** by task, run ID,
+or relative directory. The CLI accepts that directory as a run reference even
+when several experiments use the same run folder name.
+Open a completed simulation under **运行记录**. In the camera player, use
+**回放来源** to switch between the event timeline and a recording, then press
+play. Runs with only a recording open directly in video mode.
+Studio plays MP4 or WebM files in the run directory or its `videos/` folder.
+Open Studio on loopback or through an authenticated SSH tunnel to list and play
+recordings. For runs with camera frames, the first playback creates a seekable
+MP4. The generated movies share a 1 GiB limit under
+`.studio/video-cache/`. If it fills, stop Studio and clear the generated files
+there to make room. Studio discovers runs and aliases inside the configured runs
+root. To open a separate archive, select it explicitly with `evoab replay PATH`.
+An archive with only an MP4 or WebM is playable and has an unverified outcome.
+Studio requires the local operator connection for original camera images and raw
+run files, including originals in its replay monitor. Viewers with access to
+Studio can read run summaries, structured traces and resized replay previews
+from the selected runs root and its discovered subdirectories.
+Runs without recorded footage show an empty state.
+**运行记录** also replays the agent timeline with token costs. **设置** manages models and benchmark runtimes. Every Studio action is also
 a command (`evoab runs launch|list|trace|stop`, `evoab benchmarks list|tasks`,
 add `--json`); the HTTP API is at `/openapi.json`. Studio is frozen while new
 capabilities land in the CLI, recipes and SDK first.
@@ -83,8 +115,9 @@ One `evoab run` is one episode. The split is strict:
 - **The command line says which run**: benchmark, task and scene, where the
   environment and services run, which model, and where output goes.
 
-EvoAB starts the benchmark's container for the episode and stops it afterwards;
-you never start environments or pass their addresses yourself.
+EvoAB starts the benchmark's container for the episode and stops it afterwards.
+Unset `EVOAB_ENV_URL` to select Docker when your shell provides a prepared episode URL.
+An explicit `--env-url` selects a prepared benchmark episode.
 
 ```bash
 evoab run --benchmark calvin --task open_drawer \
@@ -111,6 +144,221 @@ evoab run --benchmark calvin --task open_drawer --recipe tools --model my-model 
 **Outcomes.** Tool success, agent completion and task success are separate. The
 agent ends with `finish`, which returns an acknowledgement; the environment
 decides success and the agent never sees the verdict.
+
+## Connect a robot
+
+Studio accepts robot probes and launches from a local operator. Use the loopback
+Studio URL, or an authenticated SSH tunnel terminating on the Studio host.
+Set `EVOAB_STUDIO_ROBOT_URLS` to the comma-separated base URLs of prepared
+services before starting Studio. The defaults are `http://127.0.0.1:18790`
+and `http://127.0.0.1:18791`. The CLI and SDK use the URL selected by the
+operator directly. A Studio worker reserves its episode for the local OS user across Studio configurations.
+Use one operator host and user per prepared robot service for the duration of an episode.
+Other hosts and direct SDK clients do not share the Studio reservation.
+On hardware, each released worker claims its prepared episode instance for one
+run. If it exits before remote finalization, confirm the physical robot is
+stopped and prepare a fresh service instance before running another episode.
+After loss or replacement of the coordinator's claim storage, treat any
+still-active hardware service as previously claimed and prepare a fresh instance.
+
+List targets with `evoab robots list`. Start the selected backend on the robot or simulation host.
+Set `ENV_URL` to its episode service address as reachable from the harness.
+Inspect the identity and cameras before starting the agent. A prepared service hosts one episode.
+The probe returns an `episode_instance_id` specific to that service instance.
+Studio pins it automatically. Pass `--episode-instance-id` to pin it in a CLI
+run or set `SessionConfig.episode_instance_id` in the SDK. A replacement service
+requires a fresh probe, even when it uses the same address and run ID.
+
+```bash
+evoab robots probe --robot "$ROBOT" --backend "$BACKEND" --env-url "$ENV_URL"
+evoab run --robot "$ROBOT" --backend "$BACKEND" --env-url "$ENV_URL" \
+  --instruction "$INSTRUCTION" --recipe "$RECIPE" --model "$MODEL"
+```
+
+The SDK accepts `SessionConfig(robot=robot, backend=backend, env_url=url, instruction=instruction)`.
+A robot run with a different instruction from the prepared task preserves the scene verdict as evidence.
+Its task outcome is unverified unless a matching evaluation is available.
+
+### Galaxea R1 Lite in MuJoCo
+
+The [R1 Lite MuJoCo adapter](../evoab/embody/r1_lite/mujoco_sim.py) serves a
+prepared episode for the robot’s `mujoco` backend. It uses Galaxea's R1 Lite
+URDF and meshes and fixes the base and torso. The simulator publishes three RGB
+views: `scene` from the left head camera and `left_wrist` and `right_wrist` from
+the D405 mounts. The cameras use the nominal head and wrist fields of view
+([Galaxea hardware specifications](https://docs.galaxea-ai.com/Guide/R1Lite/R1Lite_Hardware_Introduction/)).
+An unfiltered capture returns all three. A move returns the head view and the
+participating arm's wrist view. Both backends report each arm's six joint
+angles, end-effector pose in its declared control frame, and measured opening.
+It models the end-effector at each gripper link. Real pose coordinates come
+from the SDK in the frame verified for that installation. Both accept native
+pose, hold and gripper commands. Neither publishes depth, camera calibration
+or object poses. The episode runs until explicit finish or its step limit.
+At finish, the `stack_blocks` evaluator checks whether the released red block
+has rested on the blue block for the last ten control steps. A different robot
+instruction keeps that score in `scene_outcome` and leaves `task_success` unverified.
+
+Both backends support the same optional read-only `check_move_feasibility`.
+Enable it in MuJoCo with `--pose-path-ik` when testing a hardware setup with
+`[kinematics]` configured as described below. Leave it off when the hardware
+bridge has no verified model. The check uses arm joint feedback and the robot
+model to test the nominal `move` waypoints. It supplies no object coordinates.
+
+On the remote Linux simulation runner, install Python 3.11 or newer and an
+offscreen OpenGL provider. For example, use `libosmesa6` on Debian or Ubuntu.
+From the EvoAB checkout, run the following in a dedicated Python environment.
+
+```bash
+python -m pip install -e '.[agent]' mujoco==3.3.7
+git clone --filter=blob:none --sparse https://github.com/OpenGalaxea/GalaxeaManipSim.git ../GalaxeaManipSim
+git -C ../GalaxeaManipSim sparse-checkout set galaxea_sim/assets/r1_lite
+git -C ../GalaxeaManipSim checkout --detach abe7f5161eeaa150e6eaffdf443af5df7f23f356
+MUJOCO_GL=osmesa python -m evoab.embody.r1_lite.mujoco_sim \
+  --native-root ../GalaxeaManipSim --task stack_blocks --seed 0 \
+  --run-id r1-lite-seed-0 --output-dir /tmp/r1-lite-seed-0 --port 18790
+```
+
+From a second terminal on the runner, connect EvoAB to the prepared episode.
+Use a fresh episode ID and output directory for each run.
+
+```bash
+evoab run --robot r1_lite --backend mujoco --env-url http://127.0.0.1:18790 \
+  --run-id r1-lite-seed-0 --task stack_blocks --recipe tools --model MODEL_PRESET
+```
+
+For acceptance, restart a fresh episode with the same seed and compare its
+initial joint state and scene image. Use the environment client to send one
+native pose step from a measured pose, for example a 1 cm translation with the
+same orientation. Hold the other arm. Keep the step within 0.025 m and 0.15 rad,
+check its receipt and compare the measured pose before and after the step.
+Then complete a stacking episode and verify the service archives
+the RGB observations and reports native `task_success: true`.
+
+### Read-only R1 Lite kinematics
+
+Use the MuJoCo backend’s `kinematics_check` task to test reachability from an all-zero joint state.
+It loads the R1 Lite model with grasp sites between the fingertips, with the base and torso fixed
+and both arm and gripper joint positions set to zero. The scene contains only
+the robot. Each `check_move_feasibility` call starts from that zero state and reports
+whether the nominal pose waypoints have an IK solution. The service offers
+state and RGB observations and accepts no motion commands.
+
+Use the Python environment and pinned Galaxea assets from the preceding simulation setup. Start a
+separate service and connect to it as an R1 Lite robot target.
+
+```bash
+MUJOCO_GL=osmesa python -m evoab.embody.r1_lite.mujoco_sim \
+  --native-root ../GalaxeaManipSim --task kinematics_check \
+  --run-id r1-lite-ik --output-dir /tmp/r1-lite-ik --port 18791
+```
+
+Leave the service running and start the client in a second terminal.
+
+```bash
+evoab run --robot r1_lite --backend mujoco --env-url http://127.0.0.1:18791 \
+  --run-id r1-lite-ik --task kinematics_check --recipe tools --model MODEL_PRESET
+```
+
+Give the session a pose target in world coordinates. Each check keeps the
+robot in the zero state for the next query.
+
+### Galaxea R1 Lite hardware
+
+The [R1 Lite hardware adapter](../evoab/embody/r1_lite/adapter.py) uses Galaxea's
+ROS 2 Humble pose controller, arm and gripper feedback, and compressed RGB
+cameras. In a prepared episode, the EvoAB `move` tool controls arm pose and
+supports grasping, releasing, and holding in place. It uses the
+SDK's end-effector origin in one fixed control frame. Keep the torso and
+chassis fixed. See Galaxea's [motion control interface](https://docs.galaxea-dynamics.com/R1Lite/en/docs/2026/software_interface/r1lite_motion_control/)
+and [driver interface](https://docs.galaxea-dynamics.com/R1Lite/en/docs/2026/software_interface/r1lite_driver/).
+
+Run the service on the SDK host. Install EvoAB in its Python 3.11+ environment
+and source the ROS 2 Humble and installed Galaxea SDK overlays in the same
+shell. The service starts a local child under the SDK's Python 3.10 to use
+`rclpy`. Pass `--ros-python` if the sourced SDK uses a different interpreter.
+Bring up the official **pose** controller in SDK target-topic mode and make
+sure it is the controller for both arms. Verify the robot has one command
+source and that the operator can stop it through the hardware controls.
+
+Create a TOML file with the installed `sdk_version` and fixed `frame_id`.
+To limit an arm's end-effector position, add `[workspace.left]` or
+`[workspace.right]` with both `lower_m` and `upper_m` XYZ arrays in meters
+in `frame_id`. Omit the section for each arm that needs no EvoAB XYZ limit.
+Before dispatch, the adapter checks each configured arm's measured and target
+positions, including the measured position of an arm holding still. The
+per-step translation and rotation limits apply to both arms in every configuration.
+
+Set `feedback_frame_id` if the SDK uses a different header label
+for that **same** frame, including an empty label when the frame has been
+verified separately. Override `scene_topic` if the compressed head RGB topic
+differs on the installed SDK. For installed wrist cameras, add their RGB topics
+under `[wrist_topics]`. Omit sides without a camera. Run the read-only probe
+to check that the configured views and the robot state arrive together.
+
+```toml
+[wrist_topics]
+left = "/hdas/camera_wrist_left/color/image_raw/compressed"
+right = "/hdas/camera_wrist_right/color/image_raw/compressed"
+```
+
+To expose `check_move_feasibility` during a hardware episode, add the
+installed robot's calibrated, expanded URDF to the hardware configuration.
+EvoAB reads the arm geometry and joint limits directly from the URDF and
+checks waypoints using NumPy, which is included in the base installation.
+The path is relative to the TOML file unless absolute. When rolling back to the previous
+MuJoCo-based hardware adapter, reinstall its pinned MuJoCo dependency before
+restarting the read-only feasibility service.
+
+```toml
+[kinematics]
+urdf = "r1-installed.urdf"
+base_link = "sdk_reference_link"
+tip_links = { left = "left_sdk_tip", right = "right_sdk_tip" }
+```
+
+Use the URDF link aligned with `frame_id` and the two links at the origins
+reported by the SDK's end-effector pose topics. Each chain from that base
+must contain the six SDK arm joints in feedback order, named
+`left_arm_joint1` through `left_arm_joint6` and their right-arm counterparts,
+with calibrated joint limits. Model shared mounts as fixed at their measured
+deployment pose. The hardware probe checks that forward kinematics agrees with
+measured SDK poses to within 5 mm and 0.05 rad. The service repeats that
+comparison before each check and rejects a start that drifts by more than
+1 mm or 0.01 rad in pose, or 0.01 rad in any arm joint.
+
+The hardware tool accepts the same `move` arguments and reports the first
+waypoint where the modeled joints cannot reach the requested pose. It reads
+feedback without publishing commands and checks kinematics only. Configured
+workspaces, collisions, dynamics, and SDK execution are outside its scope.
+The tool is available when the service starts with a verified model.
+
+
+```bash
+python -m evoab.embody.r1_lite.server --hardware-config r1-lite.toml --probe
+```
+
+After verifying the measured pose, gripper and RGB feedback and the work
+area, an operator can start a supervised episode.
+
+```bash
+python -m evoab.embody.r1_lite.server --hardware-config r1-lite.toml --enable-motion \
+  --instruction "Your tabletop task" --run-id r1-episode-1 --output-dir runs/r1-episode-1
+```
+
+Leave the service running and start the client in a second terminal.
+
+```bash
+evoab run --robot r1_lite --backend hardware --env-url http://127.0.0.1:18790 \
+  --run-id r1-episode-1 --recipe tools --model MODEL_PRESET
+```
+
+A successful step receipt confirms publication and fresh measured feedback.
+Higher-level motion tools check pose arrival against that feedback. If
+publication might have occurred and feedback fails, the service reports
+uncertain execution and blocks subsequent motion for the episode. Resolve
+that state at the robot before starting a new episode. SDK topics do not give
+this adapter per-command acknowledgements or a confirmed stop. The adapter
+leaves native task success unknown until an evaluator is provided.
 
 ## Methods and recipes
 

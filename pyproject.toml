@@ -23,6 +23,7 @@ dependencies = [
     "huggingface-hub>=0.28,<2",
     "numpy>=1.24",
     "pillow>=10",
+    "av>=14",
     "pydantic>=2,<3",
     "jsonschema>=4.18",
     "pyyaml>=6",
@@ -69,4 +70,4 @@ namespaces = false
 
 # Native services run in separate environments without planner/UI dependencies.
 [tool.evoab.runtime]
-exclude-dependencies = []
+exclude-dependencies = ["av"]

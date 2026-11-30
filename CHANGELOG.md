@@ -7,13 +7,15 @@
   `scripts/validation/` for external policy validation. Managed benchmark
   discovery continues to use the published simulator catalog.
 
+- For zero-state R1 Lite reachability checks, start the simulator with
+  `--task kinematics_check` and select `--robot r1_lite --backend mujoco`
+  in place of `--benchmark r1_lite_kinematics`. The episode keeps its
+  fixed zero state, fingertip grasp sites, scene camera and read-only tools.
+
 - Move review and merge automation for all changes to CodeRabbit Automatic
   Approvals and Triage. Replace the two-approval rule with one approval for
   the current revision and retire the EvoAB merge App workflow. The package
   build and four installation checks remain required.
-
-- Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
-  an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
 
 - R1 Lite hardware `check_move_feasibility` now uses NumPy and the calibrated
   URDF. Existing `[kinematics]` settings continue to work. Hardware setup
@@ -22,6 +24,39 @@
 
 - R1 Lite simulation and hardware feasibility checks now clamp each arm joint's
   IK seed angle to its model limits before testing for convergence.
+
+- Select R1 Lite with `--robot r1_lite --backend mujoco` or `--backend hardware`
+  and a prepared episode URL. These replace `--benchmark r1_lite_mujoco` and
+  `--benchmark r1_lite` in scripts and SDK configuration. Restart the simulator
+  using `python -m evoab.embody.r1_lite.mujoco_sim` so it publishes its backend
+  identity. SDK callers use `SessionConfig(robot=..., backend=..., env_url=...)`.
+  Studio offers both backends under **连接机器人**. **运行评测集** starts the
+  selected task in a managed Docker container. Studio accepts episode URLs for
+  robot probes and robot launches only. Studio tool and team endpoints
+  move from `/api/benchmarks/{integration}/` to `/api/targets/{integration}/`.
+  The stop endpoint returns `stop_requested` when it signals the local worker.
+  Hardware operators confirm the physical stop before preparing another instance.
+  Existing run archives remain readable. Completed simulations now have a Studio
+  single camera area for the event timeline and saved recordings. The R1 Lite
+  simulator now uses the SDK pose-control interface, joint and gripper feedback,
+  and head and wrist RGB. MuJoCo captures `scene`, `left_wrist`, and `right_wrist`
+  by default. Hardware exposes the installed wrists configured in `[wrist_topics]`.
+  Hardware probe consumers read the per-camera `camera_shapes` map in place of
+  `scene_shape`. Use pose commands in the declared control frame for both backends.
+  Use `--pose-path-ik` to match hardware that enables the optional read-only IK check.
+  Studio history and
+  `evoab runs list` now include nested experiment directories under the runs root.
+  The Studio benchmark command preview uses
+  `env -u EVOAB_ENV_URL evoab run` to select managed Docker. Concurrent Studio
+  launches of the same robot service instance now return a conflict across
+  URL aliases. Studio API clients pass the probe's `episode_instance_id` alongside
+  `episode_id` when submitting a robot launch. A worker starts after Studio
+  persists its launch record.
+  Restart prepared robot services with this version to accept the run instruction
+  at finish. Clients check this capability before starting a robot run.
+  MuJoCo scores the final stack at finish and allows further motion
+  after a stable stack. A custom instruction keeps the native scene verdict as
+  evidence in both the service archive and the run record.
 
 - Every physical provider attempt, including retries, compaction, delegated work,
   observation prompts, and post-session verification, writes to the run's

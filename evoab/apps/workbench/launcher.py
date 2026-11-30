@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import socket
 import sys
 import time
 import json
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from evoab.agent.contracts import AgentLaunch
 from evoab.agent.loop import agent_launch, list_agent_launches
+from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench import benchmarks, jobs
 from evoab.apps.workbench.runs import STUDIO_DIR
 
@@ -40,6 +43,10 @@ class LaunchRequest:
     team: list[dict] | None = None
     # Evaluation seed, for benchmarks whose tasks declare selectable seeds.
     seed: int | None = None
+    env_url: str | None = None
+    episode_id: str | None = None
+    episode_instance_id: str | None = None
+    instruction: str | None = None
 
 
 def _agent_choice(name: str, launch: AgentLaunch) -> dict:
@@ -156,8 +163,6 @@ def tool_groups(integration: str, method_id: str, agent_id: str) -> dict[str, li
     from evoab.envs import load_integration
     from evoab.tools.selection import TOOL_GROUPS
 
-    if integration not in {info.integration for info in benchmarks.REGISTRY}:
-        raise ValueError("Unknown benchmark")
     request = LaunchRequest(integration, "", "", "", method=method_id, agent=agent_id)
     _, method, agent = resolve_selection(request)
     if method["stateless"] or len(method["roles"]) > 1:
@@ -196,14 +201,16 @@ def free_port() -> int:
 
 def _build_command(request: LaunchRequest, method: dict, agent: AgentLaunch, output_root: Path,
                    recipe_path: Path | None = None) -> list[str]:
-    benchmarks.launch_target(request.integration, request.profile, request.task)  # launchable?
-    # A custom benchmark is named by its manifest; the others by their integration.
-    benchmark = request.profile if request.integration == "custom" else request.integration
+    target = ROBOT_BACKENDS.get(request.integration)
+    if target:
+        flags = ["--robot", target.robot, "--backend", target.backend, "--instruction", request.instruction,
+                 "--env-url", request.env_url, "--run-id", request.episode_id,
+                 "--episode-instance-id", request.episode_instance_id]
+    else:
+        benchmark = request.profile if request.integration == "custom" else request.integration
+        flags = ["--benchmark", benchmark, "--task", request.task, "--env-port", str(free_port())]
     command = [
-        sys.executable, "-m", "evoab", "run",
-        "--benchmark", benchmark,
-        "--env-port", str(free_port()),
-        "--task", request.task,
+        sys.executable, "-m", "evoab", "run", *flags,
         "--recipe", str(recipe_path) if recipe_path else method["id"],
         "--model", request.model,
         "--reasoning-effort", request.reasoning_effort,
@@ -234,10 +241,21 @@ def _check_episode_choice(request: LaunchRequest, task: dict) -> None:
 
 def validate(request: LaunchRequest) -> dict:
     request, method, agent = resolve_selection(request)
-    benchmarks.launch_target(request.integration, request.profile, request.task)
-    task = benchmarks.task_info(request.integration, request.profile, request.task)
-    if task is None:
-        raise ValueError(f"task {request.task!r} is not prepared in {request.integration}/{request.profile}")
+    target = ROBOT_BACKENDS.get(request.integration)
+    if target:
+        if (not request.env_url or not request.episode_id or not isinstance(request.episode_instance_id, str)
+                or not re.fullmatch(r"[0-9a-f]{32}", request.episode_instance_id)):
+            raise ValueError("Inspect the prepared episode before launching")
+        if request.profile != target.backend or not request.instruction:
+            raise ValueError("Select a robot backend and enter an instruction")
+        task = {"suite": None, "embodiment": target.robot, "instruction": request.instruction}
+    else:
+        if request.env_url or request.episode_id or request.episode_instance_id or request.instruction:
+            raise ValueError("Studio launches benchmark tasks in managed Docker containers. Select a catalog task.")
+        benchmarks.launch_target(request.integration, request.profile, request.task)
+        task = benchmarks.task_info(request.integration, request.profile, request.task)
+        if task is None:
+            raise ValueError(f"task {request.task!r} is not prepared in {request.integration}/{request.profile}")
     if request.reasoning_effort not in REASONING_EFFORTS:
         raise ValueError(f"reasoning effort must be one of {REASONING_EFFORTS}")
     _check_episode_choice(request, task)
@@ -316,7 +334,19 @@ def _narrow_entry_tools(recipe: Recipe, compiled, chosen: set[str]) -> Recipe:
     return recipe.model_copy(update={"roles": {**recipe.roles, recipe.loop.entry: role}})
 
 
-def launch(request: LaunchRequest, task: dict, runs_root: Path) -> str:
+def _mark_hardware_claim(fd: int) -> None:
+    """A released physical worker owns this prepared instance, even after an interruption."""
+    marker = b"claimed\n"
+    try:
+        if os.write(fd, marker) != len(marker):
+            raise OSError("Incomplete hardware claim write")
+        os.fsync(fd)
+    except OSError as error:
+        state = "present" if os.fstat(fd).st_size else "absent"
+        raise OSError(f"Could not persist the hardware claim (local marker {state}): {error}") from error
+
+
+def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: int | None = None) -> str:
     """Start one run in its own process group; return its launch id.
 
     The run writes its artifacts to a directory it creates under ``runs_root``;
@@ -330,16 +360,25 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path) -> str:
         recipe_path = (runs_root / STUDIO_DIR / "recipes" / f"{launch_id}.json").resolve()
         recipe_path.parent.mkdir(parents=True, exist_ok=True)
         recipe_path.write_text(recipe.model_dump_json(indent=2), encoding="utf-8")
-    child_env = os.environ.copy()
-    child_env.pop("EVOAB_ENV_URL", None)
+    target = ROBOT_BACKENDS.get(request.integration)
+    env = os.environ.copy()
+    env.pop("EVOAB_ENV_URL", None)
+    claim = None
+    if episode_fd is not None:
+        env["_EVOAB_EPISODE_LOCK_FD"] = str(episode_fd)
+        if target and target.physical:
+            claim = partial(_mark_hardware_claim, episode_fd)
     jobs.start(
         _build_command(request, method, agent, runs_root, recipe_path),
         runs_root / STUDIO_DIR / f"{launch_id}.json",
-        env=child_env,
+        env=env,
+        pass_fds=(episode_fd,) if episode_fd is not None else (),
+        before_release=claim,
         launch_id=launch_id,
+        output_root=str(runs_root.resolve()),
         integration=request.integration,
         profile=request.profile,
-        simulated=True,
+        simulated=not target.physical if target else True,
         benchmark=task["suite"],
         instruction=task.get("instruction"),
         embodiment=task["embodiment"],

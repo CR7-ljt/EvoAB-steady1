@@ -45,10 +45,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _selection(args):
-    from evoab.envs import apply_benchmark
+    from evoab.envs import apply_target
     from evoab.envs.docker.config import validate_deployment
     args.command, args.task = "images", None
-    apply_benchmark(args)
+    apply_target(args)
     return validate_deployment(args)
 
 

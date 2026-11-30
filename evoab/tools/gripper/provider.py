@@ -1,6 +1,8 @@
 """Model-facing arm-pose and scalar-gripper operations."""
 from __future__ import annotations
 
+from collections.abc import Collection
+
 from evoab.agent.context.prompt import PromptContribution
 from evoab.runtime.scheduler import ToolExecutionPolicy
 from evoab.envs.protocol.contracts import (
@@ -26,6 +28,10 @@ INCOMPLETE_STOPS = frozenset({"planning_rejected", "unsafe_motion", "tracking_in
                               "reachable_prefix"})
 # The step receipt's recovery facts (StepReceipt) that decide how a failed action may continue.
 RECOVERY_FACTS = ("execution_outcome", "stop_confirmed", "requires_operator_recovery")
+
+
+def supports_move_check(capabilities: Collection[str]) -> bool:
+    return {LIVE_ROBOT_STATE, POSE_PATH_IK}.issubset(capabilities)
 
 
 def tool_policies(names=NAMES):
@@ -102,8 +108,10 @@ class GripperTools(ToolProvider):
     def __init__(self, episode, *, names=NAMES):
         if not names or len(set(names)) != len(names) or not set(names) <= {*NAMES, CHECK_MOVE_FEASIBILITY}:
             raise ValueError("Select distinct supported gripper tools")
-        can_check = {LIVE_ROBOT_STATE, POSE_PATH_IK}.issubset(getattr(episode.description, "capabilities", ()))
-        self.names = tuple(name for name in names if name != CHECK_MOVE_FEASIBILITY or can_check)
+        can_check = supports_move_check(getattr(episode.description, "capabilities", ()))
+        read_only = episode.description.environment.metadata.get("read_only", False)
+        self.names = tuple(name for name in names if (name != CHECK_MOVE_FEASIBILITY or can_check)
+                           and (name != "move" or not read_only))
         self.episode = episode
         self.opening_models = episode.description.environment.metadata.get("gripper_opening_models", {})
 
