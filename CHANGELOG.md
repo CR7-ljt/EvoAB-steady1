@@ -13,35 +13,19 @@
 - R1 Lite simulation and hardware feasibility checks now clamp each arm joint's
   IK seed angle to its model limits before testing for convergence.
 
-- Automatic per-run token usage accounting: runs now record normalized `usage`
-  (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
-  `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
-  `trajectory.jsonl` (`run_summary`) and `RunResult.usage`, covering built-in
-  agent rounds, Direct action inferences, delegated roles, VLA chunk reviews,
-  and Observation ToolPackage VLM auto-prompting. Model-backed session
-  verification records its batch token usage in `verification_completed`.
-  `evoab runs list|show`, `evoab usage`, and Studio now report native agent
-  and mixed-mode runs accurately instead of zero.
+- Every physical provider attempt, including retries, compaction, delegated work,
+  observation prompts, and post-session verification, writes to the run's
+  `llm_calls.jsonl`. CLI, Studio, and the SDK aggregate that ledger by model,
+  phase, source and role. Readers of `run_summary.usage` or
+  `verification_completed.usage` should use `RunResult.usage`.
+  For archived runs with sealed usage totals or Q0 attempts, run
+  `python -m scripts.migrate_run_usage RUN_DIRECTORY` from a source checkout.
+  Imported records preserve available totals and leave unknown identities
+  unattributed. The original artifacts are preserved.
 
-- Fine-grained token accounting and per-step timing breakdown across all run
-  modes: `ModelClient` now appends physical provider attempts (including retries
-  and transcript compaction) to run-local `llm_calls.jsonl` while preserving
-  global `llm_usage.sqlite3`. Canonical `usage` adds `cache_write_tokens`,
-  `uncached_input_tokens`, and `estimated_tokens`, infers hidden
-  `reasoning_tokens` when `total_tokens > input_tokens + output_tokens`, and
-  records `usage_by_role` and `usage_by_phase` alongside `usage_by_source`.
-  `agent/rounds.jsonl` splits iteration timing into `round_s`, `llm_s`,
-  `tool_s`, and `queue_wait_s`; `ProgramTools.run` records script `duration_s`;
-  `run_summary.timing` and `RunResult.timing` report startup/agent/finalize
-  phases, LLM latency, tool and queue-wait breakdown (`tools_by_name`) without
-  requiring `--telemetry standard`; and repeated recipes write
-  `sequence_summary.json`. `evoab runs show|trace` and Studio display the
-  fine-grained metrics.
-
-- Read all per-run token accounting from the run's `llm_calls.jsonl`, including
-  delegated work and verification after the episode seals. Consumers that read
-  `run_summary.usage` or `verification_completed.usage` should read this file
-  or use `RunResult.usage`. Older runs retain the records they originally wrote.
+- Run records and replay show iteration, model, execution, and queue-wait
+  timing. Background tools use scheduler events. Each repeated recipe writes
+  a separate sequence summary and updates the latest summary.
 
 - R1 Lite hardware workspace bounds are optional per arm. Keep a configured
   arm's section to enforce its existing XYZ limits. Remove its entire

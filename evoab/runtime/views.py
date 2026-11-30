@@ -24,7 +24,8 @@ class ToolView(ToolExecutor):
     """Expose a subset of an executor's tools; every admitted call runs on the shared executor."""
 
     def __init__(self, executor: ToolExecutor, names: Iterable[str], *, registered: Iterable[str] | None = None,
-                 denial: str | None = None, job_tools: list[str] | None = None, role: str = ""):
+                 denial: str | None = None, job_tools: list[str] | None = None, role: str = "",
+                 role_run: str | None = None):
         """Inherit job controls unless the role explicitly selects its own."""
         self._executor = executor
         allowed = set(names)
@@ -36,6 +37,7 @@ class ToolView(ToolExecutor):
         self._denial = denial
         self._wait_for_result = waits_for_output(job_tools)
         self._role = role
+        self._role_run = role_run
 
     @property
     def names(self) -> frozenset[str]:
@@ -51,14 +53,14 @@ class ToolView(ToolExecutor):
         return ExecutionResult.completed(ToolOutput(success=False, error=message, extra={"no_execution": True}))
 
     def call(self, name: str, arguments: dict[str, Any]) -> ExecutionResult:
-        with execution_role(self._role):
+        with execution_role(self._role, self._role_run):
             result = self._admit(name) or self._executor.call(name, arguments)
         if self._wait_for_result and result.job_id and result.output is None:
             return self._executor.job_result(result.job_id, timeout=None)
         return result
 
     def submit(self, name: str, arguments: dict[str, Any]) -> ExecutionResult:
-        with execution_role(self._role):
+        with execution_role(self._role, self._role_run):
             return self._admit(name) or self._executor.submit(name, arguments)
 
     def job_result(self, job_id: str, timeout: float | None = 0) -> ExecutionResult:

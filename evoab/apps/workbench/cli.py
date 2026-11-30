@@ -79,6 +79,8 @@ def _runs_show(bench, args) -> None:
     print(f"{'usage':18} {usage.get('requests', 0)} requests, {_tokens(usage.get('input_tokens'))} in "
           f"({', '.join(cache_bits)}), {_tokens(usage.get('output_tokens'))} out"
           f"{reasoning}, {_tokens(usage.get('total_tokens'))} total{estimated}")
+    if run.get("usage_complete") is False:
+        print("Provider usage is incomplete after a ledger write error.")
     by_phase = run.get("usage_by_phase") or {}
     if len(by_phase) > 1 or "compaction" in by_phase:
         parts = [f"{k}={_tokens(v.get('total_tokens'))} ({v.get('requests', 0)} req)" for k, v in by_phase.items()]
@@ -87,6 +89,10 @@ def _runs_show(bench, args) -> None:
     if len(by_role) > 1:
         parts = [f"{k}={_tokens(v.get('total_tokens'))} ({v.get('requests', 0)} req)" for k, v in by_role.items()]
         print(f"{'usage_by_role':18} {', '.join(parts)}")
+    by_model = run.get("usage_by_model") or {}
+    if by_model:
+        parts = [f"{model}={_tokens(usage['total_tokens'])} ({usage['requests']} req)" for model, usage in by_model.items()]
+        print(f"{'usage_by_model':18} {', '.join(parts)}")
     timing = run.get("timing") or {}
     if timing:
         print(f"{'timing':18} llm {timing.get('llm_s', 0):.1f}s, tools {timing.get('tools_s', 0):.1f}s, "

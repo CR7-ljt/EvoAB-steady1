@@ -131,6 +131,7 @@ def summarize_run(
             supervisor.get("error") if supervisor.get("state") == "evaluator_failed" else None
         ) or launch.get("error"),
         **collect_run_accounting(run_dir),
+        "usage_complete": LLM_CALLS_FILE not in ((result or {}).get("storage_errors") or {}),
         "timing": (result or {}).get("timing"),
     }
 
@@ -170,6 +171,7 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "usage_by_source": None,
         "usage_by_role": None,
         "usage_by_phase": None,
+        "usage_by_model": None,
         "timing": None,
     }
 

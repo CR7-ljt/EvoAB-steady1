@@ -15,9 +15,7 @@ from uuid import uuid4
 from evoab.records.artifacts.run import build_run_result, normalize_run_result
 from evoab.records.artifacts.records import RunResult
 from evoab.records.artifacts.trajectory import TRAJECTORY, compact_summary, read_run_records, write_start_failure
-from evoab.records.artifacts.usage import (
-    collect_run_timing,
-)
+from evoab.records.artifacts.usage import LLM_CALLS_FILE, collect_run_timing, flush_run_calls
 from evoab.tools.client import ToolClient
 from evoab.config import SessionConfig
 from evoab.records.events import SessionOpened, SessionClosed
@@ -585,7 +583,7 @@ class Session:
                         agent.close()
                 else:
                     view = ToolView(assembly.executor, assembly.role_tools[role],
-                                    registered=assembly.toolkit.get_tool_names(), job_tools=compiled.role.job_tools, role=role)
+                                    registered=assembly.toolkit.get_tool_names(), job_tools=compiled.role.job_tools, role=role, role_run=run_dir.name)
                     result = _run_agent(agent, act=compiled.act, chunk_tool=assembly.chunk_tool,
                         artifacts=assembly.artifacts,
                         tracer=assembly.telemetry.tracer, prompt=assembly.build_prompt(instruction, role),
@@ -806,6 +804,10 @@ def _finalize_run(
         storage_errors = {**(storage_errors or {}), "experience": str(error)}
 
     storage_errors = {**(storage_errors or {}), **subscriptions.errors} or None
+    try:
+        flush_run_calls(assembly.session_dir)
+    except OSError as error:
+        storage_errors = {**(storage_errors or {}), LLM_CALLS_FILE: str(error)}
     artifact_storage = finish_artifacts(assembly.artifacts)
     finally_error = None
     finished_at = time.time()

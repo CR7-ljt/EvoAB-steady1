@@ -61,6 +61,7 @@ class RobotTool(Tool):
     async def execute(self, **kwargs: Any) -> Any:
         started_at = time.time()
         clock = time.perf_counter()
+        result = None
         try:
             result = await asyncio.to_thread(self._executor.call, self.name, kwargs)
         finally:
@@ -73,6 +74,7 @@ class RobotTool(Tool):
                     started_at=started_at,
                     finished_at=finished_at,
                     duration_s=duration_s,
+                    background_job=result.job_id if result is not None and result.output is None else None,
                 )
         output = result.output
         if output is None:
@@ -97,10 +99,11 @@ def _scrub(content: Any) -> Any:
 class RecordingHook(AgentHook):
     """Append one record per model round (including LLM vs tool timing) to ``rounds.jsonl``."""
 
-    def __init__(self, root: Path, *, role: str = "main"):
+    def __init__(self, root: Path, *, role: str = "main", role_run: str | None = None):
         super().__init__()
         self.root = root
         self.role = role
+        self.role_run = role_run or ""
         root.mkdir(parents=True, exist_ok=True)
         self.path = root / "rounds.jsonl"
         self.started = 0.0
@@ -118,7 +121,7 @@ class RecordingHook(AgentHook):
         if type(event).__name__ != "ToolExecution":
             return
         event_role = getattr(event, "role", "") or "main"
-        if event_role != (self.role or "main"):
+        if event_role != (self.role or "main") or getattr(event, "role_run", "") != self.role_run:
             return
         eid = getattr(event, "execution_id", "") or getattr(event, "job_id", "")
         ts = getattr(event, "timestamp_unix_s", None)
@@ -139,14 +142,15 @@ class RecordingHook(AgentHook):
         started_at: float,
         finished_at: float,
         duration_s: float,
+        background_job: str | None = None,
     ) -> None:
         with self._lock:
             self._tool_timings.append({
                 "name": name,
                 "arguments": arguments,
-                "started_at": started_at,
-                "finished_at": finished_at,
-                "duration_s": duration_s,
+                **({"execution_id": background_job} if background_job else {
+                    "started_at": started_at, "finished_at": finished_at, "duration_s": duration_s,
+                }),
             })
 
     async def before_iteration(self, context) -> None:
@@ -194,11 +198,7 @@ class RecordingHook(AgentHook):
                 idx = next((i for i, t in enumerate(pending_timings) if t["name"] == c.name), None)
             if idx is not None:
                 matched = pending_timings.pop(idx)
-                entry.update(
-                    started_at=matched["started_at"],
-                    finished_at=matched["finished_at"],
-                    duration_s=matched["duration_s"],
-                )
+                entry.update({k: v for k, v in matched.items() if k not in ("name", "arguments")})
             tool_calls.append(entry)
 
         response = context.response

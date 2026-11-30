@@ -76,7 +76,6 @@ class ProgramTools(ToolExecutor):
         path = self._cwd / f"program_{self._count:03d}.py"
         path.write_text(code, encoding="utf-8")
         since = time.time()
-        clock = time.perf_counter()
         try:
             done = subprocess.run([sys.executable, path.name], cwd=self._cwd, env={**os.environ, **self._env},
                                   capture_output=True, text=True, timeout=timeout_s)
@@ -85,9 +84,8 @@ class ProgramTools(ToolExecutor):
             exit_code = None
             stdout = _text(error.stdout)
             stderr = _text(error.stderr) + f"\nProgram stopped after {timeout_s:g} s; robot calls it made may have run."
-        duration_s = round(max(0.0, time.perf_counter() - clock), 4)
         images = self._new_images(since)
-        extra = {"program": str(path), "exit_code": exit_code, "duration_s": duration_s,
+        extra = {"program": str(path), "exit_code": exit_code,
                  "stdout": _clip(stdout), "stderr": _clip(stderr)}
         if images:
             extra["images"] = [image.name for image in images]

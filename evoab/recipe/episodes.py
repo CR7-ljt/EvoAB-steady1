@@ -130,27 +130,29 @@ def run_sequence(argv: list[str], args) -> int:
             if args.experience_dir:
                 command += ["--experience-dir", args.experience_dir]
             print(f"[evoab] episode {index + 1}/{episodes.repeat} of {args.recipe_id}", file=sys.stderr, flush=True)
-            try:
-                with TemporaryDirectory() as directory:
-                    receipt = Path(directory) / "episode"
+            ep_dir = None
+            read_error = None
+            summary = None
+            with TemporaryDirectory() as directory:
+                receipt = Path(directory) / "episode"
+                try:
                     code = subprocess.call(command, env={**os.environ, "_EVOAB_SEQUENCE_RECEIPT": str(receipt)})
-                    ep_dir = Path(receipt.read_text(encoding="utf-8")) if receipt.is_file() else None
-            except KeyboardInterrupt:
-                return 130
-            if ep_dir is not None:
-                episode_records.append(_summarize_episode_dir(ep_dir, index=index + 1, exit_code=code))
-            else:
-                episode_records.append({
-                    "episode_index": index + 1,
-                    "run_id": None,
-                    "run_dir": None,
-                    "exit_code": code,
-                    "task_success": True if code == 0 else None,
-                    "steps": None,
-                    "elapsed_s": round(max(0.0, time.time() - ep_started), 3),
-                    "usage": empty_usage(),
-                    "timing": {},
-                })
+                except KeyboardInterrupt:
+                    code = 130
+                try:
+                    if receipt.is_file():
+                        ep_dir = Path(receipt.read_text(encoding="utf-8"))
+                        summary = _summarize_episode_dir(ep_dir, index=index + 1, exit_code=code)
+                except OSError as error:
+                    read_error = str(error)
+                    print(f"[evoab] Could not read episode {index + 1} accounting: {error}", file=sys.stderr)
+            episode_records.append(summary or {
+                "episode_index": index + 1, "run_id": ep_dir.name if ep_dir else None,
+                "run_dir": str(ep_dir) if ep_dir else None, "exit_code": code,
+                "task_success": True if code == 0 and not read_error else None, "steps": None,
+                "elapsed_s": round(max(0.0, time.time() - ep_started), 3),
+                "usage": empty_usage(), "timing": {}, **({"read_error": read_error} if read_error else {}),
+            })
             if code == 0 and episodes.stop_on_success:
                 break
             if code not in (0, 1, 75):

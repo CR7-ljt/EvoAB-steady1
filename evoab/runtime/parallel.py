@@ -163,9 +163,9 @@ class ParallelToolExecutor(ToolExecutor):
         parent_context = self._tracer.capture()
         submitted = self._on_submit(policy)
         call_context = copy_context()
-        from evoab.runtime.correlation import current_call, current_role
+        from evoab.runtime.correlation import current_call, current_role, current_role_run
         with self._queue_lock:
-            self._job_calls[job.job_id] = {**current_call(), "role": current_role.get()}
+            self._job_calls[job.job_id] = {**current_call(), "role": current_role.get(), "role_run": current_role_run.get()}
         self.emit_execution("queued", job.job_id, name, arguments, policy.resource_key, job_id=job.job_id)
         try:
             self._scheduler.submit(
@@ -319,7 +319,7 @@ class ParallelToolExecutor(ToolExecutor):
         from evoab.runtime.correlation import call_context, execution_role
         for job in cancelled:
             identity = self._job_calls.get(job.job_id, {})
-            with execution_role(identity.get("role", "")), call_context(identity.get("call_id", ""), identity.get("batch_id", "")):
+            with execution_role(identity.get("role", ""), identity.get("role_run")), call_context(identity.get("call_id", ""), identity.get("batch_id", "")):
                 self.emit_execution("cancelled", job.job_id, job.tool_name, job.arguments,
                                     job.resource_key, job_id=job.job_id)
         for listener in listeners:

@@ -175,6 +175,7 @@ class ToolExecution(Event):
     success: bool | None = None
     error: str = ""
     role: str = ""
+    role_run: str = ""
 
 
 @dataclass

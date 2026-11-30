@@ -20,6 +20,7 @@ from typing import Any
 
 from evoab.agent.contracts import AgentLaunch, AgentResult
 from evoab.agent.models.probe import probe_native_preset
+from evoab.runtime.correlation import execution_role
 from evoab.records.artifacts.usage import (
     llm_call_scope,
     normalize_usage,
@@ -95,7 +96,8 @@ class NativeAgent:
         if self.timeout_s:
             self._policy.deadline = time.monotonic() + self.timeout_s
         try:
-            with llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="direct", preset=self.preset):
+            with (execution_role(resolved_role, role_run or ""),
+                  llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="direct", preset=self.preset)):
                 outcome = self._policy.run()
         finally:
             client.close()
@@ -129,7 +131,7 @@ class NativeAgent:
         registry = ToolRegistry()
         inbox = ImageInbox()
         root = Path(session_dir or ".") / "agent"
-        hook = RecordingHook(root, role=resolved_role)
+        hook = RecordingHook(root, role=resolved_role, role_run=role_run)
         for tool in robot_tools(executor, inbox, hook=hook):
             registry.register(tool)
         runtime = LLMRuntime.capture(client._provider, client.model, context_window_tokens=200_000,
@@ -161,16 +163,18 @@ class NativeAgent:
             ))
 
         async def go():
-            with llm_usage_source("api"), llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="agent", preset=self.preset):
+            with (execution_role(resolved_role, role_run or ""), llm_usage_source("api"),
+                  llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="agent", preset=self.preset)):
                 return await AgentRunner().run(spec)
 
+        observer = hook.observe_event
         if event_bus is not None:
-            event_bus.subscribe(hook.observe_event)
+            event_bus.subscribe(observer)
         try:
             outcome = client._loop.run_until_complete(go())
         finally:
             if event_bus is not None:
-                event_bus.unsubscribe(hook.observe_event)
+                event_bus.unsubscribe(observer)
             client.close()
         round_usages = getattr(outcome, "round_usages", None) or ()
         usage = sum_usages(round_usages, requests_per_item=1)

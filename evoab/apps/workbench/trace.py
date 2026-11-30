@@ -479,7 +479,7 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
     rows = _jsonl(run_dir / "agent/rounds.jsonl")
     llm_calls = [
         c for c in _jsonl(run_dir / LLM_CALLS_FILE)
-        if not c.get("role_run") and c.get("phase") in (None, "agent", "compaction")
+        if c.get("started_at") is not None and not c.get("role_run") and c.get("phase") in (None, "agent", "compaction")
     ]
     registered = {tool["name"] for tool in (_read_json(run_dir / "tools.json") or [])}
     pending = dict(executions)
@@ -497,8 +497,10 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
             ids.append(key)
             # Provider call IDs and executor IDs differ. Match each execution
             # once within its iteration, including repeated calls.
-            match = next((eid for eid, e in pending.items() if e["name"] == name
-                          and start - 0.05 <= (e.get("queued_at") or e.get("started_at") or 0) <= end + 0.05
+            match = tool.get("execution_id")
+            if match not in pending:
+                match = next((eid for eid, e in pending.items() if e["name"] == name
+                          and start <= (e.get("queued_at") or e.get("started_at") or 0) <= end
                           and (e.get("arguments") or {}) == arguments), None)
             execution = pending.pop(match) if match is not None else {}
             event = next((e for e in events if e.get("name") == name), {})
@@ -563,15 +565,17 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
         if at is None:
             continue
         owner = next(
-            (r for r in rounds if (r["started_at"] - 0.05) <= at <= (r["finished_at"] + 0.05) and r["calls"]),
+            (r for r in rounds if r["started_at"] <= at <= r["finished_at"] and r["calls"]),
             None,
         )
         if owner is None:
             continue
         candidates = [by_id[cid] for cid in owner["calls"] if cid in by_id]
-        parent = next((c for c in candidates if c["name"] == "run_program"), candidates[0])
+        parents = [c for c in candidates if c["name"] == "run_program"
+                   and c.get("started_at") is not None and c.get("finished_at") is not None
+                   and c["started_at"] <= at <= c["finished_at"]]
         begin, fin = execution.get("started_at"), execution.get("finished_at")
-        parent["nested"].append({
+        item = {
             "transport_id": transport,
             "name": execution.get("name") or "",
             "arguments": execution.get("arguments"),
@@ -582,7 +586,15 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
             "success": execution.get("success"),
             "robot": _robot_summary(execution.get("output")),
             "service_calls": _service_calls(spans, begin, fin),
-        })
+        }
+        if len(parents) == 1:
+            parents[0]["nested"].append(item)
+        else:
+            # Preserve an execution with ambiguous parentage as a separate call.
+            key = f"{owner['index']}/execution/{transport}"
+            owner["calls"].append(key)
+            calls.append({**item, "call_id": key, "round": owner["index"], "executor": "robot",
+                          "issued_at": at, "nested": [], "result": None})
     for call in calls:
         call["nested"].sort(key=lambda n: n.get("started_at") or 0)
         if call["nested"] and call["executor"] == "agent":

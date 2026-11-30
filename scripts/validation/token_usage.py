@@ -311,7 +311,7 @@ class PerStepTimingAndHookTests(unittest.TestCase):
             out = tools.call("run_program", {"code": "import time; time.sleep(0.02); print('done')"}).output
             assert out is not None
             self.assertTrue(out.success)
-            self.assertGreaterEqual(out.extra["duration_s"], 0.01)
+            self.assertNotIn("duration_s", json.loads(out.model_json()))
 
             # Simulate code-mode run_dir where run_program [10.0, 12.0] wraps nested move [10.4, 11.2].
             run_dir = root / "code_run"
@@ -921,6 +921,121 @@ class SessionFinalizeUsageAndTimingTests(unittest.TestCase):
                     self.assertEqual(totals["requests"], 1)
                 finally:
                     pipeline.close()
+
+
+class AccountingReviewTests(unittest.TestCase):
+    def test_failed_write_recovers_once_and_models_stay_distinct(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            original = Path.open
+            failed = False
+
+            def open_file(path, *args, **kwargs):
+                nonlocal failed
+                if args and args[0] == "ab" and not failed:
+                    failed = True
+                    raise OSError("temporary write failure")
+                return original(path, *args, **kwargs)
+
+            with patch.object(Path, "open", open_file), llm_call_scope(run_dir, role="planner"):
+                for model, tokens in (("first", 4), ("second", 9)):
+                    record_run_llm_call({"model": model, "usage": {"total_tokens": tokens}})
+            accounting = collect_run_accounting(run_dir)
+            self.assertTrue(failed)
+            self.assertEqual(accounting["usage"]["requests"], 2)
+            self.assertEqual([v["total_tokens"] for v in accounting["usage_by_model"].values()], [4, 9])
+            self.assertEqual(len((run_dir / LLM_CALLS_FILE).read_text().splitlines()), 2)
+
+    def test_import_archived_attempts_beside_a_verifier_only_ledger(self):
+        from scripts.migrate_run_usage import migrate
+
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            attempt = run_dir / "q0/sessions/s/api/a/attempt_0/meta.json"
+            attempt.parent.mkdir(parents=True)
+            attempt.write_text(json.dumps({"usage": {"total_tokens": 18}}), encoding="utf-8")
+            _record(run_dir, "verifier", "verifier", {"total_tokens": 3})
+            self.assertEqual(migrate(run_dir), 1)
+            self.assertEqual(migrate(run_dir), 0)
+            accounting = collect_run_accounting(run_dir)
+            self.assertEqual(accounting["usage"]["total_tokens"], 21)
+            self.assertEqual(accounting["usage"]["requests"], 2)
+            self.assertEqual(accounting["usage_by_model"], {})
+
+    def test_replay_uses_unique_parent_intervals_and_real_background_time(self):
+        from evoab.apps.workbench.trace import _native_timeline
+
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            _write_jsonl(run_dir / "agent/rounds.jsonl", [
+                {"started_at": 100, "finished_at": 110, "tool_calls": [
+                    {"name": "run_program", "started_at": 102, "finished_at": 104},
+                    {"name": "run_program", "started_at": 105, "finished_at": 109},
+                    {"name": "capture", "execution_id": "background"}]},
+                {"started_at": 110.01, "finished_at": 115, "tool_calls": []},
+            ])
+            _record(run_dir, "main", "agent", {"total_tokens": 3}, start=101)
+            _record(run_dir, "main", "agent", {"total_tokens": 5}, start=110.02)
+            events = {"nested": {"name": "move", "started_at": 106, "finished_at": 107},
+                      "background": {"name": "capture", "queued_at": 108, "started_at": 112, "finished_at": 114}}
+            rounds, calls = _native_timeline(run_dir, "m", events, [])
+            self.assertEqual([len(row["attempts"]) for row in rounds], [1, 1])
+            self.assertEqual(calls[0]["nested"], [])
+            self.assertEqual(calls[1]["nested"][0]["transport_id"], "nested")
+            self.assertEqual((calls[2]["queue_wait_s"], calls[2]["duration_s"]), (4, 2))
+
+    def test_role_invocation_and_unscheduled_repeated_tools(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            role = root / "roles/001_worker"
+            events = [{"type": "ToolExecution", "execution_id": tag, "tool_name": "move",
+                       "role": "worker", "role_run": tag, "phase": phase, "timestamp": stamp}
+                      for tag in ("001_worker", "002_worker")
+                      for phase, stamp in (("queued", 4), ("started", 7), ("finished", 9))]
+            _write_jsonl(root / TRAJECTORY, events)
+            _write_jsonl(role / "agent/rounds.jsonl", [{"tool_calls": [
+                {"name": "run_program", "started_at": 1, "finished_at": 2, "duration_s": 1},
+                {"name": "inspect", "started_at": 2, "finished_at": 3, "duration_s": 1},
+                {"name": "inspect", "started_at": 9, "finished_at": 13, "duration_s": 4}]}])
+            timing = collect_run_timing(role, call_directory=root, role_run=role.name)
+            self.assertEqual(timing["queue_wait_s"], 3)
+            self.assertEqual(timing["tools_by_name"]["move"]["calls"], 1)
+            self.assertEqual(timing["tools_by_name"]["inspect"]["calls"], 2)
+            self.assertEqual(timing["tools_by_name"]["inspect"]["duration_s"], 5)
+
+    def test_sequence_keeps_interrupted_episode_and_continues_after_a_read_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(output_dir=root, recipe_id="series", experience_dir=None,
+                                   recipe=SimpleNamespace(loop=SimpleNamespace(
+                                       episodes=SimpleNamespace(repeat=3, stop_on_success=False))))
+            first, second = root / "first", root / "second"
+            _record(second, "main", "agent", {"total_tokens": 29})
+            first.mkdir()
+            attempts = iter((first, second))
+
+            def launch(command, *, env):
+                run_dir = next(attempts)
+                Path(env["_EVOAB_SEQUENCE_RECEIPT"]).write_text(str(run_dir), encoding="utf-8")
+                if run_dir == second:
+                    raise KeyboardInterrupt
+                return 1
+
+            from evoab.recipe import episodes
+            summarize = episodes._summarize_episode_dir
+            def read_episode(run_dir, **kwargs):
+                if run_dir == first:
+                    raise PermissionError("unreadable episode")
+                return summarize(run_dir, **kwargs)
+
+            with patch.object(episodes.subprocess, "call", launch), patch.object(episodes, "_summarize_episode_dir", read_episode):
+                self.assertEqual(run_sequence([], args), 130)
+            summary = json.loads((root / SEQUENCE_SUMMARY).read_text())
+            self.assertEqual(summary["usage"]["total_tokens"], 29)
+            self.assertEqual(summary["episodes_run"], 2)
+            self.assertEqual(summary["episodes"][0]["run_id"], "first")
+            self.assertIn("read_error", summary["episodes"][0])
+            self.assertIsNone(summary["episodes"][1]["task_success"])
 
 
 if __name__ == "__main__":

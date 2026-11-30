@@ -131,13 +131,7 @@ function buildMoments(tr) {
 function renderHead() {
   const run = RV.run;
   const tr = RV.trace;
-  const u = (run.usage?.requests ? run.usage : null) || (tr?.agent === "native" ? {
-    input_tokens: tr.rounds.reduce((n, r) => n + r.usage.input, 0),
-    output_tokens: tr.rounds.reduce((n, r) => n + r.usage.output, 0),
-    cached_input_tokens: tr.rounds.reduce((n, r) => n + r.usage.cached, 0),
-    cache_write_tokens: tr.rounds.reduce((n, r) => n + (r.usage.cache_write || 0), 0),
-    reasoning_tokens: tr.rounds.reduce((n, r) => n + (r.usage.reasoning || 0), 0),
-  } : run.usage || {});
+  const u = run.usage || {};
   const tm = run.timing || {};
   const direct = tr?.kind === "direct";
   const robotCalls = !tr ? null : direct ? tr.totals.steps
@@ -154,6 +148,8 @@ function renderHead() {
     ["历史窗口", policy.history_length && `${policy.history_length} 步 · 间隔 ${policy.history_stride} 步`],
     ["控制频率", policy.control_hz && `${policy.control_hz} Hz`], ["开始", fmtTime(run.started_at)],
     ["同任务同模型", run.attempt && `第 ${run.attempt} 次`],
+    ...(run.usage_complete === false ? [["用量记录", "写入失败，统计不完整"]] : []),
+    ...Object.entries(run.usage_by_model || {}).map(([name, usage]) => [name, fmtTokens(usage.total_tokens)]),
     ["输入词元", fmtTokens(u.input_tokens)], ["输出词元", fmtTokens(u.output_tokens)],
     ["缓存命中", u.cached_input_tokens && fmtInt(u.cached_input_tokens)],
     ["缓存写入", u.cache_write_tokens && fmtInt(u.cache_write_tokens)],

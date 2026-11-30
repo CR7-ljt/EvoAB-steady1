@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import fcntl
+import os
+import threading
+from collections import deque
 import logging
 import time
 from collections.abc import Iterable
@@ -196,11 +199,41 @@ def llm_call_scope(
         yield resolved
     finally:
         _LLM_CALL_SCOPE.reset(token)
+        flush_run_calls(resolved.run_dir)
 
 
 def current_llm_call_scope() -> LLMCallScope | None:
     """Return the active run-local LLM call attribution scope, if any."""
     return _LLM_CALL_SCOPE.get()
+
+
+_pending_calls: dict[Path, deque[bytes]] = {}
+_ledger_lock = threading.Lock()
+
+
+def flush_run_calls(run_dir: Path, row: dict[str, Any] | None = None) -> None:
+    """Persist each pending call once. Keep failed appends until the next write or seal."""
+    path = run_dir.resolve() / LLM_CALLS_FILE
+    with _ledger_lock:
+        if row is not None:
+            encoded = (json.dumps(row, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+            _pending_calls.setdefault(path, deque()).append(encoded)
+        pending = _pending_calls.get(path)
+        if not pending:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("ab", buffering=0) as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            while pending:
+                start = handle.seek(0, os.SEEK_END)
+                try:
+                    if handle.write(pending[0]) != len(pending[0]):
+                        raise OSError("Incomplete provider call ledger write")
+                except OSError:
+                    handle.truncate(start)
+                    raise
+                pending.popleft()
+        del _pending_calls[path]
 
 
 def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, Any] | None:
@@ -237,22 +270,23 @@ def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, An
         }
         if attempt := _DIRECT_ATTEMPT.get():
             row["inference"], row["attempt"] = attempt
-        path = scope.run_dir / LLM_CALLS_FILE
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
-            handle.flush()
+        flush_run_calls(scope.run_dir, row)
         return row
-    except Exception:  # noqa: BLE001 - accounting must never interrupt model execution
-        logger.exception("Could not append a provider call to %s", scope.run_dir / LLM_CALLS_FILE)
+    except OSError:
+        logger.exception("Provider call pending for %s", scope.run_dir / LLM_CALLS_FILE)
         return None
 
 
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if path.name == LLM_CALLS_FILE:
+        flush_run_calls(path.parent)
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            if path.name == LLM_CALLS_FILE:
+                fcntl.flock(handle, fcntl.LOCK_SH)
+            lines = handle.read().splitlines()
+    except FileNotFoundError:
         return []
     records: list[dict[str, Any]] = []
     for line in lines:
@@ -272,16 +306,19 @@ def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
     total = empty_usage()
     by_role: dict[str, dict[str, int]] = {}
     by_phase: dict[str, dict[str, int]] = {}
+    by_model: dict[str, dict[str, int]] = {}
     by_source: dict[str, dict[str, int]] = {}
     for call in _read_jsonl(Path(run_dir) / LLM_CALLS_FILE):
         role, phase = call["role"], call["phase"]
         source = "roles" if call.get("role_run") else ("agent" if phase == "compaction" else phase)
         usage = call.get("usage")
-        add_usage(total, usage, requests=1)
+        add_usage(total, usage)
+        if model := call.get("model"):
+            add_usage(by_model.setdefault(model, empty_usage()), usage)
         for groups, key in ((by_role, role), (by_phase, phase), (by_source, source)):
-            add_usage(groups.setdefault(key, empty_usage()), usage, requests=1)
+            add_usage(groups.setdefault(key, empty_usage()), usage)
     return {"usage": total, "usage_by_source": by_source,
-            "usage_by_role": by_role, "usage_by_phase": by_phase}
+            "usage_by_role": by_role, "usage_by_phase": by_phase, "usage_by_model": by_model}
 
 
 def collect_run_usage(run_dir: Path) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
@@ -315,7 +352,9 @@ def collect_run_timing(
 ) -> dict[str, Any]:
     """Compute a structured per-run timing breakdown without requiring ``--telemetry standard``."""
     run_dir = Path(run_dir)
-    events = _read_jsonl(run_dir / "trajectory.jsonl")
+    events = _read_jsonl((call_directory or run_dir) / "trajectory.jsonl")
+    if role_run is not None:
+        events = [event for event in events if event.get("role_run") == role_run]
 
     ev_opened = next((_first_float(e.get("timestamp")) for e in events if e.get("type") == "SessionOpened"), None)
     ev_agent_done = next(
@@ -424,7 +463,7 @@ def collect_run_timing(
                 if not isinstance(call, dict):
                     continue
                 cname = str(call.get("name") or "")
-                if not cname or cname in exec_records or cname in tools_by_name and cname != "run_program":
+                if not cname or call.get("execution_id") in exec_records:
                     continue
                 c_start = _first_float(call.get("started_at"))
                 c_end = _first_float(call.get("finished_at"))

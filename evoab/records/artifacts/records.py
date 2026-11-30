@@ -47,6 +47,10 @@ class RunResult:
         return collect_run_accounting(self.session_dir)["usage"]
 
     @property
+    def usage_by_model(self) -> dict[str, dict[str, int]]:
+        return collect_run_accounting(self.session_dir)["usage_by_model"]
+
+    @property
     def timing(self) -> dict[str, Any]:
         raw = self.record.get("timing")
         return dict(raw) if isinstance(raw, dict) else {}
