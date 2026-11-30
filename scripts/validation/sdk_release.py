@@ -67,7 +67,7 @@ from evoab.tools.hybrid.provider import HybridTools
 from evoab.servers.actor.registry import backend_names
 import sys
 assert callable(calvin_binding)
-assert set(backend_names()) == {'starvla_calvin', 'starvla_libero'}
+assert set(backend_names()) == {'simplememvla_rmbench', 'starvla_calvin', 'starvla_libero'}
 assert not any(name in sys.modules for name in ('mujoco', 'torch', 'scipy'))
 root = Path(evoab.__file__).parent
 assert callable(get_prompt_builder('libero'))
@@ -109,6 +109,12 @@ pro_policy = SessionConfig(benchmark='libero_pro', env_url='http://127.0.0.1:187
         'scene', {'id': 'hybrid', 'options': {'review': False}}, 'episode']}).resolve()
 assert pro_policy.tool_modules == ('scene', 'hybrid', 'episode')
 assert 'actor_act' in pro_policy.selected_tools and 'move' not in pro_policy.selected_tools
+from evoab.servers.actor.config import resolve_actor
+rmbench_actor = resolve_actor(dict(backend='simplememvla_rmbench', native_root='/runtime',
+                                 checkpoint='/weights', checkpoint_sha256='a' * 64))
+assert rmbench_actor.definition.name == 'simplememvla_rmbench'
+assert find_spec('evoab.envs.rmbench') is None
+assert not any(name in sys.modules for name in ('rmbench_sim', 'mujoco', 'torch', 'scipy'))
 assert {'tools', 'code', 'action'} == {
     m.id for m in __import__('evoab.recipe.methods', fromlist=['x']).list_methods()}
 for resource in ('methods/tools/method.yaml', 'methods/action/CARD.md', 'resources/prompts/runtime/tools_and_code.md'):

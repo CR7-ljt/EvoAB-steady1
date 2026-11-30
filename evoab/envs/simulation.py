@@ -70,7 +70,7 @@ def source_root(path, revision):
     return root
 
 
-def server_parser(description, port):
+def server_parser(description, port, *, loopback_only=False):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--native-root", type=Path, required=True)
     parser.add_argument("--task", required=True)
@@ -78,6 +78,6 @@ def server_parser(description, port):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--depth", action=argparse.BooleanOptionalAction, default=False)
-    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--host", default="127.0.0.1", choices=("127.0.0.1", "::1") if loopback_only else None)
     parser.add_argument("--port", type=int, default=port)
     return parser
