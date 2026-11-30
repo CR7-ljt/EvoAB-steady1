@@ -1,89 +1,173 @@
-"""Import archived run accounting into llm_calls.jsonl once, without changing sealed records."""
-
+"""Import archived run accounting into llm_calls.jsonl without modifying sealed records."""
 import argparse
 import fcntl
 import gzip
 import json
+import sys
+import zlib
 from collections import defaultdict
 from pathlib import Path
 
 from evoab.records.artifacts.trajectory import read_run_records
 from evoab.records.artifacts.usage import (
-    LLM_CALLS_FILE, append_call_lines, empty_usage, normalize_usage, open_call_ledger, sum_usages,
+    LLM_CALLS_FILE, append_call_lines, decode_call_rows, empty_usage, normalize_usage, open_call_ledger, sum_usages,
 )
+
+
+def _damaged(directory, path, error, phase="agent", *, role_run=None):
+    name = path.relative_to(directory).as_posix()
+    print(f"{name}: skipped damaged accounting ({error})", file=sys.stderr)
+    return {"phase": phase, "role": "unattributed", "role_run": role_run, "artifact": name,
+            "usage": empty_usage(), "accounting_complete": False}
+
+
+def _q0_usage(path):
+    if path.suffix == ".json":
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        return entry.get("usage"), entry.get("model")
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        text = stream.read()
+    if text.lstrip().startswith("{"):
+        data = json.loads(text)
+        return data.get("usage") or (data.get("response") or {}).get("usage"), data.get("model")
+    usage = None
+    for line in text.splitlines():
+        if line.startswith("data:") and '"usage"' in line:
+            event = json.loads(line.removeprefix("data:"))
+            usage = event.get("usage") or (event.get("response") or {}).get("usage") or usage
+    if not any(line.startswith("data:") for line in text.splitlines()):
+        raise ValueError("invalid model response")
+    return usage, None
+
+
+def _source(row):
+    if row.get("role_run"):
+        return "roles"
+    return "agent" if row["phase"] == "compaction" else row["phase"]
+
+
+def _imported(raw, *, requests=None, **fields):
+    invalid = []
+    usage = normalize_usage(raw, requests=requests, invalid=invalid)
+    row = {"role": "unattributed", **fields, "usage": usage}
+    if not isinstance(raw, dict) or not raw or invalid:
+        row["accounting_complete"] = False
+    return row
 
 
 def archived_usage(directory):
     summary = read_run_records(directory).result or {}
-    buckets = dict(summary.get("usage_by_source") or {})
-    if not buckets and summary.get("usage", {}).get("requests"):
-        buckets["unattributed"] = summary["usage"]
+    totals = dict(summary.get("usage_by_source") or {})
+    if not totals and summary.get("usage", {}).get("requests"):
+        totals["unattributed"] = summary["usage"]
     verification = (summary.get("verification") or {}).get("usage")
     if verification and verification.get("requests"):
-        buckets["verifier"] = verification
-    for source, raw in buckets.items():
-        usage = normalize_usage(raw)
-        if usage["requests"]:
-            yield {"phase": source, "role": "unattributed", "usage": usage}
-    if any(buckets.get(source, {}).get("requests") for source in ("agent", "direct", "unattributed")):
+        totals["verifier"] = verification
+    for phase, raw in totals.items():
+        if isinstance(raw, dict) and raw.get("requests"):
+            yield _imported(raw, phase=phase, origin="sealed")
+
+    paths = [directory / "direct/calls.jsonl", *sorted(directory.glob("roles/*/direct/calls.jsonl"))]
+    for path in paths:
+        if not path.is_file():
+            continue
+        role_run = path.parent.parent.name if path != paths[0] else None
+        try:
+            with path.open("rb") as calls:
+                for line in calls:
+                    try:
+                        call = json.loads(line)
+                        if not isinstance(call, dict) or type(call.get("index")) is not int or not isinstance(call.get("attempts"), list):
+                            raise ValueError("invalid Direct inference")
+                        for attempt in call["attempts"]:
+                            if not isinstance(attempt, dict) or type(attempt.get("attempt")) is not int:
+                                yield _damaged(directory, path, "invalid Direct attempt", "direct", role_run=role_run)
+                                continue
+                            if attempt.get("usage"):
+                                yield _imported(attempt["usage"], requests=1, phase="direct", role="unattributed" if role_run else "main",
+                                                role_run=role_run, inference=call["index"], attempt=attempt["attempt"])
+                    except (ValueError, TypeError) as error:
+                        yield _damaged(directory, path, error, "direct", role_run=role_run)
+        except OSError as error:
+            yield _damaged(directory, path, error, "direct", role_run=role_run)
+
+    if any(totals.get(key, {}).get("requests") for key in ("agent", "unattributed")):
         return
-    # Q0 recorded actual attempts before the built-in agent wrote sealed totals.
-    attempts = sorted(directory.glob("q0/sessions/*/api/*/attempt_*/meta.json"))
-    if attempts:
-        for path in attempts:
-            attempt = json.loads(path.read_text(encoding="utf-8"))
-            if attempt.get("usage"):
-                yield {"phase": "agent", "role": "unattributed", "model": attempt.get("model"),
-                       "usage": normalize_usage(attempt["usage"], requests=1)}
-    else:
-        for path in sorted(directory.glob("*_responses/exchange_*/response.body.gz")):
-            with gzip.open(path, "rt", errors="replace") as body:
-                text = body.read()
-            try:
-                usage = json.loads(text).get("usage") or {}
-            except ValueError:
-                usage = {}
-                for line in text.splitlines():
-                    if line.startswith("data:") and '"usage"' in line:
-                        event = json.loads(line.removeprefix("data:"))
-                        usage = event.get("usage") or (event.get("response") or {}).get("usage") or usage
-            yield {"phase": "agent", "role": "unattributed", "usage": normalize_usage(usage, requests=1)}
+    paths = sorted(directory.glob("q0/sessions/*/api/*/attempt_*/meta.json"))
+    if not paths:
+        paths = sorted(directory.glob("*_responses/exchange_*/response.body.gz"))
+    for path in paths:
+        try:
+            raw, model = _q0_usage(path)
+            yield _imported(raw, requests=1, phase="agent", model=model)
+        except (OSError, EOFError, ValueError, TypeError, AttributeError, zlib.error) as error:
+            yield _damaged(directory, path, error)
+
+
+def _balance(phase, original, covered):
+    """Fill only a compatible difference. A partial, contradictory archive stays visible."""
+    known = sum_usages(row["usage"] for row in covered)
+    delta = {key: value - known[key] for key, value in original.items()}
+    if all(value <= 0 for value in delta.values()):
+        return []
+    row = {"phase": phase, "role": "unattributed", "origin": "archived"}
+    if delta["requests"] > 0 and all(value >= 0 for value in delta.values()) and normalize_usage(delta) == delta:
+        return [{**row, "usage": delta}]
+    if any(item.get("accounting_complete") is False for item in covered):
+        return []
+    return [{**row, "usage": empty_usage(), "accounting_complete": False}]
+
+
+def _attempt_key(row):
+    return row.get("role_run"), row.get("inference"), row.get("attempt")
 
 
 def migrate(directory: Path) -> int:
-    candidates = list(archived_usage(directory))
-    if not candidates:
-        return 0
     by_phase = defaultdict(list)
-    for row in candidates:
-        by_phase[row["phase"]].append(row)
+    for row in archived_usage(directory):
+        by_phase[_source(row)].append(row)
+    if not by_phase:
+        return 0
     with open_call_ledger(directory / LLM_CALLS_FILE, "a+b", buffering=0) as ledger:
         fcntl.flock(ledger, fcntl.LOCK_EX)
         ledger.seek(0)
-        existing = [json.loads(line) for line in ledger if line.strip()]
+        existing, _ = decode_call_rows(ledger)
         rows = []
-        for phase, archived in by_phase.items():
-            covered = []
-            for row in existing:
-                source = "roles" if row.get("role_run") else row.get("phase")
-                if source == "compaction":
-                    source = "agent"
-                if source == phase or (phase == "unattributed" and source != "verifier"):
-                    covered.append(row)
-            if not covered:
-                rows.extend({**row, "origin": "archived"} for row in archived)
-                continue
-            known = sum_usages(row["usage"] for row in covered)
-            original = sum_usages(row["usage"] for row in archived)
-            delta = {key: value - known[key] for key, value in original.items()}
-            if all(value <= 0 for value in delta.values()):
-                continue
-            # Restore only the missing share of a sealed total. Incompatible totals cannot be combined.
-            if delta["requests"] > 0 and all(value >= 0 for value in delta.values()) and normalize_usage(delta) == delta:
-                rows.append({"phase": phase, "role": "unattributed", "origin": "archived", "usage": delta})
-            elif not any(row.get("accounting_complete") is False for row in covered):
-                rows.append({"phase": phase, "role": "unattributed", "origin": "archived",
-                             "usage": empty_usage(), "accounting_complete": False})
+        damaged = {r.get("artifact") for r in existing}
+        # A legacy whole-run total includes more specific sources imported first.
+        for phase in sorted(by_phase, key=lambda key: key == "unattributed"):
+            covered = [r for r in (*existing, *rows) if _source(r) == phase or (phase == "unattributed" and _source(r) != "verifier")]
+            available = []
+            for row in by_phase[phase]:
+                if "artifact" not in row:
+                    available.append(row)
+                elif row["artifact"] not in damaged:
+                    rows.append({**row, "origin": "archived"})
+                    damaged.add(row["artifact"])
+            sealed = [r for r in available if r.get("origin") == "sealed"]
+            attempts = [r for r in available if r.get("origin") != "sealed"]
+            coarse = any(r["usage"].get("requests") and "inference" not in r for r in covered)
+            keys = {_attempt_key(r) for r in covered if "inference" in r}
+            whole_run = phase != "unattributed" and any(_source(r) == "unattributed" and r["usage"].get("requests") for r in existing)
+            new = []
+            for attempt in attempts:
+                if "inference" in attempt:
+                    key = _attempt_key(attempt)
+                    if key in keys:
+                        continue
+                    keys.add(key)
+                    if coarse or whole_run:
+                        # An existing unkeyed total may already pay for this attempt. Keep
+                        # its archive breakdown for replay without charging the run twice.
+                        new.append({**attempt, "origin": "archived", "attempt_usage": attempt["usage"], "usage": empty_usage()})
+                        continue
+                elif coarse or whole_run:
+                    continue
+                new.append({**attempt, "origin": "archived"})
+            rows.extend(new)
+            target = sealed or attempts
+            if target and not whole_run:
+                rows.extend(_balance(phase, sum_usages(r["usage"] for r in target), covered + new))
         append_call_lines(ledger, b"".join((json.dumps(row) + "\n").encode() for row in rows))
         return len(rows)
 

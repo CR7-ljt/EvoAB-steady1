@@ -174,6 +174,18 @@ def write_start_failure(directory: Path, record: dict) -> None:
         os.fsync(stream.fileno())
 
 
+def verification_pending_receipts(directory: Path) -> set[str]:
+    """The final verdict can refer to calls whose ledger writes were pending at seal."""
+    try:
+        with (directory / TRAJECTORY).open("rb") as stream:
+            event = next(_latest_records(stream), {})
+    except FileNotFoundError:
+        return set()
+    if event.get("type") == "verification_completed":
+        return {item for item in (event.get("verification") or {}).get("pending_call_ids", ()) if isinstance(item, str)}
+    return set()
+
+
 def append_verification(path: Path, verification: dict) -> None:
     """Append once after the session seal, including when jobs race or retry."""
     with path.open("r+b") as stream:

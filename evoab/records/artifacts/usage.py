@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 USAGE_KEYS = (
     "requests",
@@ -78,7 +79,7 @@ def _first_int(*values: Any) -> int:
             continue
         try:
             return max(0, int(value))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
     return 0
 
@@ -88,27 +89,43 @@ def _first_float(*values: Any) -> float | None:
         if value is None or isinstance(value, bool):
             continue
         try:
-            return max(0.0, float(value))
-        except (TypeError, ValueError):
+            number = float(value)
+            if math.isfinite(number):
+                return max(0.0, number)
+        except (TypeError, ValueError, OverflowError):
             continue
     return None
 
 
-def normalize_usage(raw: Any, *, requests: int | None = None) -> dict[str, int]:
+def normalize_usage(raw: Any, *, requests: int | None = None, invalid: list[str] | None = None) -> dict[str, int]:
     """Convert provider, runtime, or persisted usage payloads into canonical integer counts."""
+    def count(*values: Any) -> int:
+        for value in values:
+            if value is None:
+                continue
+            try:
+                number = int(value)
+                if isinstance(value, bool) or number < 0 or (isinstance(value, float) and value != number):
+                    raise ValueError
+                return number
+            except (TypeError, ValueError, OverflowError):
+                if invalid is not None:
+                    invalid.append("invalid counter")
+        return 0
+
     if raw is None:
-        return {**empty_usage(), "requests": max(0, int(requests)) if requests is not None else 0}
+        return {**empty_usage(), "requests": count(requests) if requests is not None else 0}
     input_details = _get(raw, "input_tokens_details") or _get(raw, "prompt_tokens_details")
     output_details = _get(raw, "output_tokens_details") or _get(raw, "completion_tokens_details")
-    input_tokens = _first_int(_get(raw, "input_tokens"), _get(raw, "prompt_tokens"))
-    output_tokens = _first_int(_get(raw, "output_tokens"), _get(raw, "completion_tokens"))
-    cached_tokens = _first_int(
+    input_tokens = count(_get(raw, "input_tokens"), _get(raw, "prompt_tokens"))
+    output_tokens = count(_get(raw, "output_tokens"), _get(raw, "completion_tokens"))
+    cached_tokens = count(
         _get(raw, "cached_input_tokens"),
         _get(raw, "cache_read_tokens"),
         _get(raw, "cache_read_input_tokens"),
         _get(input_details, "cached_tokens"),
     )
-    cache_write_tokens = _first_int(
+    cache_write_tokens = count(
         _get(raw, "cache_write_tokens"),
         _get(raw, "cache_creation_input_tokens"),
         _get(input_details, "cache_write_tokens"),
@@ -117,15 +134,15 @@ def normalize_usage(raw: Any, *, requests: int | None = None) -> dict[str, int]:
     if cached_tokens + cache_write_tokens > input_tokens:
         input_tokens = cached_tokens + cache_write_tokens
     uncached_input_tokens = max(0, input_tokens - cached_tokens - cache_write_tokens)
-    total_tokens = _first_int(_get(raw, "total_tokens")) or (input_tokens + output_tokens)
-    reasoning_tokens = _first_int(
+    total_tokens = count(_get(raw, "total_tokens")) or (input_tokens + output_tokens)
+    reasoning_tokens = count(
         _get(raw, "reasoning_tokens"),
         _get(raw, "thinking_tokens"),
         _get(output_details, "reasoning_tokens"),
     )
     raw_estimated = _get(raw, "estimated_tokens")
     if raw_estimated is not None and not isinstance(raw_estimated, bool):
-        estimated_tokens = _first_int(raw_estimated)
+        estimated_tokens = count(raw_estimated)
     elif _get(raw, "estimated") is True:
         estimated_tokens = total_tokens
     else:
@@ -140,9 +157,9 @@ def normalize_usage(raw: Any, *, requests: int | None = None) -> dict[str, int]:
         total_tokens,
     ))
     if requests is not None:
-        req_count = max(0, int(requests))
+        req_count = count(requests)
     elif (raw_requests := _get(raw, "requests")) is not None and not isinstance(raw_requests, bool):
-        req_count = _first_int(raw_requests)
+        req_count = count(raw_requests)
     else:
         req_count = 1 if has_tokens else 0
     return {
@@ -269,6 +286,18 @@ def flush_run_calls(run_dir: Path, row: dict[str, Any] | None = None) -> None:
         del _pending_calls[path]
 
 
+def pending_verifier_calls(run_dir: Path) -> list[str]:
+    """Identify verifier receipts still missing when its verdict is about to be sealed."""
+    try:
+        flush_run_calls(run_dir)
+    except OSError:
+        logger.exception("Could not finish persisting verifier calls for %s", run_dir)
+    with _ledger_lock:
+        pending = _pending_calls.get(run_dir.resolve() / LLM_CALLS_FILE, ())
+        return [row["attempt_id"] for line in pending
+                if (row := json.loads(line)).get("phase") == "verifier" and row.get("attempt_id")]
+
+
 def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, Any] | None:
     """Append one physical provider call attempt to the active run's ``llm_calls.jsonl``."""
     scope = _LLM_CALL_SCOPE.get()
@@ -282,7 +311,8 @@ def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, An
         if scope.observe_attempt is not None:
             scope.observe_attempt(started_at, latency_s)
         raw_usage = _get(call, "usage")
-        usage = normalize_usage(raw_usage, requests=1)
+        invalid: list[str] = []
+        usage = normalize_usage(raw_usage, requests=1, invalid=invalid)
         ttft_ms = _first_int(_get(raw_usage, "ttft_ms"))
         generation_ms = _first_int(_get(raw_usage, "generation_ms"))
         row: dict[str, Any] = {
@@ -303,6 +333,11 @@ def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, An
             "estimated": usage["estimated_tokens"] > 0,
             "usage": usage,
         }
+        if (invalid or _get(raw_usage, "accounting_complete") is False or raw_usage is None
+                or isinstance(raw_usage, (str, list, int, float))):
+            row["accounting_complete"] = False
+        if scope.phase == "verifier":
+            row["attempt_id"] = uuid4().hex
         if attempt := _DIRECT_ATTEMPT.get():
             row["inference"], row["attempt"] = attempt
         flush_run_calls(scope.run_dir, row)
@@ -337,34 +372,42 @@ def read_run_calls(run_dir: Path) -> tuple[list[dict[str, Any]], bool]:
     except OSError:
         complete = False
     try:
-        ledger = open_call_ledger(run_dir / LLM_CALLS_FILE, "r", encoding="utf-8", errors="replace")
+        ledger = open_call_ledger(run_dir / LLM_CALLS_FILE, "rb")
     except FileNotFoundError:
         return [], complete
     except OSError:
         return [], False
-    records = []
     with ledger:
         fcntl.flock(ledger, fcntl.LOCK_SH)
-        for line in ledger:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                row = None
-            if (not isinstance(row, dict) or not isinstance(row.get("usage"), dict)
-                    or any(type(value) is not int or value < 0
-                           for key, value in row["usage"].items() if key in USAGE_KEYS)
-                    or not all(isinstance(row.get(key), str) for key in ("role", "phase"))
-                    or any(row.get(key) is not None and not isinstance(row[key], str)
-                           for key in ("model", "preset", "role_run"))
-                    or (row.get("started_at") is not None and
-                        (not isinstance(row["started_at"], (float, int)) or not math.isfinite(row["started_at"])))
-                    or (("inference" in row or "attempt" in row) and
-                        not all(type(row.get(key)) is int for key in ("inference", "attempt")))):
-                complete = False
-                continue
-            if row.get("accounting_complete") is False:
-                complete = False
-            records.append(row)
+        records, intact = decode_call_rows(ledger)
+    return records, complete and intact
+
+
+def decode_call_rows(ledger) -> tuple[list[dict[str, Any]], bool]:
+    """Decode validated JSONL rows from a ledger the caller already locked."""
+    records = []
+    complete = True
+    for line in ledger:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = None
+        if (not isinstance(row, dict)
+                or any(not isinstance(counts, dict)
+                       or any(type(value) is not int or value < 0 for key, value in counts.items() if key in USAGE_KEYS)
+                       for counts in (row.get("usage"), row.get("attempt_usage", {})))
+                or not all(isinstance(row.get(key), str) for key in ("role", "phase"))
+                or any(row.get(key) is not None and not isinstance(row[key], str)
+                       for key in ("model", "preset", "role_run", "attempt_id"))
+                or (row.get("started_at") is not None and
+                    (type(row["started_at"]) not in (float, int) or _first_float(row["started_at"]) is None))
+                or (("inference" in row or "attempt" in row) and
+                    not all(type(row.get(key)) is int for key in ("inference", "attempt")))):
+            complete = False
+            continue
+        if row.get("accounting_complete") is False:
+            complete = False
+        records.append(row)
     return records, complete
 
 
@@ -377,7 +420,13 @@ def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
     by_model: dict[str, dict[str, int]] = {}
     by_source: dict[str, dict[str, int]] = {}
     calls, complete = read_run_calls(Path(run_dir))
+    from .trajectory import verification_pending_receipts
+    pending = verification_pending_receipts(Path(run_dir))
+    if pending:
+        complete = complete and pending.issubset({call.get("attempt_id") for call in calls})
     for call in calls:
+        if "attempt_usage" in call:
+            continue
         role, phase = call["role"], call["phase"]
         source = "roles" if call.get("role_run") else ("agent" if phase == "compaction" else phase)
         usage = call.get("usage")
@@ -431,7 +480,7 @@ def collect_run_timing(
 
     ev_opened = next((_first_float(e.get("timestamp")) for e in events if e.get("type") == "SessionOpened"), None)
     ev_agent_done = next(
-        (_first_float(e.get("timestamp")) for e in reversed(events) if e.get("type") == "AgentRunFinished"),
+        (_first_float(e.get("timestamp")) for e in reversed(events) if e.get("type") == "SessionEnd" and (role_run or not e.get("role_run"))),
         None,
     )
     ev_closed = next(

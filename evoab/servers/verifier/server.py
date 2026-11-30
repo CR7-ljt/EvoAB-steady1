@@ -97,6 +97,10 @@ def process_job(job: VerificationJob, root: Path, *, model_preset: str | None = 
                    "evidence": [{"event_seq": s["event_seq"], "snapshot_ref": s["snapshot_ref"]} for s in samples],
                    "failure_reason": "Stub verifier did not evaluate task completion.",
                    "lesson": "Stub response. Task analysis is pending implementation."}
+    if model_preset:
+        from evoab.records.artifacts.usage import pending_verifier_calls
+        if pending := pending_verifier_calls(trajectory.parent):
+            verdict["pending_call_ids"] = pending
     append_verification(trajectory, {
         **verdict, "request_id": request_id, "status": "completed",
         "events_read": events, "samples_read": len(samples),

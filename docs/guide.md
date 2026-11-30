@@ -244,7 +244,8 @@ Read token counts from the run's `llm_calls.jsonl`. Each provider attempt
 writes one row, including retries, compaction, Direct action inference,
 delegated roles, chunk review, observation prompts and later verifier calls.
 `RunResult.usage`, the CLI and Studio derive current totals from these rows.
-Reasoning tokens count explicit provider reports. An unexplained difference
+OpenAI-compatible Chat Completions and Responses retain explicitly reported reasoning tokens,
+including streamed responses. Other transports use the breakdown exposed by their adapter. An unexplained difference
 between the total and the reported parts remains unclassified. Studio groups
 usage by the model that handled each attempt, including delegated work.
 Model timings sum physical attempt durations for each model, role, or phase.
@@ -252,6 +253,9 @@ Across overlapping calls, the overall `llm_s` counts wall time once. The
 `other_s` field is active episode time outside measured model, tool and
 available telemetry intervals.
 Group by `role` or `phase` to separate execution costs from verification.
+Accounting assumes a trusted run directory. Processes with write access can change these files.
+A verifier whose ledger write is still pending attaches receipt IDs to its verdict.
+The totals stay marked incomplete until the corresponding calls become readable.
 Each `agent/rounds.jsonl` entry records iteration, model, tool and queue
 timings. Repeated recipes write a sequence summary of the outcomes, usage
 and timing observed at completion. Each sequence keeps its own copy under

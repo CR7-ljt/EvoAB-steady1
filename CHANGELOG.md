@@ -29,12 +29,14 @@
   phase, source and role. Readers of `run_summary.usage` or
   `verification_completed.usage` should use `RunResult.usage`.
   Runs without this ledger report zero usage in the CLI, Studio, and SDK.
-  For archived runs with sealed usage totals or Q0 attempts, run
+  For archived runs with sealed totals, Direct attempts or Q0 responses, run
   `python -m scripts.migrate_run_usage RUN_DIRECTORY` from a source checkout.
   The importer reconciles available totals with existing attempts and leaves
   unknown identities unattributed. Incompatible archive totals and damaged
   records mark accounting as incomplete. Sequence summaries expose recording
   and completeness flags for each episode and for the whole sequence.
+  Missing per-attempt attribution is shown as unknown. Older releases cannot
+  reconstruct new run totals from their sealed summaries after a downgrade.
 
 - Run records and replay show iteration, model, execution, and queue-wait
   timing. Background tools use scheduler events. Each repeated recipe writes

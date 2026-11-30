@@ -33,7 +33,7 @@ class ChunkReviewer:
         if self._client is not None:
             self._client.close()
 
-    def decide(self, *, context, images, actions_per_chunk, record=None, run_dir=None, role=None):
+    def decide(self, *, context, images, actions_per_chunk, record=None, run_dir=None, role=None, role_run=None):
         if not self.enabled:
             return {"request_id": context["request_id"], "mode": "student", "steps": actions_per_chunk,
                     "assessment": None, "continuation": "continue", "reason": "Action model without review.", "controller_disabled": True}
@@ -53,7 +53,7 @@ class ChunkReviewer:
                         "model": self.model, "reasoning_effort": "medium",
                         "started_wall_ns": time.time_ns(), "repair": attempt > 0}
             try:
-                with llm_call_scope(run_dir, role=role or "reviewer", phase="reviewer", preset=self.model):
+                with llm_call_scope(run_dir, role=role or "reviewer", phase="reviewer", role_run=role_run, preset=self.model):
                     completion = self._client.complete(messages, tools=tools, tool_choice="required")
                 if completion.error:
                     raise ReviewerError(completion.error)

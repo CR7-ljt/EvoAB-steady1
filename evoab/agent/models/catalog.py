@@ -195,7 +195,7 @@ class ModelClient:
             known = ", ".join(sorted(config.model_presets or {})) or "none"
             raise ValueError(f"unknown model preset {preset!r} (configured: {known})")
         from nanobot.llm_usage.service import record_llm_call
-        from nanobot.providers.factory import make_provider
+        from .provider import make_provider
         from evoab.records.artifacts.usage import record_run_llm_call
         self.preset = preset
         self.model = resolved.model
@@ -204,7 +204,7 @@ class ModelClient:
         self.max_tokens = max_tokens or resolved.max_tokens
         self.temperature = resolved.temperature
         self.context_window_tokens = resolved.context_window_tokens
-        self._provider = make_provider(config, preset_name=preset)
+        self._provider = make_provider(config, resolved)
 
         def _observe_llm_call(call) -> None:
             try:
@@ -242,9 +242,10 @@ class ModelClient:
             started_at=started, latency_s=latency, error=error)
 
     def close(self) -> None:
-        close_provider = getattr(self._provider, "close", None)
-        if callable(close_provider):
-            close_provider()
-        if not self._loop.is_closed():
+        if self._loop.is_closed():
+            return
+        try:
+            self._loop.run_until_complete(self._provider.aclose())
+        finally:
             self._loop.run_until_complete(self._loop.shutdown_asyncgens())
             self._loop.close()
