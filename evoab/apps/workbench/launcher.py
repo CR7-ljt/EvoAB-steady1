@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from evoab.agent.contracts import AgentLaunch
 from evoab.agent.loop import agent_launch, list_agent_launches
+from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench import benchmarks, jobs
 from evoab.apps.workbench.runs import STUDIO_DIR
 
@@ -40,6 +41,9 @@ class LaunchRequest:
     team: list[dict] | None = None
     # Evaluation seed, for benchmarks whose tasks declare selectable seeds.
     seed: int | None = None
+    env_url: str | None = None
+    episode_id: str | None = None
+    instruction: str | None = None
 
 
 def _agent_choice(name: str, launch: AgentLaunch) -> dict:
@@ -156,8 +160,6 @@ def tool_groups(integration: str, method_id: str, agent_id: str) -> dict[str, li
     from evoab.envs import load_integration
     from evoab.tools.selection import TOOL_GROUPS
 
-    if integration not in {info.integration for info in benchmarks.REGISTRY}:
-        raise ValueError("Unknown benchmark")
     request = LaunchRequest(integration, "", "", "", method=method_id, agent=agent_id)
     _, method, agent = resolve_selection(request)
     if method["stateless"] or len(method["roles"]) > 1:
@@ -196,15 +198,18 @@ def free_port() -> int:
 
 def _build_command(request: LaunchRequest, method: dict, agent: AgentLaunch, output_root: Path,
                    recipe_path: Path | None = None) -> list[str]:
-    benchmarks.launch_target(request.integration, request.profile, request.task)  # launchable?
-    # A custom benchmark is named by its manifest; the others by their integration.
+    target = ROBOT_BACKENDS.get(request.integration)
     benchmark = request.profile if request.integration == "custom" else request.integration
+    if target:
+        flags = ["--robot", target.robot, "--backend", target.backend, "--instruction", request.instruction]
+    else:
+        flags = ["--benchmark", benchmark, "--task", request.task]
+    if request.env_url:
+        flags += ["--env-url", request.env_url, "--run-id", request.episode_id]
+    else:
+        flags += ["--deploy", "local", "--env-port", str(free_port())]
     command = [
-        sys.executable, "-m", "evoab", "run",
-        "--benchmark", benchmark,
-        "--deploy", "local",
-        "--env-port", str(free_port()),
-        "--task", request.task,
+        sys.executable, "-m", "evoab", "run", *flags,
         "--recipe", str(recipe_path) if recipe_path else method["id"],
         "--model", request.model,
         "--reasoning-effort", request.reasoning_effort,
@@ -235,10 +240,23 @@ def _check_episode_choice(request: LaunchRequest, task: dict) -> None:
 
 def validate(request: LaunchRequest) -> dict:
     request, method, agent = resolve_selection(request)
-    benchmarks.launch_target(request.integration, request.profile, request.task)
-    task = benchmarks.task_info(request.integration, request.profile, request.task)
-    if task is None:
-        raise ValueError(f"task {request.task!r} is not prepared in {request.integration}/{request.profile}")
+    target = ROBOT_BACKENDS.get(request.integration)
+    if request.env_url:
+        if not request.episode_id:
+            raise ValueError("Inspect the prepared episode before launching")
+        if target and (request.profile != target.backend or not request.instruction):
+            raise ValueError("Select a robot backend and enter an instruction")
+        if not target and (not request.task or request.instruction):
+            raise ValueError("A benchmark uses its prepared task and instruction")
+        task = {"suite": None if target else request.profile, "embodiment": target.robot if target else "",
+                "instruction": request.instruction}
+    else:
+        if target or request.episode_id or request.instruction:
+            raise ValueError("A robot or prepared episode requires an environment URL")
+        benchmarks.launch_target(request.integration, request.profile, request.task)
+        task = benchmarks.task_info(request.integration, request.profile, request.task)
+        if task is None:
+            raise ValueError(f"task {request.task!r} is not prepared in {request.integration}/{request.profile}")
     if request.reasoning_effort not in REASONING_EFFORTS:
         raise ValueError(f"reasoning effort must be one of {REASONING_EFFORTS}")
     _check_episode_choice(request, task)
@@ -331,6 +349,7 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path) -> str:
         recipe_path = (runs_root / STUDIO_DIR / "recipes" / f"{launch_id}.json").resolve()
         recipe_path.parent.mkdir(parents=True, exist_ok=True)
         recipe_path.write_text(recipe.model_dump_json(indent=2), encoding="utf-8")
+    target = ROBOT_BACKENDS.get(request.integration)
     jobs.start(
         _build_command(request, method, agent, runs_root, recipe_path),
         runs_root / STUDIO_DIR / f"{launch_id}.json",
@@ -338,7 +357,7 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path) -> str:
         launch_id=launch_id,
         integration=request.integration,
         profile=request.profile,
-        simulated=True,
+        simulated=not target.physical if target else True,
         benchmark=task["suite"],
         instruction=task.get("instruction"),
         embodiment=task["embodiment"],

@@ -14,7 +14,7 @@ from evoab.config import (
     public_config,
     resolve_config,
 )
-from evoab.envs import apply_benchmark, load_integration, resolve_benchmark
+from evoab.envs import apply_target, load_integration, resolve_target
 
 
 WORKBENCH_COMMANDS = {
@@ -28,6 +28,16 @@ WORKBENCH_COMMANDS = {
 }
 
 
+def add_target_arguments(parser, *, required=False):
+    target = parser.add_mutually_exclusive_group(required=required)
+    target.add_argument(
+        "--benchmark", metavar="NAME",
+        help="Benchmark: libero, libero_pro, calvin or a registered custom benchmark (evoab benchmarks list)",
+    )
+    target.add_argument("--robot", help="Robot name (evoab robots list)")
+    parser.add_argument("--backend", help="Expected robot backend (required with --robot)")
+
+
 def _add_doctor_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--json",
@@ -35,11 +45,7 @@ def _add_doctor_arguments(parser: argparse.ArgumentParser) -> None:
         dest="json_output",
         help="Print the report as a machine-readable JSON object",
     )
-    parser.add_argument(
-        "--benchmark",
-        metavar="NAME",
-        help="Check only this benchmark and fail when it is unavailable",
-    )
+    add_target_arguments(parser)
     parser.add_argument(
         "--output-dir",
         metavar="PATH",
@@ -60,7 +66,7 @@ def _run_doctor(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     try:
         report = doctor.run_checks(
-            integration=resolve_benchmark(args.benchmark)[0] if args.benchmark else None,
+            integration=selected_integration(args),
             output_dir=args.output_dir,
         )
     except (ValueError, OSError) as error:
@@ -70,12 +76,20 @@ def _run_doctor(argv: list[str]) -> int:
 
 
 def _probe_integration_name(argv: list[str] | None = None) -> str | None:
-    """The integration behind --benchmark, so its own options can join the parser."""
+    """The selected integration, so its own options can join the parser."""
     probe = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     probe.add_argument("command", nargs="?")
     probe.add_argument("--benchmark")
-    name = probe.parse_known_args(argv)[0].benchmark
-    return resolve_benchmark(name)[0] if name else None
+    probe.add_argument("--robot")
+    probe.add_argument("--backend")
+    args = probe.parse_known_args(argv)[0]
+    return selected_integration(args)
+
+
+def selected_integration(args) -> str | None:
+    if args.benchmark or args.robot or args.backend:
+        return resolve_target(args.benchmark, args.robot, args.backend)[0]
+    return None
 
 
 def build_parser(integration_spec=None) -> argparse.ArgumentParser:
@@ -87,10 +101,7 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
     common = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     agent = common.add_argument_group("Agent")
-    agent.add_argument(
-        "--benchmark", required=True, metavar="NAME",
-        help="Benchmark: libero, libero_pro, calvin or a registered custom benchmark (evoab benchmarks list)",
-    )
+    add_target_arguments(agent, required=True)
     agent.add_argument(
         "--recipe", metavar="METHOD",
         help="Method id from the method library (evoab methods) or a recipe file; "
@@ -106,9 +117,8 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
     agent.add_argument("--reasoning-effort", choices=("none", "minimal", "low", "medium", "high", "xhigh", "max"),
                        default=None, help="Reasoning effort of the entry role's model (default: the preset's)")
     services = common.add_argument_group("Services")
-    # EvoAB starts the environment's container itself; connecting to an already running
-    # environment service by URL is an internal and developer path, so it is not advertised.
-    services.add_argument("--env-url", "--env_url", dest="env_url", help=argparse.SUPPRESS)
+    services.add_argument("--env-url", "--env_url", dest="env_url",
+                          help="HTTP(S) address of an already prepared episode service")
     services.add_argument("--sam3-url", "--sam3_url", dest="sam3_url",
                           help="Address of a running SAM3 service, for recipes that enable scene segmentation")
     services.add_argument("--action-model-url", "--action_model_url", dest="action_model_url"
@@ -152,8 +162,12 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
                              help="Episode wall-clock budget; excludes environment startup; 0 disables")
         # Kept for scripts; without --env-url EvoAB always starts its own environment.
         command.add_argument("--deploy", choices=("local",), help=argparse.SUPPRESS)
-        add_runtime_arguments(command)
-        add_launch_arguments(command, managed=True)
+        from evoab.embody import ROBOT_BACKENDS
+        if integration_spec and integration_spec.name in ROBOT_BACKENDS:
+            command.add_argument("--seed", type=int, help="Optional expected episode seed")
+        else:
+            add_runtime_arguments(command)
+            add_launch_arguments(command, managed=True)
         command.add_argument("--monitor", action="store_true", help="Serve a local live Web console")
         command.add_argument("--monitor-host", default="127.0.0.1")
         command.add_argument("--monitor-port", type=int, default=8765)
@@ -193,6 +207,7 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
     add_launch_arguments(service)
     # Resource commands are dispatched before this parser runs (see main); listed here for --help.
     subparsers.add_parser("images", help="Pull, check, list and remove benchmark images", add_help=False)
+    subparsers.add_parser("robots", help="List robots or inspect a prepared robot service", add_help=False)
     for name, text in WORKBENCH_COMMANDS.items():
         subparsers.add_parser(name, help=text, add_help=False)
     return parser
@@ -208,6 +223,9 @@ def main(argv=None, *, _supervised=False) -> None:
         from evoab.envs.observation.toolpackage.cli import main as ob_proxy_main
         raise SystemExit(ob_proxy_main(argv[1:]))
     # Same operations as Studio; they need no integration or run configuration.
+    if argv and argv[0] == "robots":
+        from evoab.apps.workbench.robots import main as robots_main
+        return robots_main(argv[1:])
     if argv and argv[0] == "images":
         from evoab.apps.workbench.images import main as images_main
         raise SystemExit(images_main(argv[1:]))
@@ -228,9 +246,9 @@ def main(argv=None, *, _supervised=False) -> None:
     if args.command is None:
         parser.print_help()
         raise SystemExit(1)
-    if getattr(args, "benchmark", None):
+    if getattr(args, "benchmark", None) or getattr(args, "robot", None):
         try:
-            apply_benchmark(args)
+            apply_target(args)
         except ValueError as error:
             parser.error(str(error))
     if args.command == "replay":
@@ -244,7 +262,7 @@ def main(argv=None, *, _supervised=False) -> None:
         return
     if args.command == "run" and not 0 <= args.monitor_port <= 65535:
         parser.error("--monitor-port must be between 0 and 65535")
-    if args.command == "run" and args.deploy is None and not (args.env_url or os.environ.get("EVOAB_ENV_URL")):
+    if args.command == "run" and args.benchmark and args.deploy is None and not (args.env_url or os.environ.get("EVOAB_ENV_URL")):
         args.deploy = "local"  # the default: start the prepared environment, run, and stop it
     if args.command == "deploy":
         from evoab.envs.docker.config import validate_deployment

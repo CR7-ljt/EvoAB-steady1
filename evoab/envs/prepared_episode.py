@@ -9,6 +9,8 @@ from pydantic import ValidationError
 
 from evoab.records.artifacts.run import write_json_atomic
 from evoab.records.events.core import Event, NativeOutcome, ObservationSampled
+from evoab.embody import ROBOT_BACKENDS
+from evoab.envs import check_episode_identity
 from evoab.envs.base import EpisodeOutcome
 from evoab.envs.composition import assemble_tools
 from evoab.envs.protocol.client import EnvironmentClient, EnvironmentRequestError
@@ -159,6 +161,9 @@ class Episode:
             return
         # A local write failure cannot undo the service's confirmed outcome.
         self.outcome = result["outcome"]
+        native_instruction = self.description.metadata.get("instruction", self.description.task)
+        if self.description.integration in ROBOT_BACKENDS and self.instruction != native_instruction:
+            self.outcome = {**self.outcome, "scene_outcome": self.outcome, "task_success": None}
         self.finished = True
         self._sync_samples()
         if self._emit_event is not None:
@@ -191,10 +196,9 @@ class Episode:
 class PreparedEpisodeSession:
     """Own connections and assemble explicitly supplied tool providers."""
 
-    def __init__(self, context, *, binding_factory=None, requirements_loader=None, validate_episode=None):
+    def __init__(self, context, *, binding_factory=None, requirements_loader=None):
         self.context, self.args = context, context.args
         self.binding_factory = binding_factory
-        self.validate_episode = validate_episode
         self.tool_assembly = None
         self.requirements_loader = requirements_loader
         self.episode = self.result = None
@@ -212,6 +216,9 @@ class PreparedEpisodeSession:
         env = EnvironmentClient(args.env_url, tracer=self.context.tracer)
         try:
             info = env.connect()
+            check_episode_identity(info, args.integration, getattr(args, "runtime_profile", None))
+            if info.lifecycle != "active":
+                raise ValueError(f"Prepared episode is {info.lifecycle}; start a fresh episode")
             if args.tool_style == "compact" and any(camera.has_depth for camera in info.environment.cameras):
                 raise ValueError("the compact tool style supports calibrated RGB or RGB-only; "
                                  "start the environment service with depth disabled")
@@ -221,6 +228,8 @@ class PreparedEpisodeSession:
             for key, actual in (("run_id", info.episode_id), ("task", info.metadata.get("task_id", info.metadata.get("task", info.task))),
                                 ("suite", info.metadata.get("suite")), ("seed", info.metadata.get("seed"))):
                 expected = getattr(args, key, None)
+                if key == "suite" and args.integration != "custom":
+                    expected = getattr(args, "runtime_profile", None) or expected
                 if expected is not None and str(expected) != str(actual):
                     raise ValueError(f"Episode {key} does not match the expected configuration value")
             self.episode = Episode(env, info, self.context.session_dir, artifacts=self.context.artifacts)
@@ -228,8 +237,6 @@ class PreparedEpisodeSession:
                 self.episode.instruction = args.instruction
             if self.requirements_loader is not None:
                 self.episode.task_requirements = self.requirements_loader(info.task)
-            if self.validate_episode is not None:
-                self.validate_episode(self)
             self.tool_assembly = assemble_tools(self, self.context.tool_modules)
             self.tool_providers = self.tool_assembly.providers
         except BaseException:
@@ -265,8 +272,9 @@ class PreparedEpisodeSession:
                 metadata = dict(outcome)
                 if episode.storage_errors:
                     metadata["storage_errors"] = dict(episode.storage_errors)
+                failed = error or episode.task_success is False or (agent_result and not agent_result.success)
                 self.result = EpisodeOutcome(success=episode.task_success, accepted=True,
-                    failure_category=None if episode.task_success else reason, metadata=metadata)
+                    failure_category=reason if failed else None, metadata=metadata)
         return self.result
 
     def close(self):

@@ -15,7 +15,7 @@ from evoab.envs.protocol.contracts import (
     EnvironmentState, JointCommand, JointTarget, Pose, PoseCommand, RequestRejected, StateMeasurement, StepReceipt,
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
-from evoab.envs.r1_lite_mujoco import BENCHMARK_NAME
+from evoab.embody.r1_lite import MUJOCO
 from evoab.envs.simulation import serve_episode, server_parser, source_root
 
 GALAXEA_REVISION = "abe7f5161eeaa150e6eaffdf443af5df7f23f356"
@@ -154,11 +154,12 @@ class R1Lite:
             cameras=[CameraDescription(name=CAMERA, has_depth=False, has_calibration=False)],
             control_frequency_hz=CONTROL_HZ,
             max_episode_steps=max_steps,
-            metadata={"benchmark": BENCHMARK_NAME, "observation_source": "mujoco"},
+            metadata={"physical_hardware": MUJOCO.physical, "robot": MUJOCO.robot,
+                      "backend": MUJOCO.backend, "observation_source": "mujoco"},
         )
 
     def episode_identity(self):
-        return INSTRUCTION, {"benchmark": BENCHMARK_NAME, "task_id": TASK, "seed": self.seed,
+        return INSTRUCTION, {"robot": MUJOCO.robot, "backend": MUJOCO.backend, "task_id": TASK, "seed": self.seed,
                              "native_revision": GALAXEA_REVISION, "simulator_version": mujoco.__version__}
 
     def read_state(self) -> EnvironmentState:
@@ -186,7 +187,7 @@ class R1Lite:
                     or command.arms.keys() != self.arms.keys()):
                 raise RequestRejected("Supply a target for both arms")
             if isinstance(command, PoseCommand) and command.solver != "native":
-                raise RequestRejected("This benchmark uses its native pose solver")
+                raise RequestRejected("This simulator uses its native pose solver")
             for side, target in command.arms.items():
                 if isinstance(target, JointTarget):
                     limits = self.arms[side].limits
@@ -313,7 +314,7 @@ def main():
         parser.error(f"Use task {TASK}, a nonnegative seed, a positive step limit and RGB observations")
     root = source_root(args.native_root, GALAXEA_REVISION)
     assets = root / "galaxea_sim" / "assets" / "r1_lite"
-    serve_episode(lambda: R1Lite(assets, args.run_id, args.seed, args.max_steps), args, BENCHMARK_NAME,
+    serve_episode(lambda: R1Lite(assets, args.run_id, args.seed, args.max_steps), args, MUJOCO.integration,
                   capabilities=("pose", "joints", "published_observations"))
 
 

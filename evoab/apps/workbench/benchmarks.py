@@ -1,6 +1,6 @@
 """Benchmark registry, preparation status and setup jobs.
 
-Every integration in ``evoab/envs`` appears here with how it is
+Every managed benchmark appears here with how it is
 prepared: ``container`` integrations run ``evoab images pull`` to pull or build their
 Docker image (per runtime profile where they have several), ``custom`` ones
 wrap a user's own image. Status comes
@@ -15,45 +15,18 @@ import shlex
 import os
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any
 
 import yaml
 
 from evoab import __version__
+from evoab.envs.catalog import REGISTRY
 from evoab.envs.docker.config import adapter_for
 from evoab.envs.docker.runtime import cache_root, runtime_root
 from evoab.apps.workbench import jobs
-
-
-@dataclass(frozen=True)
-class BenchmarkInfo:
-    integration: str
-    title: str
-    simulator: str
-    embodiment: str
-    setup: str  # "container" | "custom"
-    description: str
-    profiles: tuple[str, ...] = field(default_factory=tuple)
-    requirements: str = ""
-    task_selector: Literal["task", "suite/task", "profile"] | None = None
-
-
-REGISTRY: tuple[BenchmarkInfo, ...] = (
-    BenchmarkInfo("libero", "LIBERO", "MuJoCo (robosuite 1.4)", "Franka Panda",
-                  "container", "Original LIBERO task suites and official initial states",
-                  requirements="Public AllenAI LIBERO image; NVIDIA GPU", task_selector="suite/task"),
-    BenchmarkInfo("libero_pro", "LIBERO-PRO", "MuJoCo (robosuite)", "Franka Panda",
-                  "container", "LIBERO suites under instruction and position perturbations",
-                  requirements="Public AllenAI LIBERO-PRO image; NVIDIA GPU", task_selector="suite/task"),
-    BenchmarkInfo("calvin", "CALVIN", "PyBullet", "Franka Panda",
-                  "container", "Single-task CALVIN episodes",
-                  requirements="Public AllenAI CALVIN image; NVIDIA GPU", task_selector="task"),
-    BenchmarkInfo("custom", "Custom benchmark", "—", "—", "custom",
-                  "User-defined Gym-style benchmark in the user's Docker image", task_selector="profile"),
-)
 
 
 _BY_INTEGRATION = {info.integration: info for info in REGISTRY}

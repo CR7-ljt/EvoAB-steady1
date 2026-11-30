@@ -123,12 +123,12 @@ class RuntimeConfig(BaseModel):
     cache_dir: Path | None = None
 
     def resolve(self):
-        from evoab.envs import apply_benchmark
+        from evoab.envs import apply_target
         args = SimpleNamespace(**self.model_dump())
         args.command = "images" if isinstance(self, ImageConfig) else "deploy"
         if isinstance(self, ImageConfig):
             args.setup_timeout_s = self.timeout_s
-        apply_benchmark(args)
+        apply_target(args)
         validate_deployment(args)
         return args
 

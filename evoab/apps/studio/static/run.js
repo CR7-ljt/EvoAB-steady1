@@ -524,7 +524,7 @@ function drawFlow() {
     nodes.push(h("div", { class: "flow-group" }, "结束"));
     nodes.push(step("ending", "stage end",
       [h("span", { class: "t mono" }, clock(endTime())), h("b", {}, "结果判定"), originTag("code"), h("span", { class: "spacer" }),
-        pill(tr.ending.task_success ? "success" : "failure")],
+        pill(tr.ending.task_success == null ? "unverified" : tr.ending.task_success ? "success" : "failure")],
       h("ol", { class: "small" }, tr.ending.chain.map((l) => h("li", {}, l))),
       section("环境结果 native_outcome", h("pre", { class: "txt" }, pretty(tr.ending.native_outcome))),
       tr.ending.finish_request && Object.keys(tr.ending.finish_request).length ? section("finish 请求", h("pre", { class: "txt" }, pretty(tr.ending.finish_request))) : null));

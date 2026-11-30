@@ -267,7 +267,7 @@ function harnessPreview(w, runtime) {
     timer = setTimeout(async () => {
       if (!root.isConnected) return;
       try {
-        const graph = await api(`/api/benchmarks/${encodeURIComponent(w.bench.integration)}/team-preview?graph=true`, {
+        const graph = await api(`/api/targets/${encodeURIComponent(w.bench.integration)}/team-preview?graph=true`, {
           method: "POST", json: { method: w.method, agent: w.agent, team: configuredTeam(w) },
         });
         if (current !== revision || !root.isConnected) return;
@@ -291,7 +291,7 @@ async function stepMethod(body) {
     if (!teamCatalogs.has(integration) || !METHODS_BY_INTEGRATION.has(integration)) {
       body.append(h("p", { class: "muted" }, "正在读取可用工具…"));
       const [groups] = await Promise.all([
-        api(`/api/benchmarks/${encodeURIComponent(integration)}/team-tools`), loadMethods(integration),
+        api(`/api/targets/${encodeURIComponent(integration)}/team-tools`), loadMethods(integration),
       ]);
       teamCatalogs.set(integration, groups);
       if (body.isConnected) route();
@@ -329,7 +329,7 @@ async function downloadTeamRecipe(button) {
   const w = S.wizard;
   button.disabled = true;
   try {
-    const recipe = await api(`/api/benchmarks/${encodeURIComponent(w.bench.integration)}/team-preview`, {
+    const recipe = await api(`/api/targets/${encodeURIComponent(w.bench.integration)}/team-preview`, {
       method: "POST", json: { method: w.method, agent: w.agent, team: configuredTeam(w) },
     });
     const url = URL.createObjectURL(new Blob([JSON.stringify(recipe, null, 2)], { type: "application/json" }));

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Select R1 Lite with `--robot r1_lite --backend mujoco` or `--backend hardware`
+  and a prepared episode URL. These replace `--benchmark r1_lite_mujoco` and
+  `--benchmark r1_lite` in scripts and SDK configuration. Restart the simulator
+  using `python -m evoab.embody.r1_lite.mujoco_sim` so it publishes its backend
+  identity. SDK callers use `SessionConfig(robot=..., backend=..., env_url=...)`.
+  Studio offers both backends under **连接机器人**. Studio tool and team endpoints
+  move from `/api/benchmarks/{integration}/` to `/api/targets/{integration}/`.
+  Existing run archives remain readable.
+
 - Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
   The environment has no `pip`; install into it with `uv pip`.
 

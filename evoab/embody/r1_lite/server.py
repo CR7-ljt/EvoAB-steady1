@@ -11,6 +11,7 @@ import subprocess
 import time
 import tomllib
 
+from evoab.embody.r1_lite import HARDWARE
 from evoab.envs.protocol.hosting import serve_episode
 
 from .adapter import DispatchRefused, HardwareConfig, R1LiteHardware
@@ -111,7 +112,7 @@ def main():
         finally:
             adapter.close()
         return
-    serve_episode(factory, args, "r1_lite")
+    serve_episode(factory, args, HARDWARE.integration)
 
 
 if __name__ == "__main__":

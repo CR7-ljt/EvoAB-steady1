@@ -17,6 +17,7 @@ from typing import Any
 
 from evoab.agent.loop import agent_launch
 from evoab.agent.models.contracts import PresetCompatibilityError
+from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench.build import build_info
 from evoab.apps.workbench import benchmarks, direct_trace, jobs, trace
 from evoab.apps.workbench.launcher import (
@@ -139,6 +140,8 @@ class Workbench:
             "build": build_info(),
             "reasoning_efforts": REASONING_EFFORTS,
             "methods": methods(),
+            "robots": [{"robot": t.robot, "backend": t.backend, "integration": t.integration, "physical": t.physical}
+                       for t in ROBOT_BACKENDS.values()],
             "settings": self.settings(),
         }
 

@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench import jobs
 from evoab.records.artifacts.trajectory import read_run_records
 
@@ -190,9 +191,17 @@ def summarize_run(
     instruction = (result or {}).get("instruction") or launch.get("instruction")
     if not instruction:
         instruction = (_read_json(run_dir / "monitor.json") or {}).get("instruction")
+    target = ROBOT_BACKENDS.get(config.get("integration") or (result or {}).get("integration") or launch.get("integration"))
     finished = result is not None
     if finished:
-        status = "success" if result.get("task_success") else ("error" if result.get("error") else "failure")
+        if result.get("task_success"):
+            status = "success"
+        elif result.get("error") or (target and result.get("accepted") is False):
+            status = "error"
+        elif target and result.get("task_success") is None and not result.get("failure_category"):
+            status = "unverified"
+        else:
+            status = "failure"
     elif supervisor.get("state") == "evaluator_failed":
         status = "error"
     elif launch.get("alive") or (not launch and now - _last_change(run_dir) < RUNNING_WINDOW_S):
@@ -215,7 +224,9 @@ def summarize_run(
         "profile": launch.get("profile") or config.get("runtime_profile"),
         "benchmark": (result or {}).get("suite") or launch.get("benchmark"),
         "embodiment": launch.get("embodiment"),
-        "simulated": launch.get("simulated", True),
+        "robot": target.robot if target else None,
+        "backend": target.backend if target else None,
+        "simulated": not target.physical if target else launch.get("simulated", True),
         "provider_id": launch.get("provider_id"),
         "provider": launch.get("provider_label") or config.get("provider_url"),
         "model": (result or {}).get("model_preset") or (result or {}).get("model") or launch.get("model"),
@@ -246,6 +257,7 @@ def summarize_run(
 def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
     """A launch whose run directory has not appeared yet."""
     alive = bool(launch.get("alive"))
+    target = ROBOT_BACKENDS.get(launch.get("integration"))
     return {
         "id": None,
         "monitor_id": None,
@@ -255,6 +267,8 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "instruction": launch.get("instruction"),
         "integration": launch.get("integration"),
         "profile": launch.get("profile"),
+        "robot": target.robot if target else None,
+        "backend": target.backend if target else None,
         "benchmark": launch.get("benchmark"),
         "embodiment": launch.get("embodiment"),
         "simulated": launch.get("simulated", True),

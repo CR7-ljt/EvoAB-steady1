@@ -46,9 +46,9 @@ def resolve_config(args, parser, integration_spec, argv=()):
 def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True):
     """Resolve one runtime configuration without parsing arguments or exiting."""
     explicit = set(explicit)
-    if getattr(args, "benchmark", None) and not getattr(args, "integration", None):
-        from evoab.envs import apply_benchmark
-        apply_benchmark(args)  # --benchmark/--task -> integration, suite or manifest, native task
+    if not getattr(args, "integration", None):
+        from evoab.envs import apply_target
+        apply_target(args)  # --benchmark/--task -> integration, suite or manifest, native task
     from evoab.agent.loop import NativeAgent
     # One debug switch: verbose logs and raw model requests; the agent's inputs and tools are unchanged.
     args.debug = bool(getattr(args, "debug", False))
@@ -62,6 +62,8 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
         if not getattr(args, "model", None):
             raise ValueError(f"--model is required (or pin roles.{args.recipe.loop.entry}.brain.model "
                              f"in method {args.recipe_id!r})")
+    if getattr(args, "robot", None) and not args.env_url:
+        raise ValueError("Robot runs require an explicit --env-url")
     # Read environment variables at the entry point; business modules receive resolved values.
     for name in (
         "env_url",
@@ -106,6 +108,11 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
     if args.env_url and urlsplit(args.env_url).scheme not in {"http", "https"}:
         raise ValueError("--env-url must be a prepared episode HTTP(S) URL")
     local = getattr(args, "deploy", None) == "local"
+    if getattr(args, "robot", None):
+        if local:
+            raise ValueError("Robot runs attach to a prepared service and cannot deploy a container")
+        if args.recipe.loop.episodes.repeat > 1:
+            raise ValueError("A prepared robot service provides a single episode")
     if local and args.env_url:
         raise ValueError("--deploy local and --env-url (including environment variables) are mutually exclusive")
     if not args.env_url and not local:
@@ -214,7 +221,9 @@ class SessionConfig(BaseModel):
     """One prepared episode. Benchmark-specific options (task, seed, ...) belong to its schema."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    benchmark: str = Field(min_length=1)
+    benchmark: str | None = Field(default=None, min_length=1)
+    robot: str | None = Field(default=None, min_length=1)
+    backend: str | None = Field(default=None, min_length=1)
     env_url: str | None = None
     verifier_url: str | None = None
     verifier_timeout_s: float = Field(default=30, gt=0, allow_inf_nan=False)
@@ -237,9 +246,12 @@ class SessionConfig(BaseModel):
 
     def resolve(self):
         """Validate offline and return the internal shared runtime settings."""
-        from evoab.envs import apply_benchmark, load_integration, resolve_benchmark
+        from evoab.envs import apply_target, load_integration, resolve_target
 
-        spec = load_integration(resolve_benchmark(self.benchmark)[0]).get_integration_spec()
+        integration, _ = resolve_target(self.benchmark, self.robot, self.backend)
+        spec = load_integration(integration).get_integration_spec()
+        if self.robot and self.benchmark_options:
+            raise ValueError("benchmark_options requires a benchmark")
         options = spec.config_model.model_validate(self.benchmark_options)
         values = self.model_dump(exclude={"agent", "benchmark_options"})
         values.update({name: getattr(options, name) for name in type(options).model_fields})
@@ -252,7 +264,7 @@ class SessionConfig(BaseModel):
         })
         values.update(command="run", deploy=None)
         namespace = SimpleNamespace(**values)
-        apply_benchmark(namespace)
+        apply_target(namespace)
         explicit = {"--" + name.replace("_", "-") for name in self.model_fields_set}
         if agent:
             explicit.update("--" + name.replace("_", "-") for name in agent.model_fields_set)

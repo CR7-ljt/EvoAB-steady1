@@ -357,18 +357,52 @@ class CompositionChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate tool module"):
             validate_modules((spec.tool_modules[0], spec.tool_modules[0]))
 
+    def test_robot_backend_identity_and_scene_verdict(self):
+        from evoab import Session
+        from evoab.envs import resolve_benchmark
+        from evoab.records.artifacts.trajectory import read_run_records
+
+        for backend, integration, physical in (("hardware", "r1_lite", True),
+                                                ("mujoco", "r1_lite_mujoco", False)):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as root:
+                cfg = SessionConfig(robot="r1_lite", backend=backend, env_url="http://fixture.invalid",
+                                    output_dir=Path(root), instruction="Fixture instruction")
+                with self.assertRaisesRegex(ValueError, "--robot"):
+                    resolve_benchmark(integration)
+                with self.assertRaisesRegex(ValueError, "exactly one"):
+                    cfg.model_copy(update={"benchmark": "calvin"}).resolve()
+                env = Environment(integration)
+                env.info.environment.metadata["physical_hardware"] = not physical
+                with patch("evoab.envs.prepared_episode.EnvironmentClient", return_value=env), patch.object(
+                        env, "record", side_effect=AssertionError("Read snapshot before identity validation")):
+                    with self.assertRaisesRegex(ValueError, "Expected r1_lite"):
+                        Session(cfg).start()
+                self.assertTrue(env.closed)
+                env = Environment(integration)
+                env.info.environment.metadata["physical_hardware"] = physical
+                outcome = {"task_success": False, "reason": "session_finished"}
+                with patch("evoab.envs.prepared_episode.EnvironmentClient", return_value=env), patch.object(
+                        env, "finish", create=True, return_value={"outcome": outcome}):
+                    with Session(cfg) as session:
+                        self.assertIn("move", {item["name"] for item in session.tools.list()})
+                self.assertEqual(session.result.exit_code, 0)
+                self.assertIsNone(session.result.task_success)
+                records = read_run_records(session.result.session_dir)
+                self.assertEqual(records.native_outcome["scene_outcome"], outcome)
+                self.assertEqual(records.result["config"]["backend"], backend)
+
     def test_benchmark_selection(self):
         """--benchmark names the benchmark; a task ID carries its suite; custom benchmarks by name."""
-        from evoab.envs import apply_benchmark, resolve_benchmark
+        from evoab.envs import apply_target, resolve_benchmark
         args = SimpleNamespace(benchmark="libero", task="libero_spatial/pick_up_the_bowl")
-        apply_benchmark(args)
+        apply_target(args)
         self.assertEqual((args.integration, args.runtime_profile, args.task),
                          ("libero", "libero_spatial", "pick_up_the_bowl"))
         args = SimpleNamespace(benchmark="calvin", task="open_drawer")
-        apply_benchmark(args)
+        apply_target(args)
         self.assertEqual((args.integration, args.runtime_profile, args.task), ("calvin", None, "open_drawer"))
         args = SimpleNamespace(benchmark="libero", task=None)  # images pull: one image for every suite
-        apply_benchmark(args)
+        apply_target(args)
         self.assertIsNone(args.runtime_profile)
         for name, message in (("custom", "Name the custom benchmark itself"), ("gripper", "Unknown benchmark"),
                               ("no_such_bench", "Unknown benchmark")):
@@ -379,7 +413,7 @@ class CompositionChecks(unittest.TestCase):
             (Path(config) / "benchmarks" / "my_bench.toml").write_text("", encoding="utf-8")
             self.assertEqual(resolve_benchmark("my_bench"), ("custom", "my_bench"))
             args = SimpleNamespace(benchmark="my_bench", task="reach")
-            apply_benchmark(args)
+            apply_target(args)
             self.assertEqual((args.integration, args.runtime_profile, args.task), ("custom", "my_bench", "reach"))
         from evoab.cli import build_parser
         parser = build_parser()

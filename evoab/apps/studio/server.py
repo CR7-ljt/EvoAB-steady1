@@ -82,19 +82,28 @@ def create_app(runs_root: Path) -> FastAPI:
 
     # -- benchmarks -----------------------------------------------------------
 
+    @app.post("/api/episodes/probe")
+    def probe(integration: str = Body(...), env_url: str = Body(...), profile: str = Body(...)) -> dict:
+        from evoab.envs import load_integration, probe_episode
+        try:
+            load_integration(integration)
+            return probe_episode(integration, env_url, profile)
+        except (ValueError, OSError, RuntimeError) as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
     @app.get("/api/benchmarks")
     def benchmark_list() -> list[dict[str, Any]]:
         return bench.benchmarks()
 
-    @app.get("/api/benchmarks/{integration}/team-tools")
+    @app.get("/api/targets/{integration}/team-tools")
     def team_tools(integration: str) -> dict:
         return bench.team_tools(integration)
 
-    @app.post("/api/benchmarks/{integration}/team-preview")
+    @app.post("/api/targets/{integration}/team-preview")
     def team_preview(integration: str, payload: dict = Body(...), graph: bool = False) -> dict:
         return bench.team_preview(integration, payload, graph=graph)
 
-    @app.get("/api/benchmarks/{integration}/tools")
+    @app.get("/api/targets/{integration}/tools")
     def benchmark_tools(integration: str, method: str, agent: str) -> dict[str, list[str]]:
         return bench.tool_groups(integration, method, agent)
 

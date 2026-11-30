@@ -76,7 +76,7 @@ function ago(epoch) {
 }
 
 const RUN_STATUS = {
-  success: "成功", failure: "失败", error: "出错", running: "运行中", starting: "启动中",
+  unverified: "未判定", success: "成功", failure: "失败", error: "出错", running: "运行中", starting: "启动中",
   failed: "启动失败", interrupted: "已中断",
 };
 const BENCH_STATUS = { ready: "已就绪", not_prepared: "未部署", preparing: "部署中", setup_failed: "部署失败" };
@@ -109,6 +109,7 @@ const taskName = (task) => String(task || "").split("/").pop();
 const runTask = (run) => run.instruction || taskName(run.task) || "—";
 
 function runBenchmark(run) {
+  if (run.robot) return `${run.robot} / ${run.backend}`;
   const custom = run.integration === "custom";
   const bench = S.benchmarks.find((b) => b.integration === run.integration && (!custom || b.name === run.profile));
   return bench?.title || (custom && run.profile) || run.integration || "—";
@@ -143,9 +144,7 @@ async function loadRuns() {
 }
 async function loadBenchmarks() {
   const integrations = await api("/api/benchmarks");
-  // Only benchmarks Studio can deploy in one step (plus registered custom ones) are listed.
-  S.benchmarks = integrations.filter((b) => b.kind === "simulation"
-    && ((PROJECT_SOURCES[b.integration] && b.deploy) || b.integration === "custom"));
+  S.benchmarks = integrations;
   return S.benchmarks;
 }
 async function loadTasks(bench, profile, force = false) {
@@ -206,7 +205,7 @@ function pageHead(title, subtitle, ...actions) {
 
 // -- new run (wizard) --------------------------------------------------------
 
-const KINDS = { simulation: "仿真", real: "真机" };
+const KINDS = { simulation: "运行评测集", robot: "连接机器人" };
 const STEPS = ["类型", "评测集", "任务", "方法", "模型", "确认"];
 
 function wizardReady(upTo) {
@@ -251,9 +250,11 @@ function goToWizardStep(step) {
 function pageNew(main) {
   const w = S.wizard;
   const body = h("div", { class: "step-body" });
+  if (w.step === 1 && w.bench?.info) Object.assign(w, { bench: null, task: null });
   const renderers = [stepKind, stepBench, stepTask, stepMethod, stepModel, stepConfirm];
   renderers[w.step](body);
-  const steps = h("nav", { class: "steps", "aria-label": "发起任务步骤" }, STEPS.map((name, i) => {
+  const steps = h("nav", { class: "steps", "aria-label": "发起任务步骤" }, STEPS.map((label, i) => {
+    const name = w.kind === "robot" && i === 1 ? "机器人" : label;
     const done = i < w.step;
     return h("button", {
       class: `step-tab${done ? " done" : ""}`,
@@ -280,7 +281,7 @@ function stepKind(body) {
           w.step = 1; route();
         } },
         h("span", { class: "title" }, label),
-        h("span", { class: "desc" }, kind === "simulation" ? "在模拟器中运行任务" : "在实体机器人上运行任务"),
+        h("span", { class: "desc" }, kind === "simulation" ? "运行标准任务并记录评测结果" : "连接已启动的仿真或真机服务"),
         h("span", { class: "choice-arrow", "aria-hidden": "true" }, "→")))));
 }
 
@@ -299,8 +300,67 @@ function benchmarkName(bench, profile) {
   return profile === "default" ? bench.title : `${bench.title} / ${profile}`;
 }
 
+function preparedConnection(body, robotMode) {
+  const w = S.wizard;
+  const catalog = robotMode ? S.config.robots : S.benchmarks.filter((entry) => entry.profiles.length);
+  const nameOf = (entry) => robotMode ? entry.robot : (entry.name || entry.integration);
+  const names = [...new Set(catalog.map(nameOf))];
+  const selector = h("select", { class: "input", "aria-label": robotMode ? "机器人" : "评测集" },
+    names.map((name) => h("option", { value: name }, name)));
+  const backend = h("select", { class: "input", "aria-label": "机器人后端" });
+  const address = h("input", { class: "input", type: "url", required: true, placeholder: "http://host:port", "aria-label": "环境服务地址" });
+  const status = h("p", { role: "status" });
+  const refreshBackends = () => put(backend, h("option", { value: "" }, "选择后端"),
+    catalog.filter((entry) => entry.robot === selector.value).map((entry) =>
+      h("option", { value: entry.backend }, entry.backend)));
+  if (robotMode) {
+    refreshBackends();
+    selector.addEventListener("change", refreshBackends);
+  }
+  const inspect = h("button", { class: "btn", onclick: async () => {
+    if (!address.reportValidity()) return;
+    const entry = catalog.find((item) => nameOf(item) === selector.value && (!robotMode || item.backend === backend.value));
+    if (!entry) { status.textContent = "请选择目标和后端。"; return; }
+    const profile = robotMode ? entry.backend : (entry.name || "default");
+    const url = address.value.trim();
+    inspect.disabled = selector.disabled = backend.disabled = address.disabled = true;
+    try {
+      const info = await api("/api/episodes/probe", { method: "POST", json: { integration: entry.integration, profile, env_url: url } });
+      if (!body.isConnected) return;
+      if (info.lifecycle !== "active") throw new Error("此回合已结束，请启动新回合。");
+      selectBenchmark({ kind: w.kind, integration: entry.integration, title: entry.title || entry.robot }, { profile });
+      Object.assign(w.bench, { url, info, robot: entry.robot, backend: entry.backend, physical: entry.physical });
+      w.step = 2;
+      route();
+    } catch (error) { status.textContent = error.message; }
+    finally { inspect.disabled = selector.disabled = backend.disabled = address.disabled = false; }
+  } }, "检测连接");
+  body.append(h("div", { class: "card" }, h("h2", {}, robotMode ? "机器人与后端" : "连接已有评测容器"),
+    h("label", { class: "field" }, robotMode ? "机器人" : "评测集", selector),
+    robotMode && h("label", { class: "field" }, "后端", backend),
+    h("label", { class: "field" }, "环境服务地址", address), inspect, status));
+}
+
+function preparedTask(body) {
+  const w = S.wizard;
+  const { info, robot } = w.bench;
+  const instruction = h("textarea", { "aria-label": "任务指令", required: true, readonly: !robot });
+  instruction.value = w.task?.instruction || info.instruction;
+  w.task = null;
+  body.append(h("div", { class: "card" }, h("h2", {}, benchmarkName(w.bench, w.bench.profile)),
+    h("p", {}, `回合 ${info.episode_id} · 相机 ${info.cameras.join(", ")}`), instruction,
+    h("button", { class: "btn primary", onclick: () => {
+      if (!instruction.value.trim()) { instruction.focus(); return; }
+      const task = info.suite ? `${info.suite}/${info.task}` : info.task;
+      w.task = { task: task || "", instruction: instruction.value.trim(), suite: info.suite, embodiment: robot };
+      w.step = 3;
+      route();
+    } }, "使用此回合")));
+}
+
 function stepBench(body) {
   const w = S.wizard;
+  if (w.kind === "robot") return preparedConnection(body, true);
   const cards = [];
   for (const bench of S.benchmarks.filter((b) => b.kind === w.kind)) {
     for (const p of bench.profiles.filter((profile) => profile.launchable)) {
@@ -316,10 +376,11 @@ function stepBench(body) {
   }
   body.append(
     h("div", { class: "toolbar benchmark-heading" },
-      h("h1", { class: "wizard-title" }, `可启动的${KINDS[w.kind]}环境`),
+      h("h1", { class: "wizard-title" }, `可启动的评测集`),
       h("a", { class: "btn small", href: "#settings/benchmarks" }, "评测集管理")),
     cards.length ? h("div", { class: "choice-grid" }, cards)
-      : h("p", { class: "card empty" }, `目前没有可从网页启动的${KINDS[w.kind]}环境。`));
+      : h("p", { class: "card empty" }, `目前没有可从网页启动的评测集。`));
+  preparedConnection(body, false);
 }
 
 // Base suites as rows, perturbations as columns; each cell selects one suite.
@@ -407,6 +468,7 @@ function categorizedTasks(tasks, list, renderTask) {
 
 async function stepTask(body) {
   const w = S.wizard;
+  if (w.bench.info) return preparedTask(body);
   body.append(h("div", { class: "muted" }, "加载任务…"));
   const tasks = await loadTasks(w.bench, w.bench.profile);
   if (tasks.length && tasks.every((t) => t.category && t.base_task)) return stepCategorizedTask(body, tasks);
@@ -609,10 +671,13 @@ function commandPreview() {
   const method = selectedMethod();
   const agent = selectedAgent();
   // A custom benchmark is named by its manifest (the task's runtime profile); task IDs carry their suite.
-  const benchmark = w.bench.integration === "custom" ? w.task.runtime_profile : w.bench.integration;
+  const benchmark = w.bench.integration === "custom" ? w.bench.profile : w.bench.integration;
   const parts = [
-    "evoab run", `--benchmark ${benchmark}`, "--deploy local",
-    `--task ${shellQuote(w.task.task)}`, method.external_evaluator ? `--recipe ${shellQuote(method.id)}` : "--recipe team.recipe.json",
+    "evoab run",
+    ...(w.bench.robot ? [`--robot ${shellQuote(w.bench.robot)}`, `--backend ${shellQuote(w.bench.backend)}`,
+      `--instruction ${shellQuote(w.task.instruction)}`] : [`--benchmark ${shellQuote(benchmark)}`, `--task ${shellQuote(w.task.task)}`]),
+    ...(w.bench.url ? [`--env-url ${shellQuote(w.bench.url)}`, `--run-id ${shellQuote(w.bench.info.episode_id)}`] : []),
+    method.external_evaluator ? `--recipe ${shellQuote(method.id)}` : "--recipe team.recipe.json",
     ...(agent.id !== method.agent ? [`--agent ${agent.id}`] : []),
     `--model ${shellQuote(w.model)}`, `--reasoning-effort ${method.fixed_effort || w.effort}`,
     ...agent.cli_flags,
@@ -635,8 +700,8 @@ function stepConfirm(body) {
   const agent = selectedAgent();
   const options = w.agentOptions.get(agent.id) || {};
   const rows = [
-    ["环境", `${benchmarkName(w.bench, w.bench.profile)}（${KINDS[w.kind]}）`], ...(w.task.category ? [["类别", (TASK_CATEGORIES.find(([id]) => id === w.task.category) || [, w.task.category])[1]]]
-      : [["套件", `${suiteLabel(w.task.suite)}（${w.task.suite}）`]]), ["任务", taskName(w.task.task)],
+    ["环境", `${benchmarkName(w.bench, w.bench.profile)}（${KINDS[w.kind]}）`], ...(w.bench.info ? [["回合", w.bench.info.episode_id]] : w.task.category ? [["类别", (TASK_CATEGORIES.find(([id]) => id === w.task.category) || [, w.task.category])[1]]]
+      : [["套件", `${suiteLabel(w.task.suite)}（${w.task.suite}）`]]), ...(w.task.task ? [["任务", taskName(w.task.task)]] : []),
     ...(w.task.variant ? [["布局版本", VARIANT_LABEL[w.task.variant]]] : []),
     ...(w.task.seeds ? [["评测场景", `种子 ${w.seed} · 布局 ${w.layoutId}（该任务每组 ${w.task.layouts_per_seed} 个布局）`]] : []),
     ["说明", w.task.instruction || "—"], ["本体", w.task.embodiment], ["步数上限", w.task.max_steps || "—"],
@@ -652,7 +717,7 @@ function stepConfirm(body) {
     h("div", { class: "command" }, commandPreview()),
     !method.external_evaluator && h("button", { class: "btn small", onclick: (e) => downloadTeamRecipe(e.currentTarget) }, "下载命令使用的 team.recipe.json"),
     h("p", { class: "muted small" }, "API 密钥保存在服务器上，不会出现在页面或命令中。"),
-    h("button", { class: "btn primary", style: "margin-top:8px", onclick: launchRun }, "启动运行"));
+    h("button", { class: "btn primary", style: "margin-top:8px", onclick: launchRun }, w.bench.physical ? "在真机上执行" : "启动运行"));
 }
 
 async function launchRun(event) {
@@ -665,6 +730,8 @@ async function launchRun(event) {
     await api("/api/runs", {
       method: "POST",
       json: { integration: w.bench.integration, profile: w.bench.profile, task: w.task.task,
+              ...(w.bench.url ? { env_url: w.bench.url, episode_id: w.bench.info.episode_id } : {}),
+              ...(w.bench.robot ? { instruction: w.task.instruction } : {}),
               ...(w.task.seeds ? { seed: w.seed, layout_id: w.layoutId } : {}),
               model: w.model, reasoning_effort: selectedMethod().fixed_effort || w.effort, method: w.method,
               ...(agent.id !== selectedMethod().agent ? { agent: agent.id } : {}),
@@ -756,7 +823,7 @@ function pageHistory(main) {
     h("div", { class: "toolbar" },
       h("input", { class: "input", type: "search", placeholder: "搜索任务、模型、API…", value: f.query, style: "width:280px",
         oninput: (e) => { f.query = e.target.value; renderTable(); } }),
-      select("status", "全部状态", ["success", "failure", "error", "interrupted", "starting", "running", "failed"], RUN_STATUS),
+      select("status", "全部状态", ["success", "unverified", "failure", "error", "interrupted", "starting", "running", "failed"], RUN_STATUS),
       select("bench", "全部环境", uniq((r) => r.integration && `${r.integration}/${r.profile}`)),
       select("model", "全部模型", uniq((r) => r.model))),
     tableHolder, compareHolder));
