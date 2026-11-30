@@ -15,7 +15,7 @@ from uuid import uuid4
 from evoab.records.artifacts.run import build_run_result, normalize_run_result
 from evoab.records.artifacts.records import RunResult
 from evoab.records.artifacts.trajectory import TRAJECTORY, compact_summary, read_run_records, write_start_failure
-from evoab.records.artifacts.usage import collect_run_usage, normalize_usage
+from evoab.records.artifacts.usage import LLM_CALLS_FILE, collect_run_timing, flush_run_calls
 from evoab.tools.client import ToolClient
 from evoab.config import SessionConfig
 from evoab.records.events import SessionOpened, SessionClosed
@@ -121,6 +121,8 @@ def assemble_session(args) -> SessionAssembly:
     )
     session_dir = Path(getattr(args, "_session_dir", None) or Path(output_dir) / session_id).resolve()
     session_dir.mkdir(parents=True, exist_ok=True)
+    if receipt := os.environ.get("_EVOAB_SEQUENCE_RECEIPT"):
+        Path(receipt).write_text(str(session_dir), encoding="utf-8")
     (session_dir / "scratch").mkdir(exist_ok=True)
     telemetry = create_telemetry(
         session_dir, getattr(args, "telemetry", "off"), component="harness"
@@ -147,6 +149,7 @@ def assemble_session(args) -> SessionAssembly:
                 upstream_url=args.env_url,
                 config=load_pipeline_config(args.obs_pipeline),
                 archive_dir=session_dir / "obs_toolpackage",
+                accounting_dir=session_dir,
                 default_sam3_url=getattr(args, "sam3_url", None),
             )
             obs_proxy.start()
@@ -422,6 +425,8 @@ class Session:
         self._agent_started = False
         self._closed = False
         self._started = time.time()
+        self._ready_at: float | None = None
+        self._agent_started_at: float | None = None
         self._deadline = None
         self._tools = None
         # Agents of delegated roles currently running; cancel() reaches them too.
@@ -469,8 +474,13 @@ class Session:
         if timeout_s:
             self._deadline = time.monotonic() + timeout_s
         try:
+            entry_role = getattr(getattr(getattr(args, "compiled_recipe", None), "recipe", None), "loop", None)
+            entry_role_name = getattr(entry_role, "entry", "main") or "main"
             if args.agent_backend is not None:
-                self._agent = NativeAgent(model=args.model, timeout_s=timeout_s, **NativeAgent.config_options(args))
+                self._agent = NativeAgent(
+                    model=args.model, timeout_s=timeout_s, role=entry_role_name,
+                    **NativeAgent.config_options(args),
+                )
             self._assembly = assemble_session(args)
             assembly = self._assembly
             if self._console:
@@ -485,6 +495,7 @@ class Session:
             bind_events = getattr(assembly.integration_session.episode, "bind_events", None)
             if bind_events is not None:
                 bind_events(self.events.emit)
+            self._ready_at = time.time()
             return self
         except BaseException as error:
             if self._assembly is not None:
@@ -507,6 +518,7 @@ class Session:
             self.finish(error=f"Agent startup failed: {error}")
             raise
         self._agent_started = True
+        self._agent_started_at = time.time()
         args, assembly = self._args, self._assembly
         error_msg = None
         try:
@@ -555,7 +567,8 @@ class Session:
         timeout_s = None if self._deadline is None else max(0.001, self._deadline - time.monotonic())
         started = time.time()
         agent_name = role_args.agent_backend
-        agent = NativeAgent(model=role_args.model, timeout_s=timeout_s, **NativeAgent.config_options(role_args))
+        agent = NativeAgent(model=role_args.model, timeout_s=timeout_s, role=role, accounting_dir=assembly.session_dir,
+                            **NativeAgent.config_options(role_args))
         with self._role_lock:
             self._role_agents.add(agent)
         try:
@@ -570,7 +583,7 @@ class Session:
                         agent.close()
                 else:
                     view = ToolView(assembly.executor, assembly.role_tools[role],
-                                    registered=assembly.toolkit.get_tool_names(), job_tools=compiled.role.job_tools, role=role)
+                                    registered=assembly.toolkit.get_tool_names(), job_tools=compiled.role.job_tools, role=role, role_run=run_dir.name)
                     result = _run_agent(agent, act=compiled.act, chunk_tool=assembly.chunk_tool,
                         artifacts=assembly.artifacts,
                         tracer=assembly.telemetry.tracer, prompt=assembly.build_prompt(instruction, role),
@@ -584,16 +597,21 @@ class Session:
         finally:
             with self._role_lock:
                 self._role_agents.discard(agent)
+        finished_at = time.time()
+        role_timing = None
         try:
-            role_usage, _ = collect_run_usage(run_dir, fallback_agent_usage=result.usage)
+            role_timing = collect_run_timing(
+                run_dir, started_at=started, agent_started_at=started,
+                finalize_started_at=finished_at, finished_at=finished_at, call_directory=assembly.session_dir, role_run=run_dir.name,
+            )
         except Exception as error:  # noqa: BLE001 - accounting must not abort role completion.
-            logger.warning("Could not collect role usage for %s: %s", role, error)
-            role_usage = normalize_usage(result.usage)
+            logger.warning("Could not collect role timing for %s: %s", role, error)
         report = {"role": role, "act": list(compiled.act), "success": result.success,
                   "message": result.message[:4000], "error": result.error, "stop_reason": result.stop_reason,
                   "turns": result.turns_used, "tool_calls": result.tool_calls, "steps": result.steps_used,
-                  "elapsed_s": round(time.time() - started, 3), "run_dir": str(run_dir),
-                  "usage": role_usage}
+                  "elapsed_s": round(finished_at - started, 3), "run_dir": str(run_dir)}
+        if role_timing is not None:
+            report["timing"] = role_timing
         (run_dir / "report.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
         return report
 
@@ -623,8 +641,10 @@ class Session:
             return None
         assembly = self._assembly
         try:
-            self.result = _finalize_run(assembly, self._subscriptions, self._args,
-                self._agent_result, error, self._started, bus=self.events)
+            self.result = _finalize_run(
+                assembly, self._subscriptions, self._args, self._agent_result, error, self._started,
+                ready_at=self._ready_at, agent_started_at=self._agent_started_at, bus=self.events,
+            )
             return self.result
         finally:
             for resource in (assembly.experience_lock, self._agent, assembly.integration_session, assembly.obs_proxy, assembly.telemetry):
@@ -705,8 +725,20 @@ def _log_agent_result(result):
             (result.error or result.message)[:200],
         )
 
-def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, bus) -> RunResult:
+def _finalize_run(
+    assembly,
+    subscriptions,
+    args,
+    result,
+    error_msg,
+    started,
+    *,
+    ready_at: float | None = None,
+    agent_started_at: float | None = None,
+    bus,
+) -> RunResult:
     """Drain physical work, seal the episode, then publish its result."""
+    finalize_started_at = time.time()
     lifecycle_outcome: EpisodeOutcome | None = (
         EpisodeOutcome(
             success=None,
@@ -772,28 +804,35 @@ def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, 
         storage_errors = {**(storage_errors or {}), "experience": str(error)}
 
     storage_errors = {**(storage_errors or {}), **subscriptions.errors} or None
+    try:
+        flush_run_calls(assembly.session_dir)
+    except OSError as error:
+        storage_errors = {**(storage_errors or {}), LLM_CALLS_FILE: str(error)}
     artifact_storage = finish_artifacts(assembly.artifacts)
     finally_error = None
+    finished_at = time.time()
     try:
-        usage, usage_by_source = collect_run_usage(
+        timing = collect_run_timing(
             assembly.session_dir,
-            fallback_agent_usage=getattr(result, "usage", None),
+            started_at=started,
+            ready_at=ready_at,
+            agent_started_at=agent_started_at,
+            finalize_started_at=finalize_started_at,
+            finished_at=finished_at,
         )
-    except Exception as error:  # noqa: BLE001 - accounting is secondary to sealing the episode outcome.
-        logger.warning("Could not collect run usage: %s", error)
-        storage_errors = {**(storage_errors or {}), "usage": f"{type(error).__name__}: {error}"}
-        usage = normalize_usage(getattr(result, "usage", None))
-        usage_by_source = None
+    except Exception as error:  # noqa: BLE001 - timing summary must never block sealing.
+        logger.warning("Could not collect run timing: %s", error)
+        storage_errors = {**(storage_errors or {}), "timing": f"{type(error).__name__}: {error}"}
+        timing = None
     record = build_run_result(
             args,
             agent_result=result,
             error_msg=error_msg,
-            elapsed_s=time.time() - started,
+            elapsed_s=finished_at - started,
             outcome=outcome,
             storage_errors=storage_errors,
             artifact_storage=artifact_storage,
-            usage=usage,
-            usage_by_source=usage_by_source,
+            timing=timing,
         )
     verifier_url = getattr(args, "verifier_url", None)
     job = None

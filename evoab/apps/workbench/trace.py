@@ -30,6 +30,7 @@ from typing import Any
 
 from evoab.records.artifacts.discovery import recording_only
 from evoab.records.artifacts.trajectory import read_run_records
+from evoab.records.artifacts.usage import LLM_CALLS_FILE, normalize_usage, read_run_calls, sum_usages
 
 EXCHANGES = "codex_responses"
 #: Tool namespace under which EvoAB registers its robot tools with Codex.
@@ -270,17 +271,16 @@ def load_exchanges(run_dir: Path) -> tuple[list[Exchange], dict[str, dict[str, A
 
 
 def _usage(meta: dict[str, Any]) -> dict[str, int]:
-    usage = meta.get("usage") or {}
-    inp = usage.get("input_tokens", usage.get("prompt_tokens", 0)) or 0
-    out = usage.get("output_tokens", usage.get("completion_tokens", 0)) or 0
-    inp_d = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
-    out_d = usage.get("output_tokens_details") or usage.get("completion_tokens_details") or {}
+    normalized = normalize_usage(meta.get("usage"), requests=0)
     return {
-        "input": int(inp),
-        "cached": int(inp_d.get("cached_tokens") or usage.get("cached_input_tokens") or 0),
-        "output": int(out),
-        "reasoning": int(out_d.get("reasoning_tokens") or usage.get("reasoning_tokens") or usage.get("thinking_tokens") or 0),
-        "total": int(usage.get("total_tokens") or inp + out),
+        "input": normalized["input_tokens"],
+        "cached": normalized["cached_input_tokens"],
+        "cache_write": normalized["cache_write_tokens"],
+        "uncached": normalized["uncached_input_tokens"],
+        "output": normalized["output_tokens"],
+        "reasoning": normalized["reasoning_tokens"],
+        "estimated": normalized["estimated_tokens"],
+        "total": normalized["total_tokens"],
     }
 
 
@@ -476,11 +476,30 @@ def _native_items(row: dict, *, full: bool = False) -> tuple[list[dict], list[di
     return incoming, [describe_item(item, full) for item in output]
 
 
+def _native_model_calls(run_dir: Path) -> tuple[list[dict], bool]:
+    calls, intact = read_run_calls(run_dir, check_measurements=False)
+    primary = [c for c in calls if not c.get("role_run") and c["phase"] in ("agent", "compaction", "unattributed")]
+    anchored = [c for c in primary if c.get("started_at") is not None and c["phase"] != "unattributed"]
+    return anchored, intact and len(primary) == len(anchored) and (run_dir / LLM_CALLS_FILE).is_file()
+
+
+def _round_calls(ledger: tuple[list[dict], bool], prior_end: float | None, end: float) -> tuple[list[dict], bool]:
+    calls, intact = ledger
+    selected = [c for c in calls if (prior_end is None or prior_end < c["started_at"]) and c["started_at"] <= end]
+    return selected, intact and bool(selected) and all(c.get("accounting_complete") is not False for c in selected)
+
+
+def _elapsed(start: float | None, end: float | None) -> float | None:
+    return round(max(0.0, end - start), 4) if start is not None and end is not None else None
+
+
 def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: list[dict]) -> tuple[list[dict], list[dict]]:
     rows = _jsonl(run_dir / "agent/rounds.jsonl")
+    llm_calls = _native_model_calls(run_dir)
     registered = {tool["name"] for tool in (_read_json(run_dir / "tools.json") or [])}
     pending = dict(executions)
     rounds, calls = [], []
+    prev_end = None
     for index, row in enumerate(rows):
         start, end = row["started_at"], row["finished_at"]
         incoming, output = _native_items(row)
@@ -493,32 +512,109 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
             ids.append(key)
             # Provider call IDs and executor IDs differ. Match each execution
             # once within its iteration, including repeated calls.
-            match = next((eid for eid, e in pending.items() if e["name"] == name
+            match = tool.get("execution_id")
+            if match not in pending:
+                match = next((eid for eid, e in pending.items() if e["name"] == name
                           and start <= (e.get("queued_at") or e.get("started_at") or 0) <= end
                           and (e.get("arguments") or {}) == arguments), None)
             execution = pending.pop(match) if match is not None else {}
             event = next((e for e in events if e.get("name") == name), {})
             if event:
                 events.remove(event)
-            began, finished = execution.get("started_at"), execution.get("finished_at")
+            began = execution.get("started_at") if execution else tool.get("started_at")
+            finished = execution.get("finished_at", tool.get("finished_at"))
+            duration = _elapsed(began, finished)
+            if duration is None and not execution:
+                duration = tool.get("duration_s")
+            queued_at = execution.get("queued_at")
+            queue_wait = _elapsed(queued_at, began)
             result = execution.get("output")
             detail = json.dumps(result, ensure_ascii=False) if result is not None else event.get("detail")
             robot = bool(execution) or name in registered
             calls.append({"call_id": key, "provider_call_id": tool.get("id"), "transport_id": match,
                           "round": index, "name": name, "arguments": arguments, "executor": "robot" if robot else "agent",
-                          "issued_at": execution.get("queued_at"), "queued_at": execution.get("queued_at"),
+                          "issued_at": queued_at if queued_at is not None else began, "queued_at": queued_at,
                           "started_at": began, "finished_at": finished,
-                          "duration_s": finished - began if began and finished else None,
+                          "duration_s": round(duration, 4) if duration is not None else None,
+                          "queue_wait_s": queue_wait,
                           "success": execution.get("success", event["status"] == "ok" if event.get("status") else None),
                           "result": describe_item({"type": "function_call_output", "call_id": key, "output": detail}) if detail else None,
                           "robot": _robot_summary(result) if result else None, "nested": [],
                           "service_calls": _service_calls(spans, began, finished), "used_in_round": None})
+
+        round_llm, usage_complete = _round_calls(llm_calls, prev_end, end)
+        attempts = [
+            {
+                "attempt": i + 1,
+                "phase": c.get("phase") or "agent",
+                "status": c.get("error_status_code") or c.get("finish_reason") or "ok",
+                "elapsed_s": c.get("latency_s"),
+            }
+            for i, c in enumerate(round_llm)
+        ]
+        compacted = any(c.get("phase") == "compaction" for c in round_llm)
+        trigger = (
+            {"kind": "initial", "text": "原生 Agent 根据任务和观测请求模型。"}
+            if index == 0
+            else (
+                {"kind": "compacted", "text": "原生 Agent 先对过长对话执行了上下文压缩摘要，随后发起本轮模型请求。"}
+                if compacted
+                else {"kind": "continuation", "text": "原生 Agent 继续本轮推理。"}
+            )
+        )
         rounds.append({"index": index, "model": model, "started_at": start, "finished_at": end,
-                       "duration_s": end - start, "complete": True, "error": row.get("error"),
-                       "usage": _usage(row), "context": {"tools": len(registered)}, "attempts": [],
-                       "trigger": {"kind": "initial" if index == 0 else "continuation",
-                                   "text": "原生 Agent 根据任务和观测请求模型。" if index == 0 else "原生 Agent 继续本轮推理。"},
+                       "duration_s": end - start,
+                       "timing": row.get("timing") if isinstance(row.get("timing"), dict) else None,
+                       "complete": True, "error": row.get("error"),
+                       "usage": _usage({"usage": sum_usages(c["usage"] for c in round_llm)}), "usage_complete": usage_complete,
+                       "context": {"tools": len(registered)}, "attempts": attempts,
+                       "retries": max(0, sum(1 for c in round_llm if c.get("phase") != "compaction") - 1),
+                       "trigger": trigger,
                        "new_input": incoming, "output": output, "calls": ids})
+        prev_end = end
+
+    # Attach nested robot calls made from inside run_program (code channel).
+    by_id = {c["call_id"]: c for c in calls}
+    for transport, execution in pending.items():
+        at = next((execution[k] for k in ("called_at", "started_at", "queued_at") if execution.get(k) is not None), None)
+        if at is None:
+            continue
+        owner = next(
+            (r for r in rounds if r["started_at"] <= at <= r["finished_at"]),
+            None,
+        )
+        if owner is None:
+            continue
+        candidates = [by_id[cid] for cid in owner["calls"] if cid in by_id]
+        parents = [c for c in candidates if c["name"] == "run_program"
+                   and c.get("started_at") is not None and c.get("finished_at") is not None
+                   and c["started_at"] <= at <= c["finished_at"]]
+        begin, fin = execution.get("started_at"), execution.get("finished_at")
+        item = {
+            "transport_id": transport,
+            "name": execution.get("name") or "",
+            "arguments": execution.get("arguments"),
+            "queued_at": execution.get("queued_at"),
+            "started_at": begin,
+            "finished_at": fin,
+            "duration_s": _elapsed(begin, fin),
+            "queue_wait_s": _elapsed(execution.get("queued_at"), begin),
+            "success": execution.get("success"),
+            "robot": _robot_summary(execution.get("output")),
+            "service_calls": _service_calls(spans, begin, fin),
+        }
+        if len(parents) == 1:
+            parents[0]["nested"].append(item)
+        else:
+            # Preserve an execution with ambiguous parentage as a separate call.
+            key = f"{owner['index']}/execution/{transport}"
+            owner["calls"].append(key)
+            calls.append({**item, "call_id": key, "round": owner["index"], "executor": "robot",
+                          "issued_at": at, "nested": [], "result": None, "used_in_round": None})
+    for call in calls:
+        call["nested"].sort(key=lambda n: n.get("started_at") or 0)
+        if call["nested"] and call["executor"] == "agent":
+            call["executor"] = "script"
     return rounds, calls
 
 
@@ -793,10 +889,13 @@ def round_detail(run_dir: Path, index: int) -> dict[str, Any]:
             raise IndexError(index)
         row = rows[index]
         incoming, output = _native_items(row, full=True)
+        previous = rows[index - 1].get("finished_at") if index else None
+        physical, complete = _round_calls(_native_model_calls(run_dir), previous, row["finished_at"])
         return {"kind": "native", "index": index, "input": incoming, "output": output,
                 "tools": _read_json(run_dir / "tools.json") or [],
-                "meta": {k: row.get(k) for k in ("iteration", "started_at", "finished_at", "usage",
-                                                  "finish_reason", "stop_reason", "error", "tool_events")}}
+                "meta": {"usage": sum_usages(c["usage"] for c in physical), "usage_complete": complete,
+                         **{k: row.get(k) for k in ("iteration", "started_at", "finished_at", "timing",
+                                                  "finish_reason", "stop_reason", "error", "tool_events")}}}
     directories = sorted((run_dir / EXCHANGES).glob("exchange_*"))
     if not 0 <= index < len(directories):
         raise IndexError(index)

@@ -179,10 +179,10 @@ class Completion:
 def _usage(usage) -> dict[str, Any]:
     if usage is None:
         return {}
-    return {"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
-            "total_tokens": usage.total_tokens, "cached_input_tokens": usage.cache_read_tokens,
-            "reasoning_tokens": int(getattr(usage, "reasoning_tokens", 0) or 0),
-            "estimated": usage.estimated_tokens > 0}
+    from evoab.records.artifacts.usage import normalize_usage
+    normalized = normalize_usage(usage, requests=1)
+    normalized.pop("requests", None)
+    return {**normalized, "estimated": bool(getattr(usage, "estimated_tokens", 0))}
 
 
 class ModelClient:
@@ -195,7 +195,8 @@ class ModelClient:
             known = ", ".join(sorted(config.model_presets or {})) or "none"
             raise ValueError(f"unknown model preset {preset!r} (configured: {known})")
         from nanobot.llm_usage.service import record_llm_call
-        from nanobot.providers.factory import make_provider
+        from .provider import make_provider, physical_run_calls
+        from evoab.records.artifacts.usage import record_run_llm_call
         self.preset = preset
         self.model = resolved.model
         self.provider_name = resolved.provider
@@ -203,8 +204,16 @@ class ModelClient:
         self.max_tokens = max_tokens or resolved.max_tokens
         self.temperature = resolved.temperature
         self.context_window_tokens = resolved.context_window_tokens
-        self._provider = make_provider(config, preset_name=preset)
-        self._provider.set_llm_call_observer(record_llm_call)  # every physical call lands in the usage store
+        self._provider = make_provider(config, resolved)
+
+        def _observe_llm_call(call) -> None:
+            try:
+                record_llm_call(call)
+            finally:
+                for attempt in physical_run_calls(call):
+                    record_run_llm_call(attempt, preset=preset)
+
+        self._provider.set_llm_call_observer(_observe_llm_call)  # global store + active run ledger
         self._loop = asyncio.new_event_loop()
 
     def describe(self) -> dict[str, Any]:
@@ -234,9 +243,10 @@ class ModelClient:
             started_at=started, latency_s=latency, error=error)
 
     def close(self) -> None:
-        close_provider = getattr(self._provider, "close", None)
-        if callable(close_provider):
-            close_provider()
-        if not self._loop.is_closed():
+        if self._loop.is_closed():
+            return
+        try:
+            self._loop.run_until_complete(self._provider.aclose())
+        finally:
             self._loop.run_until_complete(self._loop.shutdown_asyncgens())
             self._loop.close()

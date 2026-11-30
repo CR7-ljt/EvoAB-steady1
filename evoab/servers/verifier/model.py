@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from evoab.agent.models.catalog import ModelClient
-from evoab.records.artifacts.usage import add_usage, empty_usage
+from evoab.records.artifacts.usage import llm_call_scope
 from evoab.servers.errors import ServiceError
 
 
@@ -84,7 +84,8 @@ def _image_batches(samples: list, max_groups: int, max_images: int) -> list[list
 
 
 def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
-             max_camera_groups: int, images_per_request: int, *, native_event_seq: int) -> dict:
+             max_camera_groups: int, images_per_request: int, *, native_event_seq: int,
+             run_dir: Path | None = None) -> dict:
     native_success = native.get("task_success")
     native_ref = {"event_seq": native_event_seq, "field": "outcome.task_success"}
     if native_success is None:
@@ -92,7 +93,7 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
                 "evidence": [native_ref] if "task_success" in native else [],
                 "failure_reason": "Analysis skipped because the environment supplied no task verdict.",
                 "lesson": "No lesson generated.", "images_reviewed": 0, "image_batches": 0,
-                "usage": empty_usage()}
+                "latency_s": 0.0}
     if not isinstance(native_success, bool):
         raise ValueError("Expected a boolean or null native task_success")
     identity = run.get("episode_identity") or {}
@@ -107,7 +108,7 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
     batches = _image_batches(samples, max_camera_groups, images_per_request)
     notes = None
     action_ids = {e["event_seq"] for e in selected}
-    verifier_usage = empty_usage()
+    total_latency_s = 0.0
     try:
         with closing(ModelClient(preset)) as client:
             model = client.model
@@ -123,9 +124,10 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
                     encoded = base64.b64encode(Path(path).read_bytes()).decode("ascii")
                     content.extend([{"type": "text", "text": json.dumps(label)},
                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}])
-                reply = client.complete([{"role": "system", "content": PROMPT if final else NOTES_PROMPT},
-                                         {"role": "user", "content": content}])
-                add_usage(verifier_usage, getattr(reply, "usage", None), requests=1)
+                with llm_call_scope(run_dir, role="verifier", phase="verifier", preset=preset):
+                    reply = client.complete([{"role": "system", "content": PROMPT if final else NOTES_PROMPT},
+                                             {"role": "user", "content": content}])
+                total_latency_s += float(getattr(reply, "latency_s", 0.0) or 0.0)
                 if reply.error:
                     raise ValueError("Model reported an inference error")
                 if final:
@@ -144,4 +146,4 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
         raise ServiceError("verification_model_failed", f"Could not obtain a valid verdict: {exc}", status=502) from exc
     return {**verdict.model_dump(), "evidence": cited, "backend": "vlm", "preset": preset, "model": model,
             "images_reviewed": sum(map(len, batches)), "image_batches": sum(bool(batch) for batch in batches),
-            "usage": verifier_usage}
+            "latency_s": round(total_latency_s, 3)}

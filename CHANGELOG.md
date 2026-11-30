@@ -58,15 +58,26 @@
   after a stable stack. A custom instruction keeps the native scene verdict as
   evidence in both the service archive and the run record.
 
-- Automatic per-run token usage accounting: runs now record normalized `usage`
-  (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
-  `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
-  `trajectory.jsonl` (`run_summary`) and `RunResult.usage`, covering built-in
-  agent rounds, Direct action inferences, delegated roles, VLA chunk reviews,
-  and Observation ToolPackage VLM auto-prompting. Model-backed session
-  verification records its batch token usage in `verification_completed`.
-  `evoab runs list|show`, `evoab usage`, and Studio now report native agent
-  and mixed-mode runs accurately instead of zero.
+- Every physical provider attempt, including retries, compaction, delegated work,
+  observation prompts, and post-session verification, writes to the run's
+  `llm_calls.jsonl`. CLI, Studio, and the SDK aggregate that ledger by model,
+  phase, source and role. Readers of `run_summary.usage` or
+  `verification_completed.usage` should use `RunResult.usage`.
+  Runs without this ledger report zero usage in the CLI, Studio, and SDK.
+  For archived runs with sealed totals, Direct attempts or Q0 responses, run
+  `python -m scripts.migrate_run_usage RUN_DIRECTORY` from a source checkout.
+  The importer reconciles available totals with existing attempts and leaves
+  unknown identities unattributed. Incompatible archive totals and damaged
+  records mark accounting as incomplete. Sequence summaries expose recording
+  and completeness flags for each episode and for the whole sequence.
+  Missing per-attempt attribution is shown as unknown. Older releases cannot
+  reconstruct new run totals from their sealed summaries after a downgrade.
+
+- Run records and replay show iteration, model, execution, and queue-wait
+  timing. A missing scheduler timestamp leaves the affected named-tool interval
+  unknown. Overall timing covers the observed intervals. Background tools use
+  scheduler events. Each repeated recipe writes
+  a separate sequence summary and updates the latest summary.
 
 - R1 Lite hardware workspace bounds are optional per arm. Keep a configured
   arm's section to enforce its existing XYZ limits. Remove its entire

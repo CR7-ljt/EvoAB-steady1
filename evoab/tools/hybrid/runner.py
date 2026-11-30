@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from evoab.records.artifacts.actor import ActorArchive
 from evoab.runtime import current_execution_id
-from evoab.runtime.correlation import current_call, current_role
+from evoab.runtime.correlation import current_call, current_role, current_role_run
 from evoab.envs.protocol.contracts import (
     CaptureRequest,
     RequestRejected,
@@ -113,8 +113,11 @@ class ActorRunner:
                           "prediction": prediction.prediction.model_dump(mode="json")}
                 archive.write_chunk(index, record, proposal=proposal)
                 stage = "reviewer"
-                decision = self.reviewer.decide(context=context, images=images, actions_per_chunk=actions_per_chunk,
-                    record=lambda attempt, evidence, index=index: archive.write_review(index, attempt, evidence))
+                decision = self.reviewer.decide(
+                    context=context, images=images, actions_per_chunk=actions_per_chunk,
+                    record=lambda attempt, evidence, index=index: archive.write_review(index, attempt, evidence),
+                    run_dir=episode.output, role=current_role.get() or "reviewer", role_run=current_role_run.get() or None,
+                )
                 stage = "actor"
                 record["decision"] = decision
                 archive.write_chunk(index, record)

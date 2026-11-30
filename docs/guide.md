@@ -486,10 +486,49 @@ both processes. Episodes that carry experience reserve their experience
 directory until they finish. Choose separate `--experience-dir` paths when
 running them in parallel.
 
-The append-only `trajectory.jsonl` holds run events, the native outcome, the
-run summary (including aggregated usage across agent rounds, Direct calls,
-delegations, chunk reviews and observation prompting), and the verification
-verdict with its own usage for model-backed verification. Each record has a readable
+The append-only
+`trajectory.jsonl` holds run events, the native outcome, execution timing, and the verification verdict.
+Read token counts from the run's `llm_calls.jsonl`. Each provider attempt
+writes one row, including retries, compaction, Direct action inference,
+delegated roles, chunk review, observation prompts and later verifier calls.
+If an OpenAI-compatible endpoint rejects Responses and the client falls back to
+Chat Completions, the rejected request and successful request each have their own timing.
+The global nanobot usage store continues to record the final result of the negotiated call.
+`RunResult.usage`, the CLI and Studio derive current totals from these rows.
+OpenAI-compatible Chat Completions and Responses retain explicitly reported reasoning tokens,
+including streamed responses. Other transports use the breakdown exposed by their adapter. An unexplained difference
+between the total and the reported parts remains unclassified. Studio groups
+usage by the model that handled each attempt, including delegated work.
+The ledger's `preset` and the SDK's `usage_by_role_preset` identify the preset
+selected for the role. When a fallback serves a request, its tokens stay in
+that entry-preset group. The ledger's `provider` and `model`, and Studio's
+per-model breakdown, identify the provider and model that actually served it.
+Model timings sum physical attempt durations for each model, role, or phase.
+Across overlapping calls, the overall `llm_s` counts wall time once. The
+`other_s` field is active episode time outside measured model, tool and
+available telemetry intervals.
+Group by `role` or `phase` to separate execution costs from verification.
+Accounting assumes a trusted run directory. Processes with write access can change these files.
+New call ledgers are owner-writable. Run the verifier as the episode's service account
+or grant it read and write access to both the ledger and trajectory. If the ledger
+does not exist yet, the verifier also needs permission to create it in the run
+directory, or the episode owner can create it first and grant that access.
+A verifier whose ledger write fails attempts to record a receipt ID in the sealed trajectory.
+Its verdict also identifies writes still pending at completion.
+The totals stay marked incomplete until the corresponding calls become readable.
+If neither file can accept a write and the verifier process exits, the archive cannot
+report that lost attempt. An ordinary model call still pending in memory when
+the runner exits can also be absent without a receipt. Finish pending verifications before rolling back to a
+version that does not recognize post-seal accounting receipts.
+Each `agent/rounds.jsonl` entry records iteration, model, tool and queue
+timings. If a scheduler event is missing, the corresponding per-tool duration
+is unknown (`null`). Overall tool and queue totals cover the measured intervals.
+`tool_timing_complete` reports whether both were available for every recorded tool.
+Repeated recipes write a sequence summary of the outcomes, usage
+and timing observed at completion. Each sequence keeps its own copy under
+`.sequences/` in the runs directory. The root-level `sequence_summary.json`
+contains the most recently completed sequence.
+Each new record begins with a readable
 English `label`, such as `Tool · move · Receipt` or `Verification Result`.
 The `type` field identifies the event schema. For `AgentActivity`, the original
 activity title is stored as `activity_label` in new records. Older runs may
@@ -557,7 +596,7 @@ result = run(SessionConfig(
     recipe="code", recipe_overrides={"roles.main.act": ["tools", "code"]},
     agent=AgentConfig(model="my-model"),
 ))
-print(result.task_success)
+print(result.task_success, result.usage, result.timing)
 ```
 
 `Session(SessionConfig(...))` gives direct access to the episode's tools;

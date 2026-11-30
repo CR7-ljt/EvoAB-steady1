@@ -90,12 +90,17 @@ def process_job(job: VerificationJob, root: Path, *, model_preset: str | None = 
     if model_preset:
         from .model import evaluate
         verdict = evaluate(model_preset, result, run.native_outcome, actions, samples,
-                           max_camera_groups, images_per_request, native_event_seq=run.native_event_seq)
+                           max_camera_groups, images_per_request, native_event_seq=run.native_event_seq,
+                           run_dir=trajectory.parent)
     else:
         verdict = {"backend": "stub", "result": "insufficient_evidence",
                    "evidence": [{"event_seq": s["event_seq"], "snapshot_ref": s["snapshot_ref"]} for s in samples],
                    "failure_reason": "Stub verifier did not evaluate task completion.",
                    "lesson": "Stub response. Task analysis is pending implementation."}
+    if model_preset:
+        from evoab.records.artifacts.usage import pending_verifier_calls
+        if pending := pending_verifier_calls(trajectory.parent):
+            verdict["pending_call_ids"] = pending
     append_verification(trajectory, {
         **verdict, "request_id": request_id, "status": "completed",
         "events_read": events, "samples_read": len(samples),

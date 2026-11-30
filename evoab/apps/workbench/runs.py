@@ -1,15 +1,7 @@
-"""Read run directories: identity, status, outcome and model usage.
-
-Usage comes from the finalized ``run_summary`` in ``trajectory.jsonl`` when present,
-or is aggregated directly from run-local records (``agent/rounds.jsonl``,
-``direct/calls.jsonl``, delegated ``roles/*/``, reviewer archives and observation
-auto-prompt records). Archived legacy runs remain readable and cache their totals
-in ``studio_usage.json``.
-"""
+"""Read run identity, outcome and current model usage."""
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
 import re
@@ -23,19 +15,10 @@ from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench import jobs
 from evoab.records.artifacts.discovery import discover, recording_only
 from evoab.records.artifacts.trajectory import read_run_records
-from evoab.records.artifacts.usage import (
-    add_usage,
-    collect_run_usage,
-    empty_usage,
-    has_native_primary_records,
-    has_native_usage_records,
-    normalize_usage,
-)
+from evoab.records.artifacts.usage import LLM_CALLS_FILE, collect_run_accounting, empty_usage
 
 #: An unfinalized run whose files changed this recently counts as running.
 RUNNING_WINDOW_S = 180
-USAGE_CACHE = "studio_usage.json"
-USAGE_CACHE_VERSION = 2
 #: Launch records and logs written by Studio under the runs root.
 STUDIO_DIR = ".studio"
 # Existing Studio logs record the replay command emitted by their version of the monitor.
@@ -50,78 +33,13 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _usage_from_body(raw: str) -> dict[str, Any] | None:
-    try:
-        return (json.loads(raw) or {}).get("usage")
-    except ValueError:
-        pass
-    usage = None
-    for line in raw.splitlines():  # server-sent events: keep the last usage seen
-        if line.startswith("data:") and '"usage"' in line:
-            try:
-                usage = json.loads(line[5:]).get("usage") or usage
-            except ValueError:
-                continue
-    return usage
-
-
-def _collect_legacy_primary_usage(run_dir: Path) -> dict[str, int]:
-    totals = empty_usage()
-    q0_metas = sorted(run_dir.glob("q0/sessions/*/api/*/attempt_*/meta.json"))
-    if q0_metas:
-        for meta_path in q0_metas:
-            meta = _read_json(meta_path)
-            usage = (meta or {}).get("usage")
-            if not isinstance(usage, dict) or not usage:
-                continue
-            add_usage(totals, usage, requests=1)
-        return totals
-    for body in sorted(run_dir.glob("*_responses/exchange_*/response.body.gz")):
-        totals["requests"] += 1
-        try:
-            usage = _usage_from_body(gzip.open(body).read().decode(errors="replace"))
-        except OSError:
-            continue
-        if not usage:
-            continue
-        add_usage(totals, usage, requests=0)
-    return totals
-
-
 def collect_usage(run_dir: Path) -> dict[str, int]:
-    """Sum token usage over every recorded model call of one run."""
-    totals, by_source = collect_run_usage(run_dir)
-    if "agent" not in by_source and "direct" not in by_source and not has_native_primary_records(run_dir):
-        legacy = _collect_legacy_primary_usage(run_dir)
-        if legacy["requests"]:
-            add_usage(totals, legacy, requests=legacy["requests"])
-    return totals
-
-
-def _usage(run_dir: Path, finished: bool, result: dict[str, Any] | None = None) -> dict[str, int]:
-    if finished and isinstance((result or {}).get("usage"), dict) and "requests" in result["usage"]:
-        return normalize_usage(result["usage"])
-    cache = run_dir / USAGE_CACHE
-    if finished:
-        cached = _read_json(cache)
-        if (
-            cached is not None
-            and cached.get("schema_version") == USAGE_CACHE_VERSION
-            and (cached.get("requests") or not has_native_usage_records(run_dir))
-        ):
-            return normalize_usage(cached)
-    usage = collect_usage(run_dir)
-    if finished:
-        try:
-            cache.write_text(json.dumps({"schema_version": USAGE_CACHE_VERSION, **usage}), encoding="utf-8")
-        except OSError:
-            pass
-    return usage
+    return collect_run_accounting(run_dir)["usage"]
 
 
 def _last_change(run_dir: Path) -> float:
     latest = run_dir.stat().st_mtime
-    for name in ("trajectory.jsonl", "monitor_frames.jsonl", "service.log", "agent/rounds.jsonl", "direct/calls.jsonl"):
+    for name in (LLM_CALLS_FILE, "trajectory.jsonl", "monitor_frames.jsonl", "service.log", "agent/rounds.jsonl", "direct/calls.jsonl"):
         try:
             latest = max(latest, (run_dir / name).stat().st_mtime)
         except OSError:
@@ -211,6 +129,12 @@ def summarize_run(
     elapsed = (result or {}).get("elapsed_s")
     if elapsed is None:
         elapsed = (now if status == "running" else _last_change(run_dir)) - started
+    try:
+        accounting = collect_run_accounting(run_dir)
+    except OSError:
+        accounting = {"usage": empty_usage(), "usage_complete": False}
+    if LLM_CALLS_FILE in ((result or {}).get("storage_errors") or {}):
+        accounting["usage_complete"] = False
     return {
         "id": run_dir.name,
         # Same id as the replay monitor's ``#run/<id>`` route.
@@ -250,7 +174,8 @@ def summarize_run(
         "error": (result or {}).get("error") or (
             supervisor.get("error") if supervisor.get("state") == "evaluator_failed" else None
         ) or launch.get("error"),
-        "usage": _usage(run_dir, finished, result),
+        **accounting,
+        "timing": (result or {}).get("timing"),
     }
 
 
@@ -288,8 +213,12 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "task_success": None,
         "agent_message": None,
         "error": None if alive else launch.get("error") or launch.get("log_tail"),
-        "usage": {"requests": 0, "input_tokens": 0, "cached_input_tokens": 0,
-                  "output_tokens": 0, "reasoning_tokens": 0, "total_tokens": 0},
+        "usage": empty_usage(),
+        "usage_by_source": None,
+        "usage_by_role": None,
+        "usage_by_phase": None,
+        "usage_by_model": None,
+        "timing": None,
     }
 
 
@@ -431,7 +360,8 @@ def usage_totals(runs: list[dict[str, Any]]) -> dict[str, Any]:
         day = time.strftime("%Y-%m-%d", time.localtime(run.get("started_at") or 0))
         _add(overall, run)
         _add(groups["by_provider"].setdefault(provider, {}), run)
-        _add(groups["by_model"].setdefault(run.get("model") or "—", {}), run)
+        for model, usage in (run.get("usage_by_model") or {"—": run["usage"]}).items():
+            _add(groups["by_model"].setdefault(model, {}), {**run, "usage": usage})
         _add(groups["by_day"].setdefault(day, {}), run)
     result: dict[str, Any] = {"overall": overall}
     for name, items in groups.items():

@@ -110,10 +110,10 @@ class ToolExecutor(ABC):
 
     def emit_execution(self, phase, execution_id, name, arguments, resource, *, job_id=None, success=None, error=None):
         from evoab.records.events import ToolExecution
-        from evoab.runtime.correlation import current_call, current_role
+        from evoab.runtime.correlation import current_call, current_role, current_role_run
         bus = getattr(self, "_event_bus", None)
         if bus is not None:
-            bus.emit(ToolExecution(phase=phase, execution_id=execution_id, role=current_role.get(),
+            bus.emit(ToolExecution(phase=phase, execution_id=execution_id, role=current_role.get(), role_run=current_role_run.get(),
                 tool_name=name, arguments=dict(arguments), resource=resource,
                 job_id=job_id or "", success=success, error=error or "", **current_call()))
 

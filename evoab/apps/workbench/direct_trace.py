@@ -8,24 +8,46 @@ real wait, so the timeline shows both simulated and wall-clock time.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 from evoab.apps.workbench import trace as base
 from evoab.records.artifacts.discovery import recording_only
 from evoab.records.artifacts.trajectory import read_run_records
+from evoab.records.artifacts.usage import read_run_calls, sum_usages
 
 
 def is_direct(run_dir: Path) -> bool:
     return (run_dir / "direct" / "policy.json").is_file()
 
 
-def _sum_usage(attempts: list[dict[str, Any]]) -> dict[str, int]:
-    total = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cached_input_tokens": 0}
-    for attempt in attempts:
-        for key in total:
-            total[key] += int((attempt.get("usage") or {}).get(key) or 0)
-    return total
+def _attempt_usage(run_dir: Path) -> dict[tuple[int, int], list[dict]]:
+    groups = defaultdict(list)
+    archived = {}
+    nested = run_dir.parent.name == "roles"
+    calls, complete = read_run_calls(run_dir.parent.parent if nested else run_dir, check_measurements=False)
+    if not complete:
+        # A dropped row may be a retry for any attempt, including one with other valid rows.
+        return {}
+    for row in calls:
+        if (row["phase"] != "direct" or row.get("role_run") != (run_dir.name if nested else None)
+                or "inference" not in row):
+            continue
+        key = row["inference"], row["attempt"]
+        if "attempt_usage" in row:
+            archived[key] = [row["attempt_usage"] if row.get("accounting_complete") is not False else None]
+        else:
+            groups[key].append(row["usage"] if row.get("accounting_complete") is not False else None)
+    return {**archived, **groups}
+
+
+def _attempts(record: dict, usage_groups: dict) -> list[dict]:
+    attempts = []
+    for attempt in record.get("attempts", []):
+        rows = usage_groups.get((record["index"], attempt["attempt"]))
+        attempts.append({**attempt, "usage": sum_usages(rows) if rows and all(r is not None for r in rows) else None})
+    return attempts
 
 
 def _ending(result: dict | None, native: dict, calls: list[dict], policy: dict, steps: int) -> dict | None:
@@ -62,10 +84,9 @@ def build(run_dir: Path) -> dict[str, Any]:
                "images": f["images"]}
               for f in base._jsonl(root / "frames.jsonl")]
     calls = []
+    groups = _attempt_usage(run_dir)
     for record in base._jsonl(root / "calls.jsonl"):
-        attempts = [{key: a.get(key) for key in ("attempt", "started_at", "latency_s", "finish_reason", "usage",
-                                                  "error", "reasoning", "content")}
-                    for a in record.get("attempts", [])]
+        attempts = _attempts(record, groups)
         executed = record.get("executed", [])
         last = attempts[-1] if attempts else {}
         calls.append({
@@ -75,7 +96,8 @@ def build(run_dir: Path) -> dict[str, Any]:
                 "targets", "clamped", "horizon", "request", "execution_error")},
             "responded_at": (last.get("started_at") or 0) + (last.get("latency_s") or 0) if last else None,
             "end_step": executed[-1]["step"] if executed else record.get("start_step"),
-            "executed": executed, "attempts": attempts, "usage": _sum_usage(record.get("attempts", [])),
+            "executed": executed, "attempts": attempts,
+            "usage": sum_usages(a["usage"] for a in attempts) if attempts and all(a["usage"] is not None for a in attempts) else None,
         })
     steps = frames[-1]["step"] if frames else 0
     totals = {
@@ -85,7 +107,8 @@ def build(run_dir: Path) -> dict[str, Any]:
         "repairs": sum(max(0, (c["output_attempts"] or 1) - 1) for c in calls),
         "safe_holds": sum(1 for c in calls if c["safe_hold"]),
         "clamped_calls": sum(1 for c in calls if c["safety_clamped"]),
-        **{key: sum(c["usage"][key] for c in calls) for key in ("input_tokens", "output_tokens", "total_tokens")},
+        **{key: sum(c["usage"][key] for c in calls) if all(c["usage"] is not None for c in calls) else None
+           for key in ("input_tokens", "output_tokens", "total_tokens")},
     }
     t0 = monitor.get("started_at") or policy.get("started_at")
     t_end = monitor.get("finished_at") or (result or {}).get("finished_at")
@@ -114,7 +137,7 @@ def call_detail(run_dir: Path, index: int) -> dict[str, Any]:
         messages.append({"role": message.get("role"), "content": content})
     return {"index": index, "messages": messages, "tools": request.get("tools"),
             "tool_choice": request.get("tool_choice"), "model": request.get("model"),
-            "attempts": record.get("attempts"), "arguments": record.get("arguments"),
+            "attempts": _attempts(record, _attempt_usage(run_dir)), "arguments": record.get("arguments"),
             "targets": record.get("targets"), "executed": record.get("executed"),
             "request_file": record.get("request")}
 
@@ -125,13 +148,13 @@ def summary_lines(data: dict[str, Any]) -> list[str]:
     lines = [f"Direct policy · {policy.get('representation_label')} · tool {policy.get('tool')} · "
              f"horizon {policy.get('horizon')} · {policy.get('control_hz')} Hz",
              f"{totals['calls']} inferences, {totals['steps']} control steps, API {totals['api_s']} s, "
-             f"execution {totals['execution_s']} s, tokens {totals['total_tokens']}, repairs {totals['repairs']}, "
+             f"execution {totals['execution_s']} s, tokens {totals['total_tokens'] if totals['total_tokens'] is not None else '—'}, repairs {totals['repairs']}, "
              f"safe holds {totals['safe_holds']}"]
     for call in data["calls"]:
         flags = [f for f, on in (("repaired", (call["output_attempts"] or 1) > 1), ("safe-hold", call["safe_hold"]),
                                  ("clamped", call["safety_clamped"])) if on]
         lines.append(f"  #{call['index']:>3} steps {call['start_step']}→{call['end_step']} "
-                     f"({call['horizon']} rows) · {call['api_latency_s']} s · {call['usage']['total_tokens']} tok"
+                     f"({call['horizon']} rows) · {call['api_latency_s']} s · {(call['usage'] or {}).get('total_tokens', '—')} tok"
                      f"{' · ' + ', '.join(flags) if flags else ''}")
         if call.get("note"):
             lines.append(f"       {call['note'][:200]}")

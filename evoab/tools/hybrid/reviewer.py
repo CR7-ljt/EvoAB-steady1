@@ -9,6 +9,7 @@ from pathlib import Path
 from jsonschema.exceptions import ValidationError
 
 from .decisions import decision_schema
+from evoab.records.artifacts.usage import llm_call_scope
 
 
 class ReviewerError(RuntimeError):
@@ -32,7 +33,7 @@ class ChunkReviewer:
         if self._client is not None:
             self._client.close()
 
-    def decide(self, *, context, images, actions_per_chunk, record=None):
+    def decide(self, *, context, images, actions_per_chunk, record=None, run_dir=None, role=None, role_run=None):
         if not self.enabled:
             return {"request_id": context["request_id"], "mode": "student", "steps": actions_per_chunk,
                     "assessment": None, "continuation": "continue", "reason": "Action model without review.", "controller_disabled": True}
@@ -52,10 +53,11 @@ class ChunkReviewer:
                         "model": self.model, "reasoning_effort": "medium",
                         "started_wall_ns": time.time_ns(), "repair": attempt > 0}
             try:
-                completion = self._client.complete(messages, tools=tools, tool_choice="required")
+                with llm_call_scope(run_dir, role=role or "reviewer", phase="reviewer", role_run=role_run, preset=self.model):
+                    completion = self._client.complete(messages, tools=tools, tool_choice="required")
                 if completion.error:
                     raise ReviewerError(completion.error)
-                evidence.update(finish_reason=completion.finish_reason, usage=completion.usage,
+                evidence.update(finish_reason=completion.finish_reason,
                                 tool_calls=completion.tool_calls)
                 decision = self.validator(review_arguments(completion.tool_calls), context, actions_per_chunk)
             except (ValueError, TypeError, ValidationError) as error:
@@ -66,7 +68,7 @@ class ChunkReviewer:
                 raise ReviewerError(evidence["error"]["message"]) from error
             else:
                 decision.update(model=self.model, reasoning_effort="medium", review_attempts=attempt + 1,
-                                elapsed_s=round(time.monotonic() - started, 3), usage=completion.usage)
+                                elapsed_s=round(time.monotonic() - started, 3))
                 evidence["decision"] = decision
                 return decision
             finally:

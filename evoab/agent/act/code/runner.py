@@ -85,7 +85,8 @@ class ProgramTools(ToolExecutor):
             stdout = _text(error.stdout)
             stderr = _text(error.stderr) + f"\nProgram stopped after {timeout_s:g} s; robot calls it made may have run."
         images = self._new_images(since)
-        extra = {"program": str(path), "exit_code": exit_code, "stdout": _clip(stdout), "stderr": _clip(stderr)}
+        extra = {"program": str(path), "exit_code": exit_code,
+                 "stdout": _clip(stdout), "stderr": _clip(stderr)}
         if images:
             extra["images"] = [image.name for image in images]
         return ToolOutput(success=exit_code == 0, error=None if exit_code == 0 else "program failed",
