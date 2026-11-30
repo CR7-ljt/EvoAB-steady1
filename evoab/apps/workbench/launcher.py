@@ -202,7 +202,6 @@ def _build_command(request: LaunchRequest, method: dict, agent: AgentLaunch, out
     command = [
         sys.executable, "-m", "evoab", "run",
         "--benchmark", benchmark,
-        "--deploy", "local",
         "--env-port", str(free_port()),
         "--task", request.task,
         "--recipe", str(recipe_path) if recipe_path else method["id"],
@@ -331,10 +330,12 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path) -> str:
         recipe_path = (runs_root / STUDIO_DIR / "recipes" / f"{launch_id}.json").resolve()
         recipe_path.parent.mkdir(parents=True, exist_ok=True)
         recipe_path.write_text(recipe.model_dump_json(indent=2), encoding="utf-8")
+    child_env = os.environ.copy()
+    child_env.pop("EVOAB_ENV_URL", None)
     jobs.start(
         _build_command(request, method, agent, runs_root, recipe_path),
         runs_root / STUDIO_DIR / f"{launch_id}.json",
-        env=dict(os.environ),
+        env=child_env,
         launch_id=launch_id,
         integration=request.integration,
         profile=request.profile,

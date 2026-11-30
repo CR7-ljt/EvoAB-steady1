@@ -84,8 +84,8 @@ editing them changes method behavior.
 1. Configuration loads the method, applies `--set` overrides and compiles every
    role against the integration's tool modules (`recipe/compiler.py`).
    Errors stop the run here, before any service starts.
-2. The environment is started in its Docker container (`--deploy local`) or
-   connected (`--env-url`), and its description supplies arms, cameras,
+2. The environment is started in its Docker container or, on the developer
+   path, connected (`--env-url`), and its description supplies arms, cameras,
    calibration, limits and instruction.
 3. All roles share one executor; each role sees its own tools through a view.
    `delegate_<role>` tools run another role against the same episode.

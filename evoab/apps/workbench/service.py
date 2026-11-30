@@ -23,6 +23,7 @@ from evoab.apps.workbench.launcher import (
     REASONING_EFFORTS, LaunchRequest, launch, methods, resolve_selection, tool_groups, validate,
 )
 from evoab.apps.workbench.runs import STUDIO_DIR, load_launches, scan_runs, usage_totals
+from evoab.records import default_runs_root
 
 # Launch defaults, remembered from the last launch.
 SETTING_KEYS = ("default_model", "default_effort", "default_method", "default_agent", "image_import_dir")
@@ -79,11 +80,6 @@ class Conflict(WorkbenchError):
 
 class Unavailable(WorkbenchError):
     status = 502
-
-
-def default_runs_root() -> Path:
-    """Where runs are stored: ``EVOAB_RUNS_ROOT`` or ``~/evoab-runs``."""
-    return Path(os.environ.get("EVOAB_RUNS_ROOT") or Path.home() / "evoab-runs").expanduser()
 
 
 #: Admission order for deploy, uninstall and launch inside this Studio process, so an

@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from evoab.records import default_runs_root
+
 #: Runtime record format. 2: EvoAB's code is mounted into the image (``|code``), not baked in.
 RECORD_SCHEMA = 2
 
@@ -147,7 +149,7 @@ class DeploymentConfig(RuntimeConfig):
 
     task: str | None = None
     run_id: str | None = None
-    output_dir: Path = Path("runs")
+    output_dir: Path = Field(default_factory=default_runs_root)
     deploy_gpu: int = Field(default=0, ge=0)
     port: int | None = Field(default=None, ge=1, le=65535)
     host: str = "127.0.0.1"
