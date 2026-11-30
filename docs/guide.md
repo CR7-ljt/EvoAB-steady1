@@ -88,9 +88,12 @@ Open a completed simulation under **运行记录**. In the camera player, use
 **回放来源** to switch between the event timeline and a recording, then press
 play. Runs with only a recording open directly in video mode.
 Studio plays MP4 or WebM files in the run directory or its `videos/` folder.
-For runs with recorded camera frames, it builds a seekable MP4 for the selected
-view on first playback. Shared snapshot archives are read from within the
-configured runs root. A directly linked run can also supply its own video files.
+For runs with recorded camera frames, open Studio on loopback or through an SSH
+tunnel to generate the first seekable MP4. Any Studio reader can play an existing
+or cached recording. The generated movies share a 1 GiB limit under
+`.studio/video-cache/`. If it fills, stop Studio and clear the generated files
+there to make room. Studio discovers runs and aliases inside the configured runs
+root. To open a separate archive, select it explicitly with `evoab replay PATH`.
 Runs without recorded footage show an empty state.
 **运行记录** also replays the agent timeline with token costs. **设置** manages models and benchmark runtimes. Every Studio action is also
 a command (`evoab runs launch|list|trace|stop`, `evoab benchmarks list|tasks`,

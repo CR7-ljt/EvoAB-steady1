@@ -49,10 +49,11 @@ def discover(paths: Iterable[Path | str], *, include_root: bool = True) -> list[
                 continue
             children[:] = sorted(name for name in children if name not in _LEAVES)
             if directory == root:
-                # A direct link to a run can explicitly register it in a collection.
-                # Do not follow links to other collections or scan through symlink cycles.
+                # In-tree aliases keep their links without publishing external archives.
                 for name in children:
                     child = root / name
-                    if child.is_symlink() and _is_run(child):
-                        found.setdefault(child.resolve(), child)
+                    if child.is_symlink() and child.is_dir():
+                        target = child.resolve()
+                        if target.is_relative_to(root) and _is_run(target):
+                            found.setdefault(target, child)
     return list(found.values())

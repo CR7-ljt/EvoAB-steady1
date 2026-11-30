@@ -10,6 +10,7 @@ thumbnails. The machine-readable API description is served at
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import ipaddress
 import os
@@ -21,6 +22,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from evoab.apps.studio.model_settings import model_settings_router
 from evoab.apps.studio.monitor import RescanningCollection, live_progress
@@ -43,6 +45,7 @@ def create_app(runs_root: Path) -> FastAPI:
     app = FastAPI(title="EvoAB Studio", docs_url=None, redoc_url=None)
     app.include_router(model_settings_router())
     bench = Workbench(runs_root)
+    video_encoder = asyncio.Lock()
     # Only the operator starting Studio can register prepared robot destinations.
     services = {url.strip().rstrip("/") for url in os.environ.get(
         "EVOAB_STUDIO_ROBOT_URLS", "http://127.0.0.1:18790,http://127.0.0.1:18791"
@@ -242,11 +245,21 @@ def create_app(runs_root: Path) -> FastAPI:
         return list(recordings.sources(bench.run_dir(run_id), runs_root=bench.runs_root))
 
     @app.get("/api/trace/{run_id}/video")
-    def video(run_id: str, track: str) -> FileResponse:
-        source = recordings.sources(bench.run_dir(run_id), runs_root=bench.runs_root).get(track)
+    async def video(run_id: str, track: str, request: Request) -> FileResponse:
+        run_dir = await run_in_threadpool(bench.run_dir, run_id)
+        tracks = await run_in_threadpool(recordings.sources, run_dir, runs_root=bench.runs_root)
+        source = tracks.get(track)
         if source is None:
             raise HTTPException(404, "Recording unavailable")
-        path = recordings.video_file(source, bench.runs_root / STUDIO_DIR / "video-cache")
+        cache = bench.runs_root / STUDIO_DIR / "video-cache"
+        path = await run_in_threadpool(recordings.video_path, source, cache)
+        if not isinstance(source, Path) and not path.is_file():
+            authorize_operator(request)
+            async with video_encoder:
+                try:
+                    await run_in_threadpool(recordings.encode_video, source, path)
+                except recordings.RecordingCacheFull:
+                    raise HTTPException(507, "Studio's generated video cache is full") from None
         return FileResponse(path, media_type="video/webm" if path.suffix.lower() == ".webm" else "video/mp4",
                             headers={"Cache-Control": "private, no-cache"})
 

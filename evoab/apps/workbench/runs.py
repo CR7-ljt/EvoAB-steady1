@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import time
+from collections import defaultdict
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -329,23 +330,63 @@ def run_directories(root: Path) -> dict[str, Path]:
     return directories
 
 
+def _match_launches(
+    root: Path, directories: dict[str, Path], launches: list[dict[str, Any]]
+) -> tuple[dict[Path, dict[str, Any]], list[dict[str, Any]]]:
+    """Match current paths first, then uniquely identifiable paths from a relocated archive."""
+    suffixes = defaultdict(set)
+    current = {path.resolve() for path in directories.values()}
+    for path in directories.values():
+        target = path.resolve()
+        for spelling in (path, target):
+            parts = spelling.relative_to(root).parts
+            for start in range(len(parts)):
+                suffixes[parts[start:]].add(target)
+
+    exact, relocated = defaultdict(list), defaultdict(list)
+    pending = []
+    for launch in launches:
+        logged = launch.get("run_dir")
+        if logged:
+            path = Path(logged)
+            if path in current:
+                exact[path].append(launch)
+                continue
+            parts = path.parts
+            candidates = set()
+            for start in range(len(parts)):
+                candidates = suffixes.get(parts[start:], set())
+                if candidates:
+                    break
+            if candidates:
+                if len(candidates) == 1:
+                    relocated[next(iter(candidates))].append(launch)
+                # A recorded but ambiguous run must not appear as a failed launch.
+                continue
+        pending.append(launch)
+    by_directory = {}
+    for path in current:
+        candidates = exact.get(path) or relocated.get(path, [])
+        if len(candidates) == 1:
+            by_directory[path] = candidates[0]
+    return by_directory, pending
+
+
 def scan_runs(root: Path, directories: dict[str, Path] | None = None) -> list[dict[str, Any]]:
     """Runs throughout the archive plus pending launches, ordered by their start time."""
     root = root.resolve()
     now = time.time()
-    launches = load_launches(root)
-    by_dir = {launch["run_dir"]: launch for launch in launches if launch["run_dir"]}
     if directories is None:
         directories = run_directories(root)
+    by_dir, pending = _match_launches(root, directories, load_launches(root))
     runs = []
     for run_id, path in directories.items():
         relative = path.relative_to(root).as_posix()
-        summary = summarize_run(path, now, by_dir.get(str(path.resolve())))
+        summary = summarize_run(path, now, by_dir.get(path.resolve()))
         if summary is not None:
             summary.update(id=run_id, directory=relative)
             runs.append(summary)
-    listed_launches = {run["launch_id"] for run in runs if run["launch_id"]}
-    runs.extend(_pending(launch, now) for launch in launches if launch.get("launch_id") not in listed_launches)
+    runs.extend(_pending(launch, now) for launch in pending)
     runs.sort(key=lambda r: r["started_at"] or 0)
     counts: dict[tuple[Any, ...], int] = {}
     method_label = cache(_method)

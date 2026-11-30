@@ -494,9 +494,10 @@ class Workbench:
         if run_id not in self._run_dirs:
             self._run_dirs = run_directories(self.runs_root)
         path = self._run_dirs.get(run_id)
-        if path is None or not path.is_dir():
+        target = path.resolve() if path is not None else None
+        if target is None or not target.is_relative_to(self.runs_root.resolve()) or not target.is_dir():
             raise NotFound("unknown run")
-        return path
+        return target
 
     def trace(self, run_id: str) -> dict[str, Any]:
         run_dir = self.run_dir(run_id)

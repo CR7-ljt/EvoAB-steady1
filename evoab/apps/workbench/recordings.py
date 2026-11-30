@@ -14,6 +14,11 @@ from evoab.apps.workbench import direct_trace, trace
 from evoab.records.artifacts.trajectory import read_run_records
 
 Frames = list[tuple[float, Path]]
+CACHE_BYTES = 1024**3
+
+
+class RecordingCacheFull(Exception):
+    """The requested recording does not fit in Studio's generated video cache."""
 
 
 def sources(root: Path, *, runs_root: Path) -> dict[str, Path | Frames]:
@@ -67,29 +72,36 @@ def sources(root: Path, *, runs_root: Path) -> dict[str, Path | Frames]:
     return {camera: sorted(frames, key=lambda f: f[0]) for camera, frames in tracks.items() if len(frames) >= 2}
 
 
-def video_file(source: Path | Frames, cache: Path) -> Path:
+def video_path(source: Path | Frames, cache: Path) -> Path:
     if isinstance(source, Path):
         return source
-    import av
-    from PIL import Image
-
-    # A changed source timeline gets a new movie. Concurrent readers only see complete files.
     digest = hashlib.sha256()
     for at, path in source:
         digest.update(f"{at}:{path}:{path.stat().st_mtime_ns}\n".encode())
+    return cache / (digest.hexdigest() + ".mp4")
+
+
+def encode_video(source: Frames, output: Path) -> None:
+    """Publish one complete generated movie inside the cache's disk budget."""
+    import av
+    from PIL import Image
+
+    cache = output.parent
     cache.mkdir(parents=True, exist_ok=True)
-    output = cache / (digest.hexdigest() + ".mp4")
-    if output.is_file():
-        return output
-    # Concurrent browser requests share one encoder and reuse the completed file.
     with (cache / ".encoder.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if output.is_file():
-            return output
-        with NamedTemporaryFile(dir=cache, suffix=".mp4", delete=False) as temporary:
+            return
+        # The exclusive encoder lock makes partial output from interrupted workers disposable.
+        for partial in cache.glob(".encode-*.part"):
+            partial.unlink(missing_ok=True)
+        available = CACHE_BYTES - sum(path.stat().st_size for path in cache.glob("*.mp4"))
+        if available <= 0:
+            raise RecordingCacheFull
+        with NamedTemporaryFile(dir=cache, prefix=".encode-", suffix=".part", delete=False) as temporary:
             temp = Path(temporary.name)
         try:
-            with av.open(str(temp), "w", options={"movflags": "+faststart"}) as movie:
+            with av.open(str(temp), "w", format="mp4", options={"movflags": "+faststart"}) as movie:
                 stream = movie.add_stream("libx264", rate=25)
                 stream.pix_fmt = "yuv420p"
                 stream.codec_context.time_base = Fraction(1, 1000)
@@ -104,8 +116,11 @@ def video_file(source: Path | Frames, cache: Path) -> Path:
                     frame.time_base = Fraction(1, 1000)
                     last_pts = frame.pts
                     movie.mux(stream.encode(frame))
+                    if temp.stat().st_size > available:
+                        raise RecordingCacheFull
                 movie.mux(stream.encode())
+            if temp.stat().st_size > available:
+                raise RecordingCacheFull
             os.replace(temp, output)
         finally:
             temp.unlink(missing_ok=True)
-    return output
