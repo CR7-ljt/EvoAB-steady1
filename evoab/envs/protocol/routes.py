@@ -12,6 +12,8 @@ from .contracts import (
     GoalRegionRequest,
     CaptureRequest,
     FinishRequest,
+    PosePathCheckReply,
+    PosePathCheckRequest,
     PreviewRequest,
     ProtocolError,
     RequestIdentity,
@@ -134,6 +136,11 @@ def build_router(service: EnvironmentService | None = None, *,
     @router.post("/previews")
     def preview(body: Envelope[PreviewRequest], current: Current):
         return current.preview(body.identity, body.payload)
+
+    @router.post("/pose-path-checks")
+    def check_pose_path(body: PosePathCheckRequest, current: Current, response: Response) -> PosePathCheckReply:
+        response.headers["Cache-Control"] = "no-store"
+        return current.check_pose_path(body)
 
     @router.post("/goal-regions")
     def goal_region(body: Envelope[GoalRegionRequest], current: Current):

@@ -403,6 +403,10 @@ def build_proxy_router(service: ObservationProxyService) -> APIRouter:
     async def previews(request: Request):
         return await _proxy(request, "/previews")
 
+    @router.post("/pose-path-checks")
+    async def pose_path_checks(request: Request):
+        return await _proxy(request, "/pose-path-checks")
+
     @router.post("/goal-regions")
     async def goal_regions(request: Request):
         return await _proxy(request, "/goal-regions")

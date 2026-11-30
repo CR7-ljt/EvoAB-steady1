@@ -105,7 +105,7 @@ checked against:
 
   | Module | Tools | Options |
   |---|---|---|
-  | `gripper` | `move` | Pose goals, grasp, release, and hold |
+  | `gripper` | `move`, `check_move_feasibility` where supported | Pose goals, grasp, release, hold, and kinematic checks |
   | `scene` | `view_env_state`, `capture_scene`, `locate` | `segmentation` (SAM3) |
   | `skills` | `list_skills`, `read_skill`, optional `write_skill` | `write` |
   | `episode` | `finish` | |
@@ -141,6 +141,13 @@ check stopping conditions; the service exposes one primitive step per request.
 - **Live state** is an optional adapter operation advertised as
   `live_robot_state`. `GET /state` serializes the measurement with the episode's
   execution lock. It leaves the snapshot store, action sequence and receipts intact.
+- **Pose path IK** is an optional adapter operation advertised as `pose_path_ik`.
+  The shared gripper tool generates nominal waypoints with the same interpolation,
+  profile and tolerances as stepwise `move`. `POST /pose-path-checks` binds those
+  waypoints to the measured start state and solves them under the execution
+  lock without advancing the environment or allocating an action receipt.
+  The service checks the start version, and the hardware adapter re-reads
+  the SDK to detect pose or joint drift between measurement and solving.
 - **Pose holds** use an explicit per-arm intent on the pose-step protocol.
   The service resolves it from measured state, and the R1 Lite hardware
   adapter resolves it from the same feedback used to check motion bounds

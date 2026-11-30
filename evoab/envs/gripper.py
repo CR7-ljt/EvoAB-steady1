@@ -37,13 +37,19 @@ def validate_gripper_cli(args: Any) -> None:
             raise ValueError("Perception endpoint must be an absolute HTTP(S) base URL")
 
 
-GRIPPER_MODULE = ToolModule("gripper",
-    lambda session, selection: GripperTools(session.episode, names=selection.tools or gripper.NAMES),
-    gripper.tool_policies(), tools=gripper.NAMES, compact_prompt_contributions=RESULT_NOTES,
-    label="Gripper motion", description="Use move for pose goals, grasp, release and hold.")
+def gripper_module(names=gripper.NAMES) -> ToolModule:
+    return ToolModule("gripper",
+        lambda session, selection: GripperTools(session.episode, names=selection.tools or names),
+        gripper.tool_policies(names), tools=names, compact_prompt_contributions=RESULT_NOTES,
+        label="Gripper motion", description="Use move for pose goals, grasp, release and hold.")
+
+
+GRIPPER_MODULE = gripper_module()
+GRIPPER_IK_MODULE = gripper_module((*gripper.NAMES, gripper.CHECK_MOVE_FEASIBILITY))
 
 #: Modules a Direct gripper environment can assemble; recipes select among them.
 DIRECT_TOOL_MODULES = (SKILLS_MODULE, SCENE_MODULE, GRIPPER_MODULE, EPISODE_MODULE)
+DIRECT_IK_TOOL_MODULES = (SKILLS_MODULE, SCENE_MODULE, GRIPPER_IK_MODULE, EPISODE_MODULE)
 #: Gripper environments with an actor binding also offer Hybrid collaboration.
 HYBRID_TOOL_MODULES = (SKILLS_MODULE, SCENE_MODULE, GRIPPER_MODULE, HYBRID_MODULE, EPISODE_MODULE)
 
