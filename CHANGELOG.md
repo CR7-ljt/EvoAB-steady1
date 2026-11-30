@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The SimpleMemVLA actor can serve the RMBench policy profile. The source
+  checkout includes its pinned reference simulator and baseline recorder in
+  `scripts/validation/` for external policy validation. Managed benchmark
+  discovery continues to use the published simulator catalog.
+
 - For zero-state R1 Lite reachability checks, start the simulator with
   `--task kinematics_check` and select `--robot r1_lite --backend mujoco`
   in place of `--benchmark r1_lite_kinematics`. The episode keeps its
