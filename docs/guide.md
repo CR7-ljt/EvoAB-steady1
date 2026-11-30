@@ -149,6 +149,8 @@ both grippers, and one RGB scene camera. `stack_blocks` is an EvoAB tabletop
 task. Its native outcome requires the red block to rest on the blue block
 after release.
 
+The simulation exposes `check_move_feasibility` when the connected service supports native pose path IK. It takes the same targets as `move` and checks the nominal waypoints in sequence, without moving either arm. The response includes the checked state version and identifies the first failed waypoint or a step budget that ends before the goal. This check covers kinematics. Use measured feedback during execution to assess collisions, gripper travel and tracking. Restart an older simulator service to enable the check.
+
 On the remote Linux simulation runner, install Python 3.11 or newer and an
 offscreen OpenGL provider. For example, use `libosmesa6` on Debian or Ubuntu.
 From the EvoAB checkout, run the following in a dedicated Python environment.

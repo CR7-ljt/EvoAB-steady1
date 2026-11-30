@@ -12,7 +12,8 @@ import numpy as np
 
 from evoab.envs.protocol.contracts import (
     ActionCommand, ArmControlCapabilities, ArmDescription, ArmState, CameraDescription, EnvironmentDescription,
-    EnvironmentState, JointCommand, JointTarget, Pose, PoseCommand, RequestRejected, StateMeasurement, StepReceipt,
+    EnvironmentState, JointCommand, JointTarget, Pose, PoseCommand, PosePathFailure, RequestRejected,
+    StateMeasurement, StepReceipt,
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 from evoab.embody.r1_lite import MUJOCO
@@ -195,9 +196,9 @@ class R1Lite:
                     if q.shape != (len(limits),) or np.any(q < limits[:, 0]) or np.any(q > limits[:, 1]):
                         raise RequestRejected(f"{side} joint target exceeds the model limits")
 
-    def _solve_pose(self, arm: Arm, pose: Pose) -> np.ndarray | None:
+    def _solve_pose(self, arm: Arm, pose: Pose, *, seed: np.ndarray | None = None) -> np.ndarray | None:
         data = self.ik_data
-        data.qpos[:] = self.data.qpos
+        data.qpos[:] = self.data.qpos if seed is None else seed
         pos_jac = np.empty((3, self.model.nv))
         rot_jac = np.empty_like(pos_jac)
         current = np.empty(4)
@@ -220,6 +221,22 @@ class R1Lite:
             step = jac.T @ np.linalg.solve(jac @ jac.T + 0.0001 * np.eye(6), error)
             data.qpos[arm.qpos] = np.clip(data.qpos[arm.qpos] + np.clip(step, -0.15, 0.15),
                                          arm.limits[:, 0], arm.limits[:, 1])
+        return None
+
+    def check_pose_path(self, waypoints: list[dict[str, Pose]]) -> PosePathFailure | None:
+        seed = self.data.qpos.copy()
+        for index, waypoint in enumerate(waypoints):
+            if waypoint.keys() != self.arms.keys():
+                raise RequestRejected("Each pose waypoint must include both arms")
+            next_seed = seed.copy()
+            for side, arm in self.arms.items():
+                joints = self._solve_pose(arm, waypoint[side], seed=seed)
+                if joints is None:
+                    return PosePathFailure(arm=side, waypoint_index=index, reason="ik_no_solution")
+                if np.any(joints < arm.limits[:, 0]) or np.any(joints > arm.limits[:, 1]):
+                    return PosePathFailure(arm=side, waypoint_index=index, reason="joint_limits")
+                next_seed[arm.qpos] = joints
+            seed = next_seed
         return None
 
     def step_pose(self, command: PoseCommand) -> StepReceipt:

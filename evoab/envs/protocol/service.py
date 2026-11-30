@@ -19,6 +19,11 @@ from evoab.envs.protocol.contracts import (
     FinishRequest,
     HOLD_CURRENT_POSE,
     LIVE_ROBOT_STATE,
+    POSE_PATH_IK,
+    Pose,
+    PosePathCheckReply,
+    PosePathCheckRequest,
+    PosePathFailure,
     PreviewRequest,
     RequestIdentity,
     RequestRejected,
@@ -56,6 +61,12 @@ class EnvironmentService:
         self._measure_state: Callable[[], StateMeasurement] | None = getattr(backend, "measure_state", None)
         if self._measure_state is not None and LIVE_ROBOT_STATE not in self._info.capabilities:
             self._info.capabilities.append(LIVE_ROBOT_STATE)
+        self._check_pose_path: Callable[[list[dict[str, Pose]]], PosePathFailure | None] | None = (
+            getattr(backend, "check_pose_path", None)
+        )
+        if (self._check_pose_path is not None and self._measure_state is not None
+                and POSE_PATH_IK not in self._info.capabilities):
+            self._info.capabilities.append(POSE_PATH_IK)
         # Publish integration-owned static resources before any host exposes episode info.
         # This also covers prepared/batched hosts that do not use the standalone server.
         metadata = self._info.environment.metadata
@@ -139,6 +150,25 @@ class EnvironmentService:
             if request_id not in self._requests:
                 raise KeyError(request_id)
             return dict(self._requests[request_id])
+
+    def check_pose_path(self, request: PosePathCheckRequest) -> PosePathCheckReply:
+        """Solve under the episode lock without allocating an execution receipt."""
+        if self._check_pose_path is None:
+            raise ServiceError("unsupported_capability", "Pose path IK is unavailable", status=404)
+        with self._motion_lock:
+            if self._closed:
+                raise ServiceError("episode_closed", "The episode is closed")
+            state = self.backend.read_state()
+            if state.state_version != request.expected_state_version:
+                raise ServiceError("stale_state", "Pose path start state is stale")
+            if state.ended:
+                raise ServiceError("episode_closed", "The episode has ended")
+            failure = self._check_pose_path(request.waypoints)
+            return PosePathCheckReply(
+                state_version=state.state_version,
+                solved_waypoints=len(request.waypoints) if failure is None else failure.waypoint_index,
+                failure=failure,
+            )
 
     def outcome(self) -> dict:
         with self._state_lock:
