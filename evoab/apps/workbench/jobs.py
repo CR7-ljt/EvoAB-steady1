@@ -8,6 +8,7 @@ and the exit code is persisted next to the job record.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -97,16 +98,26 @@ def start(command: list[str], record_path: Path, env: dict[str, str] | None = No
                 pass_fds=(*pass_fds, reader), start_new_session=True,
             )
             gate.close()
+            recorded = False
+            admitted = False
             try:
                 record = {"pid": process.pid, "pid_start": _start_ticks(process.pid), "started_at": time.time(),
                           "exit_code": None, **fields}
                 write_json_atomic(record_path, record)
+                recorded = True
                 if before_release is not None:
                     before_release()
+                    admitted = True
                 ready.write(b"1")
-            except BaseException:
+            except BaseException as error:
                 ready.close()
-                process.wait()
+                code = process.wait()
+                if recorded:
+                    try:
+                        update_record(record_path, exit_code=code, finished_at=time.time(), worker_released=False,
+                                      admission_completed=admitted, error=f"Worker was not released: {error}")
+                    except OSError:
+                        logging.getLogger(__name__).exception("Could not update failed launch %s", record_path)
                 raise
     with _lock:
         _children[process.pid] = (process, record_path)

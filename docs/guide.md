@@ -94,6 +94,8 @@ MP4. The generated movies share a 1 GiB limit under
 `.studio/video-cache/`. If it fills, stop Studio and clear the generated files
 there to make room. Studio discovers runs and aliases inside the configured runs
 root. To open a separate archive, select it explicitly with `evoab replay PATH`.
+An archive with only an MP4 or WebM is playable and has an unverified outcome.
+Studio also requires the local operator connection to download raw run files.
 Runs without recorded footage show an empty state.
 **运行记录** also replays the agent timeline with token costs. **设置** manages models and benchmark runtimes. Every Studio action is also
 a command (`evoab runs launch|list|trace|stop`, `evoab benchmarks list|tasks`,
@@ -153,6 +155,8 @@ Other hosts and direct SDK clients do not share the Studio reservation.
 On hardware, each released worker claims its prepared episode instance for one
 run. If it exits before remote finalization, confirm the physical robot is
 stopped and prepare a fresh service instance before running another episode.
+After loss or replacement of the coordinator's claim storage, treat any
+still-active hardware service as previously claimed and prepare a fresh instance.
 
 List targets with `evoab robots list`. Start the selected backend on the robot or simulation host.
 Set `ENV_URL` to its episode service address as reachable from the harness.

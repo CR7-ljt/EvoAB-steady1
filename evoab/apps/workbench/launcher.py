@@ -336,8 +336,14 @@ def _narrow_entry_tools(recipe: Recipe, compiled, chosen: set[str]) -> Recipe:
 
 def _mark_hardware_claim(fd: int) -> None:
     """A released physical worker owns this prepared instance, even after an interruption."""
-    os.write(fd, b"claimed\n")
-    os.fsync(fd)
+    marker = b"claimed\n"
+    try:
+        if os.write(fd, marker) != len(marker):
+            raise OSError("Incomplete hardware claim write")
+        os.fsync(fd)
+    except OSError as error:
+        state = "present" if os.fstat(fd).st_size else "absent"
+        raise OSError(f"Could not persist the hardware claim (local marker {state}): {error}") from error
 
 
 def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: int | None = None) -> str:

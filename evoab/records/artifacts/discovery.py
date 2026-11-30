@@ -8,23 +8,46 @@ from pathlib import Path
 from .run import read_result_json
 
 _MARKERS = {"trajectory.jsonl", "monitor.json", "supervisor.json"}
+_VIDEO_SUFFIXES = {".mp4", ".webm"}
 _LEAVES = {
     "images", "artifacts", "videos", "monitor_media", ".codex", "codex_responses",
     "telemetry", "scratch", "home", "tmp", ".studio", ".git", "__pycache__", "node_modules",
 }
 
 
+def recorded_videos(root: Path) -> dict[str, Path]:
+    """Existing movies in this run or its videos directory."""
+    root = root.resolve()
+    videos = {}
+    for directory in (root, root / "videos"):
+        if not directory.is_dir() or not directory.resolve().is_relative_to(root):
+            continue
+        for path in sorted(directory.iterdir()):
+            if path.suffix.lower() in _VIDEO_SUFFIXES and path.is_file() and path.resolve().is_relative_to(root):
+                videos[path.relative_to(root).as_posix()] = path
+    return videos
+
+
+def recording_only(directory: Path, result: dict | None) -> bool:
+    """An archive containing playable media and no run lifecycle records."""
+    return (result is None and not any((directory / name).is_file() for name in _MARKERS)
+            and bool(recorded_videos(directory)))
+
+
 def _is_run(directory: Path, files: set[str] | None = None) -> bool:
     if files is None:
-        files = {name for name in _MARKERS | {"result.json"} if (directory / name).is_file()}
+        files = {path.name for path in directory.iterdir() if path.is_file()}
     if files & _MARKERS:
         return True
     if "result.json" in files:
         try:
             result = read_result_json(directory / "result.json")
         except (OSError, ValueError):
-            return False
-        return bool(result.keys() & {"task_success", "accepted", "integration"})
+            result = {}
+        if result.keys() & {"task_success", "accepted", "integration"}:
+            return True
+    if (directory / "videos").is_dir() or any(Path(name).suffix.lower() in _VIDEO_SUFFIXES for name in files):
+        return bool(recorded_videos(directory))
     return False
 
 
@@ -42,8 +65,9 @@ def discover(paths: Iterable[Path | str], *, include_root: bool = True) -> list[
             directory = Path(raw_dir)
             if (include_root or directory != root) and _is_run(directory, set(files)):
                 found.setdefault(directory.resolve(), directory)
-                children.clear()
-                continue
+                if _MARKERS.intersection(files) or "result.json" in files:
+                    children.clear()
+                    continue
             if "pyvenv.cfg" in files:
                 children.clear()
                 continue

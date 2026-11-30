@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from evoab.apps.workbench import trace as base
+from evoab.records.artifacts.discovery import recording_only
 from evoab.records.artifacts.trajectory import read_run_records
 
 
@@ -57,7 +58,7 @@ def build(run_dir: Path) -> dict[str, Any]:
     run = read_run_records(run_dir)
     result = run.result
     monitor = base._read_json(run_dir / "monitor.json") or {}
-    frames = [{"step": f["step"], "t": f.get("captured_at"), "proprio": f["proprio"],
+    frames = [{"step": f["step"], "t": f.get("captured_at"), "proprio": f.get("proprio"),
                "images": f["images"]}
               for f in base._jsonl(root / "frames.jsonl")]
     calls = []
@@ -89,7 +90,7 @@ def build(run_dir: Path) -> dict[str, Any]:
     t0 = monitor.get("started_at") or policy.get("started_at")
     t_end = monitor.get("finished_at") or (result or {}).get("finished_at")
     return {
-        "kind": "direct", "t0": t0, "t_end": t_end, "live": result is None,
+        "kind": "direct", "t0": t0, "t_end": t_end, "live": result is None and not recording_only(run_dir, result),
         "instruction": policy.get("instruction") or monitor.get("instruction"),
         "max_steps": policy.get("max_episode_steps"), "policy": {k: v for k, v in policy.items() if k != "blocks"},
         "prompt_blocks": policy.get("blocks") or {}, "frames": frames, "calls": calls, "totals": totals,

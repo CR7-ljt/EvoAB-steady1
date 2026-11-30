@@ -279,8 +279,12 @@ const CHART = { padL: 40, padR: 6, padT: 6, padB: 16 };
 
 function drawChart() {
   const { tr } = DP;
-  const frames = tr.frames.map((f) => ({step: f.step, proprio: DP.arm ? f.proprio.arms[DP.arm] : f.proprio}));
-  if (frames.length < 2) { put($("dpChart"), h("div", { class: "muted small" }, "等待更多控制步…")); return; }
+  const frames = tr.frames.map((f) => ({step: f.step, proprio: DP.arm ? f.proprio?.arms?.[DP.arm] : f.proprio}))
+    .filter((f) => f.proprio?.ee_pos?.length === 3);
+  if (frames.length < 2) {
+    put($("dpChart"), h("div", { class: "muted small" }, tr.live ? "等待更多控制步…" : "没有足够的位姿记录可绘图。"));
+    return;
+  }
   // Scale to the steps actually taken; the budget is shown in the header.
   const maxStep = Math.max(10, frames[frames.length - 1].step);
   const { padL, padR, padT, padB } = CHART;

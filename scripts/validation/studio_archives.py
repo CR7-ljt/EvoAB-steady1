@@ -9,9 +9,34 @@ from PIL import Image
 
 from evoab.apps.workbench.recordings import encode_video, sources, video_path
 from evoab.apps.workbench.runs import _match_launches
+from evoab.apps.workbench.service import Workbench
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_archived_movie_without_a_result_is_listed_and_playable(self):
+        import av
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            frames = []
+            for index in range(2):
+                path = root / f"sample{index}.png"
+                Image.new("RGB", (16, 16), (index * 30, 0, 0)).save(path)
+                frames.append((index / 5, path))
+            source = video_path(frames, root / ".studio/video-cache")
+            encode_video(frames, source)
+            movie = root / "old-run/videos/front.mp4"
+            movie.parent.mkdir(parents=True)
+            movie.write_bytes(source.read_bytes())
+
+            bench = Workbench(root)
+            run, = bench.runs()
+            self.assertEqual((run["id"], run["status"]), ("old-run", "unverified"))
+            self.assertFalse(bench.trace(run["id"])["live"])
+            track = sources(bench.run_dir(run["id"]), runs_root=root)["videos/front.mp4"]
+            with av.open(str(track)) as video:
+                self.assertEqual(len(list(video.decode(video=0))), 2)
+
     def test_a_root_name_can_also_be_a_nested_run_directory(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()

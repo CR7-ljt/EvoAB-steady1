@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 
 from evoab.apps.web.reader import RunReader
 from evoab.apps.workbench import direct_trace, trace
+from evoab.records.artifacts.discovery import recorded_videos
 from evoab.records.artifacts.trajectory import read_run_records
 
 Frames = list[tuple[float, Path]]
@@ -23,16 +24,12 @@ class RecordingCacheFull(Exception):
 
 def sources(root: Path, *, runs_root: Path) -> dict[str, Path | Frames]:
     root = root.resolve()
+    videos = recorded_videos(root)
+    if videos:
+        return videos
     result = read_run_records(root).result
     if result is None:
         return {}
-    videos = {}
-    for directory in (root, root / "videos"):
-        for path in sorted(directory.glob("*")):
-            if path.suffix.lower() in {".mp4", ".webm"} and path.resolve().is_relative_to(root) and path.is_file():
-                videos[str(path.relative_to(root))] = path
-    if videos:
-        return videos
 
     tracks: dict[str, Frames] = defaultdict(list)
 

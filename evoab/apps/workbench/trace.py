@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from evoab.records.artifacts.discovery import recording_only
 from evoab.records.artifacts.trajectory import read_run_records
 
 EXCHANGES = "codex_responses"
@@ -543,7 +544,7 @@ def build_trace(run_dir: Path) -> dict[str, Any]:
         "agent": agent, "model": model,
         "t0": t0,
         "t_end": end_at,
-        "live": result is None,
+        "live": result is None and not recording_only(run_dir, result),
         "instruction": monitor.get("instruction"),
         "max_steps": monitor.get("max_episode_steps"),
         "stages": _stages(run_dir, events, spans, frames, rounds[0]["started_at"] if rounds else None, result),

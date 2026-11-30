@@ -265,7 +265,8 @@ def create_app(runs_root: Path) -> FastAPI:
                             headers={"Cache-Control": "private, no-cache"})
 
     @app.get("/api/trace/{run_id}/files/{relative:path}")
-    def run_file(run_id: str, relative: str, width: int | None = None) -> Response:
+    def run_file(run_id: str, relative: str, request: Request, width: int | None = None) -> Response:
+        authorize_operator(request)
         path = bench.run_file(run_id, relative)
         headers = {"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
         if width is not None and path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):

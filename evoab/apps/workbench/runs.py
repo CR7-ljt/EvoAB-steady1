@@ -21,7 +21,7 @@ from typing import Any
 
 from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench import jobs
-from evoab.records.artifacts.discovery import discover
+from evoab.records.artifacts.discovery import discover, recording_only
 from evoab.records.artifacts.trajectory import read_run_records
 from evoab.records.artifacts.usage import (
     add_usage,
@@ -169,7 +169,8 @@ def summarize_run(
     run = read_run_records(run_dir)
     result = run.result
     launch = launch or {}
-    if result is None and not launch and not any((run_dir / name).is_file() for name in (
+    movie_archive = recording_only(run_dir, result)
+    if result is None and not movie_archive and not launch and not any((run_dir / name).is_file() for name in (
         "trajectory.jsonl", "monitor.json", "supervisor.json",
     )):
         return None
@@ -196,6 +197,8 @@ def summarize_run(
             status = "failure"
     elif supervisor.get("state") == "evaluator_failed":
         status = "error"
+    elif movie_archive and not launch.get("alive"):
+        status = "unverified"
     elif launch.get("alive") or (not launch and now - _last_change(run_dir) < RUNNING_WINDOW_S):
         status = "running"
     else:
@@ -214,6 +217,7 @@ def summarize_run(
         "monitor_id": hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()[:16],
         "launch_id": launch.get("launch_id"),
         "status": status,
+        "recording_only": movie_archive and not launch.get("alive"),
         "instruction": instruction,
         "task": (result or {}).get("task_id") or launch.get("task"),
         "integration": integration,
@@ -283,7 +287,7 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "environment_steps": None,
         "task_success": None,
         "agent_message": None,
-        "error": None if alive else launch.get("log_tail"),
+        "error": None if alive else launch.get("error") or launch.get("log_tail"),
         "usage": {"requests": 0, "input_tokens": 0, "cached_input_tokens": 0,
                   "output_tokens": 0, "reasoning_tokens": 0, "total_tokens": 0},
     }

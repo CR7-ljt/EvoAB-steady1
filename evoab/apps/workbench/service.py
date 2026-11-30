@@ -431,16 +431,27 @@ class Workbench:
         if (info["episode_id"] != request.episode_id or info["episode_instance_id"] != request.episode_instance_id
                 or info["lifecycle"] != "active"):
             raise Conflict("The inspected robot episode changed or ended; probe the service again")
-        directory = Path.home() / ".cache" / "evoab" / "episode-locks"
+        home = Path.home()
+        directory = home / ".cache" / "evoab" / "episode-locks"
         directory.mkdir(parents=True, exist_ok=True)
         with (directory / info["episode_instance_id"]).open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise Conflict(f"Episode {request.episode_id!r} is already in use by another run") from error
-            if ROBOT_BACKENDS[request.integration].physical and os.fstat(lock.fileno()).st_size:
-                raise Conflict("A worker already claimed this hardware episode. Confirm the robot is stopped "
-                               "and prepare a new episode instance before another launch.")
+            if ROBOT_BACKENDS[request.integration].physical:
+                if os.fstat(lock.fileno()).st_size:
+                    raise Conflict("A worker already claimed this hardware episode. Confirm the robot is stopped "
+                                   "and prepare a new episode instance before another launch.")
+                # Persist the claim's name and any new cache directories before allowing a worker to start.
+                for parent in (directory, *directory.parents):
+                    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                    if parent == home:
+                        break
             # The child inherits the open file description and keeps the lock until it exits.
             yield lock.fileno()
 

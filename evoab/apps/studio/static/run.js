@@ -75,7 +75,7 @@ async function loadRecording(run, trace) {
     const tracks = await api(`${base}/videos`);
     if (!holder.isConnected || !tracks.length) return;
     const picker = h("select", { class: "select", id: "rvSource", "aria-label": "回放来源" },
-      h("option", { value: "" }, "运行时间线"),
+      !run.recording_only && h("option", { value: "" }, "运行时间线"),
       tracks.map((name) => h("option", { value: name }, `录像 · ${name}`)));
     const media = h("div", {});
     const player = h("video", { controls: true, playsinline: true, preload: "metadata", "aria-label": "仿真视频" });
@@ -135,6 +135,12 @@ async function loadTrace() {
   if (RV.run !== run) return;
   const first = !RV.trace;
   RV.trace = trace;
+  if (run.recording_only && trace.kind !== "direct" && !trace.rounds.length && !trace.frames.length && !trace.calls.length) {
+    renderHead();
+    if (!$("rvRecording")) put($("rvBody"), h("div", { class: "card player" }, h("div", { id: "rvRecording" })));
+    loadRecording(run, trace);
+    return;
+  }
   if (trace.kind === "direct") {
     renderHead();
     renderDirect(first);
@@ -217,9 +223,9 @@ function renderHead() {
       h("button", { class: "back", title: "返回", onclick: () => (history.length > 1 ? history.back() : (location.hash = "#history")) }, "←"),
       h("span", { class: "mono muted" }, runTitle(run)), pill(run.status),
       isLive(run) && run.launch_id ? h("button", { class: "btn small danger", onclick: (e) => stopRun(run, e.currentTarget) }, "停止") : null),
-    h("h1", {}, run.instruction || tr?.instruction || runTask(run)),
-    h("div", { class: "run-facts" }, h("b", {}, context), facts.map(([k, v]) => h("span", {}, k, " ", h("strong", {}, v)))),
-    h("div", { class: "run-disclosures" }, h("details", { id: "rvConfig", open: $("rvConfig")?.open }, h("summary", {}, "运行配置与用量"),
+    h("h1", {}, run.instruction || tr?.instruction || (run.recording_only ? "归档录像" : runTask(run))),
+    !run.recording_only && h("div", { class: "run-facts" }, h("b", {}, context), facts.map(([k, v]) => h("span", {}, k, " ", h("strong", {}, v)))),
+    !run.recording_only && h("div", { class: "run-disclosures" }, h("details", { id: "rvConfig", open: $("rvConfig")?.open }, h("summary", {}, "运行配置与用量"),
       h("dl", { class: "run-meta" }, metadata.filter(([, v]) => v != null && v !== false && v !== "").map(([k, v]) =>
         h("div", {}, h("dt", {}, k), h("dd", {}, v))))),
     endingDetails(run, tr))));
