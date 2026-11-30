@@ -22,6 +22,9 @@ import numpy as np
 from evoab.envs.protocol.contracts import (
     GoalRegionRequest,
     ArmCommand,
+    ArmDescription,
+    ArmState,
+    EnvironmentDescription,
     EnvironmentState,
     HOLD_CURRENT_POSE,
     HoldTarget,
@@ -38,6 +41,7 @@ from evoab.envs.protocol.contracts import (
 from evoab.tools.gripper.contracts import (
     MotionParameters,
     MoveRequest,
+    MoveTarget,
     StationaryRequest,
     motion_profiles,
 )
@@ -195,6 +199,39 @@ def _pose(values) -> Pose:
     return Pose(position=tuple(values[:3]), quaternion=tuple(values[3:]))
 
 
+def _pose_tracker(arm: ArmDescription, state: ArmState, target: MoveTarget,
+                  profile: MotionParameters) -> PoseTracker:
+    return PoseTracker(
+        initial_pose=_pose_values(state.control_pose), target_xyz=target.pose[:3],
+        target_quaternion=rpy_to_quaternion(target.pose[3:]),
+        gripper=state.gripper_command if target.gripper is None else target.gripper,
+        rotation_radius_m=arm.rotation_radius_m, profile=profile,
+    )
+
+
+def nominal_pose_path(description: EnvironmentDescription, state: EnvironmentState,
+                      request: MoveRequest | StationaryRequest) -> tuple[list[dict[str, Pose]], bool]:
+    """Generate stepwise move waypoints assuming each planned pose is reached exactly."""
+    initial = {name: arm.control_pose for name, arm in state.arms.items()}
+    if isinstance(request, StationaryRequest):
+        return [initial], True
+    targets = {target.arm: target for target in request.targets}
+    profile = request.parameters(motion_profiles(description.metadata.get("motion_profiles")))
+    trackers = {arm.name: _pose_tracker(arm, state.arms[arm.name], targets[arm.name], profile)
+                for arm in description.arms if arm.name in targets}
+    path = []
+    for _ in range(request.max_steps):
+        waypoint = initial.copy()
+        for name, tracker in trackers.items():
+            pose = tracker.waypoint()
+            waypoint[name] = _pose(pose)
+            tracker.update(pose)
+        path.append(waypoint)
+        if all(tracker.reached for tracker in trackers.values()):
+            return path, True
+    return path, False
+
+
 def _rejection_evidence(diagnostics: dict) -> dict:
     """Keep the failed planning evidence; full diagnostics live in primitive receipts."""
     evidence = {key: diagnostics[key] for key in ("reason", "arm", "solver", "message") if key in diagnostics}
@@ -303,13 +340,7 @@ class MotionExecutor:
         trackers, openings = {}, {}
         for name in participants:
             target, arm = targets[name], state.arms[name]
-            trackers[name] = PoseTracker(
-                initial_pose=_pose_values(arm.control_pose), target_xyz=target.pose[:3],
-                target_quaternion=rpy_to_quaternion(target.pose[3:]),
-                gripper=arm.gripper_command if target.gripper is None else target.gripper,
-                rotation_radius_m=self.arms[name].rotation_radius_m,
-                profile=profile,
-            )
+            trackers[name] = _pose_tracker(self.arms[name], arm, target, profile)
             if target.gripper is not None and (tracker := opening_tracker(target.gripper, name, metadata)):
                 openings[name] = tracker
                 openings[name].update(arm)
@@ -438,11 +469,7 @@ class MotionExecutor:
         trackers, openings = {}, {}
         for name in participants:
             target, arm = targets[name], start.arms[name]
-            trackers[name] = PoseTracker(
-                initial_pose=_pose_values(arm.control_pose), target_xyz=target.pose[:3],
-                target_quaternion=rpy_to_quaternion(target.pose[3:]),
-                gripper=arm.gripper_command if target.gripper is None else target.gripper,
-                rotation_radius_m=self.arms[name].rotation_radius_m, profile=profile)
+            trackers[name] = _pose_tracker(self.arms[name], arm, target, profile)
             if target.gripper is not None and (opening := opening_tracker(target.gripper, name, metadata)):
                 openings[name] = opening
                 opening.update(arm)
