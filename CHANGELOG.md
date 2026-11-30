@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
+  an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
+
 - Automatic per-run token usage accounting: runs now record normalized `usage`
   (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
   `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
