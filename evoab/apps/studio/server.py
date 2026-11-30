@@ -25,8 +25,9 @@ from fastapi.staticfiles import StaticFiles
 from evoab.apps.studio.model_settings import model_settings_router
 from evoab.apps.studio.monitor import RescanningCollection, live_progress
 from evoab.apps.web.server import create_monitor_app, preview_image
-from evoab.apps.workbench import Workbench, WorkbenchError, default_runs_root, recordings
+from evoab.apps.workbench import Workbench, WorkbenchError, recordings
 from evoab.apps.workbench.runs import STUDIO_DIR
+from evoab.records import default_runs_root
 
 STATIC = Path(__file__).parent / "static"
 

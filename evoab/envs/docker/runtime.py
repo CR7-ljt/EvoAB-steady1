@@ -52,8 +52,7 @@ def read_runtime(args, recipe, root=None):
     data = json.loads(path.read_text())
     from .config import RECORD_SCHEMA
     if data.pop('schema_version', None) != RECORD_SCHEMA:
-        raise ValueError('This runtime was prepared by an older EvoAB that baked its code into the image; '
-                         'pull it again once: evoab images pull BENCHMARK (later code changes need no new pull)')
+        raise ValueError('The pulled image was recorded by another EvoAB version; pull it again: evoab images pull BENCHMARK')
     runtime = Runtime(**{**data, 'root': Path(data['root'])})
     if runtime.recipe_digest != recipe.digest or runtime.package_version != __version__:
         raise ValueError('The pulled image was recorded by another EvoAB version; pull it again: evoab images pull BENCHMARK')
@@ -62,10 +61,6 @@ def read_runtime(args, recipe, root=None):
         validation = json.loads(validation_path.read_text()) if validation_path.is_file() else {}
         if not validation.get('launch_verified'):
             raise ValueError('Imported runtime has not passed its environment launch check')
-    from .container import is_container
-    if not is_container(runtime.python):
-        raise ValueError('This runtime was prepared for a native interpreter, which EvoAB no longer runs; '
-                         'pull its image: evoab images pull BENCHMARK')
     return runtime
 
 

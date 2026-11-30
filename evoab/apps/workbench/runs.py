@@ -223,7 +223,7 @@ def summarize_run(
         "backend": target.backend if target else None,
         "simulated": not target.physical if target else launch.get("simulated", True),
         "provider_id": launch.get("provider_id"),
-        "provider": launch.get("provider_label") or config.get("provider_url"),
+        "provider": launch.get("provider_label"),
         "model": (result or {}).get("model_preset") or (result or {}).get("model") or launch.get("model"),
         "agent": (result or {}).get("agent_backend") or launch.get("agent"),
         "method_id": (result or {}).get("recipe") or launch.get("method") or (

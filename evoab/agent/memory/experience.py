@@ -10,10 +10,12 @@ a failed episode cannot overwrite what earlier successes learned.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import shutil
 import time
 from pathlib import Path
+from typing import BinaryIO
 
 from evoab.tools.skills import RESOURCES
 
@@ -23,6 +25,21 @@ PROGRAMS_NOTE = (
     "with a docstring saying when it applies). Programs are kept for the next episode only when the "
     "configured outcome allows it."
 )
+
+
+def reserve(root: Path) -> BinaryIO:
+    """Hold the carried experience across staging, execution and promotion."""
+    root.mkdir(parents=True, exist_ok=True)
+    stream = (root / ".episode.lock").open("a+b")
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        stream.close()
+        raise ValueError(f"Experience directory is in use: {root}. Choose another --experience-dir for parallel runs.") from exc
+    except BaseException:
+        stream.close()
+        raise
+    return stream
 
 
 def prepare(args, session_dir: Path) -> dict | None:

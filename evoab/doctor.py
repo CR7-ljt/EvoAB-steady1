@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from evoab.records import default_runs_root
+
 STATUSES = frozenset({"ok", "warn", "fail", "skip"})
 MINIMUM_PYTHON = (3, 11)
 PACKAGE_NAMES = ("evoab", "evoab-runtime")
@@ -48,18 +50,6 @@ KNOWN_INTEGRATIONS = (
 # Every listed setting is optional for an offline installation, so an unset
 # variable is a warning rather than a failure.
 ENVIRONMENT_VARIABLES = (
-    (
-        "EVOAB_API_KEY",
-        "Set it before running an episode; doctor reports presence only and never reads the value.",
-    ),
-    (
-        "EVOAB_PROVIDER_URL",
-        "Set it, or pass --provider-url when a gateway provider profile is selected.",
-    ),
-    (
-        "EVOAB_ENV_URL",
-        "Set it, or pass --env-url/--deploy local for each run.",
-    ),
     (
         "EVOAB_SKILLS_DIR",
         "Optional: set it to a complete external skills library to replace packaged skills.",
@@ -361,14 +351,8 @@ def check_output_dir(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> Check:
-    environment = os.environ if environ is None else environ
-    configured = (
-        os.fspath(output_dir)
-        if output_dir is not None
-        else environment.get("EVOAB_OUTPUT_DIR")
-    )
-    target = Path(configured).expanduser() if configured else Path("outputs")
-    hint = "Pass --output-dir or set EVOAB_OUTPUT_DIR to a writable directory."
+    target = Path(output_dir).expanduser() if output_dir is not None else default_runs_root(environ)
+    hint = "Pass --output-dir or set EVOAB_RUNS_ROOT to a writable directory."
     if target.exists():
         if not target.is_dir():
             return Check("output-dir", "fail", f"{target} exists and is not a directory", hint)

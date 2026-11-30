@@ -15,6 +15,9 @@
 - Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
   an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
 
+- R1 Lite simulation and hardware feasibility checks now clamp each arm joint's
+  IK seed angle to its model limits before testing for convergence.
+
 - Select R1 Lite with `--robot r1_lite --backend mujoco` or `--backend hardware`
   and a prepared episode URL. These replace `--benchmark r1_lite_mujoco` and
   `--benchmark r1_lite` in scripts and SDK configuration. Restart the simulator
@@ -67,8 +70,43 @@
   place of `expected_state_version`. Upgrade the EvoAB client and the prepared
   environment service together.
 
+### One runs directory
+
+`evoab run`, `evoab deploy env`, the verifier stub, `evoab doctor`, Studio and
+`evoab runs` all use the same root: `$EVOAB_RUNS_ROOT`, else `~/evoab-runs`.
+Before, `run` wrote to `./outputs` and `deploy env` to `./runs`, relative to the
+current directory, where Studio did not see them. `EVOAB_OUTPUT_DIR` is removed;
+set `EVOAB_RUNS_ROOT` instead. The SDK's `DeploymentConfig.output_dir` defaults
+to the same root. Move existing runs from `./outputs` or `./runs` into
+the configured root (`$EVOAB_RUNS_ROOT` or `~/evoab-runs`) to see them in Studio. `--output-dir` still picks another root
+for one run.
+
 - Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
   The environment has no `pip`; install into it with `uv pip`.
+
+### No compatibility paths
+
+Old spellings and old record formats are no longer accepted; the replacements
+already existed.
+
+- CLI: the underscore aliases `--env_url`, `--sam3_url`, `--action_model_url`
+  and `--obs_pipeline` are removed; use the dashed flags. The hidden
+  `--deploy local` is removed. To start a managed environment, omit
+  `--env-url` and unset `EVOAB_ENV_URL`. If set, the variable selects a
+  prepared environment. Studio clears it for managed launches.
+- `evoab doctor` no longer reports `EVOAB_API_KEY`, `EVOAB_PROVIDER_URL` or
+  `EVOAB_ENV_URL`: models use presets, nothing reads a provider URL variable,
+  and the environment URL is a developer path.
+- Image records from before schema 2 or for a native interpreter get the same
+  "pull it again" error as any record from another EvoAB version
+  (`evoab images pull BENCHMARK`). Image cleanup reads a record's image only
+  from its container entry.
+- Studio team cards must carry `delegate_to`; a card without it is rejected
+  instead of delegating to every other card.
+- Direct-control traces read image paths as recorded (run-relative); runs
+  recorded with absolute paths before run-relative paths no longer resolve
+  their images. The run list no longer falls back to a run config's
+  `provider_url`.
 
 - Session verification can call a hosted multimodal model API through an EvoAB
   preset for evidence-based verdicts and failure diagnosis.

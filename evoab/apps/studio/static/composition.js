@@ -198,7 +198,7 @@ function roleCard(card, index, groups, team, updateGraph) {
     h("div", { class: "tool-picker-grid" }, Object.entries(groups).map(([key, names]) => toolGroup(key, names))));
 }
 
-// Preserve the policy view for older runs that generated a separate action role.
+// Show a policy capability, or an action role with a single caller, as that caller's action policy.
 function showActionPolicies(graph) {
   for (const node of graph.nodes) {
     if (node.kind === "capability" && node.label === "hybrid" && node.binding) {

@@ -207,7 +207,7 @@ def _build_command(request: LaunchRequest, method: dict, agent: AgentLaunch, out
                  "--episode-instance-id", request.episode_instance_id]
     else:
         benchmark = request.profile if request.integration == "custom" else request.integration
-        flags = ["--benchmark", benchmark, "--task", request.task, "--deploy", "local", "--env-port", str(free_port())]
+        flags = ["--benchmark", benchmark, "--task", request.task, "--env-port", str(free_port())]
     command = [
         sys.executable, "-m", "evoab", "run", *flags,
         "--recipe", str(recipe_path) if recipe_path else method["id"],
