@@ -70,10 +70,6 @@ def routine_check(number, head):
     run = matches[0]
     if run["status"] != "completed" or run["conclusion"] != "success":
         return False
-    # A prior check of the same head against another target is not a verdict
-    # on this PR's current diff. Require up-to-date main for single-agent merges.
-    if gh("api", f"repos/{REPO}/compare/main...{head}?per_page=1")["status"] != "ahead":
-        return False
     events = pages(f"issues/{number}/timeline?per_page=100")
     return not any(e["event"] == "base_ref_changed" and e["created_at"] >= run["started_at"]
                    for e in events)
@@ -105,8 +101,14 @@ def eligible_head(number, *, scan=False):
         return ""
     if not routine_check(number, head):
         return ""
-    files = pages(f"pulls/{number}/files?per_page=100")
-    if not files or len(files) != pr["changedFiles"] or any(
+    base = gh("api", f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]
+    comparison = gh("api", f"repos/{REPO}/compare/{base}...{head}?per_page=1")
+    files = comparison["files"]
+    # GitHub returns at most 300 files. A possibly truncated diff needs people.
+    if (comparison["status"] != "ahead" or not files or len(files) >= 300
+            or len(files) != pr["changedFiles"]):
+        return ""
+    if any(
         not routine_path(file["filename"]) or not routine_path(file.get("previous_filename", file["filename"]))
         for file in files
     ):
