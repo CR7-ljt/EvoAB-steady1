@@ -16,10 +16,13 @@ from evoab.envs.protocol.contracts import (
     CaptureRequest,
     EpisodeInfo,
     FinishRequest,
+    PosePathCheckReply,
+    PosePathCheckRequest,
     PreviewRequest,
     ProtocolError,
     RequestEnvelope,
     RequestIdentity,
+    StateMeasurement,
     StepRequest,
 )
 from evoab.servers.errors import HttpCallError
@@ -94,6 +97,21 @@ class EnvironmentClient:
     def preview(self, request: PreviewRequest) -> dict:
         return self._post("previews", request)
 
+    def check_pose_path(self, request: PosePathCheckRequest) -> PosePathCheckReply:
+        body = self._request("POST", "pose-path-checks", request.model_dump_json().encode(), read_only=True)
+        result = PosePathCheckReply.model_validate_json(body)
+        if result.state_version != request.start.state.state_version:
+            raise ValueError("Pose path check result is stale")
+        if result.failure is None:
+            if result.solved_waypoints != len(request.waypoints):
+                raise ValueError("Pose path check omitted waypoints")
+        else:
+            index = result.failure.waypoint_index
+            if (index != result.solved_waypoints or index >= len(request.waypoints)
+                    or result.failure.arm not in request.waypoints[index]):
+                raise ValueError("Pose path check returned invalid failure evidence")
+        return result
+
     def solve_goal_region(self, request: GoalRegionRequest) -> GoalRegionReply:
         return GoalRegionReply.model_validate(self._post("goal-regions", request))
 
@@ -110,6 +128,9 @@ class EnvironmentClient:
         if type(index) is not int or index < -1:
             raise ValueError("record index must be -1 or nonnegative")
         return self._get(f"records?index={index}")
+
+    def measure_state(self) -> StateMeasurement:
+        return StateMeasurement.model_validate(self._get("state"))
 
     def sampled_images(self, start: int) -> list[dict]:
         return self._get(f"samples?start={start}")["samples"]
@@ -210,7 +231,7 @@ class EnvironmentClient:
         # reads never wait on the client's mutation lock.
         return json.loads(self._request("GET", path))
 
-    def _request(self, method: str, path: str, body: bytes | None = None) -> bytes:
+    def _request(self, method: str, path: str, body: bytes | None = None, *, read_only: bool = False) -> bytes:
         if self._closed:
             raise RuntimeError("Environment client is closed")
         headers = {"Content-Type": "application/json"}
@@ -225,5 +246,7 @@ class EnvironmentClient:
                 failure = ProtocolError.model_validate(payload["error"])
             except (ValueError, KeyError, ValidationError):
                 failure = ProtocolError(code="http_error", message=f"Episode HTTP error {error.status}",
-                                        execution_status="unknown" if method == "POST" else "not_started")
+                                        execution_status="unknown" if method == "POST" and not read_only else "not_started")
+            if read_only and failure.execution_status != "not_started":
+                failure = failure.model_copy(update={"execution_status": "not_started"})
             raise EnvironmentRequestError(failure) from error

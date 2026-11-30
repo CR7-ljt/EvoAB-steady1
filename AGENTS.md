@@ -70,9 +70,16 @@ families are examples of this architecture, not a closed list of allowed tools.
 - Preserve command identity, state ownership and receipt reconciliation. A lost
   physical acknowledgement does not justify replaying a motion. Distinguish
   tool completion, agent completion and environment task success.
+- One way to do each thing, in code and in documentation. Do not keep the old
+  way next to the new one: no deprecated aliases, legacy flags, fallback code
+  paths, compatibility shims or "alternatively …" instructions. When a contract
+  changes, update every caller and state the migration in `CHANGELOG.md`; users
+  migrate, the code does not carry the past. Handle failures that can actually
+  happen, explicitly; do not add defensive branches, guards or retries for cases
+  that cannot occur.
 - Use English for code comments, docstrings, model-facing text, and repository
-  documentation. Prefer explicit types and small functions; avoid speculative
-  compatibility layers. Set up with the [guide](docs/guide.md#install).
+  documentation. Prefer explicit types and small functions. Set up with the
+  [guide](docs/guide.md#install).
 - Run relevant validation and report failures/skips honestly. Follow
   [validation](docs/architecture.md#validation) and add focused
   tests for new behavior. CPU checks are not evidence of real-hardware success.
@@ -94,3 +101,17 @@ documentation is four files: `README.md`, `docs/guide.md` (using EvoAB),
 `docs/architecture.md` (how it is built and extended) and `docs/benchmarks.md`
 (preparing environments). Update the one that owns a changed contract; do not
 add new documentation files.
+
+### Reviewing pull requests for main
+
+CodeRabbit reviews changes to `main` across all paths and change types.
+Resolve blocking findings and let it review the current commit. GitHub
+requires one approval, dismisses stale approvals on push, and enforces
+the package build and four installation checks.
+
+Configure the hosted CodeRabbit Triage merge rule for EvoAB. Match open,
+reviewed pull requests with an approved provider review decision. Exclude
+the `do-not-merge` label, keep automatic repairs off, and use merge commits.
+When enabling the rule, use Review matches to select eligible existing PRs
+for processing as well as future matches. CodeRabbit's GitHub integration
+performs the merge under branch protection.

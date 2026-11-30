@@ -3,18 +3,19 @@ from dataclasses import replace
 
 from evoab.agent.context.prompt import PromptContribution
 from evoab.runtime.scheduler import ToolExecutionPolicy
-from evoab.envs.protocol.contracts import CaptureRequest
-from evoab.tools.presentation import state_for_model
+from evoab.envs.protocol.contracts import LIVE_ROBOT_STATE, CaptureRequest
+from evoab.tools.presentation import round_physical, state_for_model
 from evoab.tools.scene.perception import locate, snapshot_images, snapshot_metadata
 from evoab.tools.toolkit import ToolOutput, ToolProvider, ToolSpec, bind_tools, schema
 
 PIXEL = {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2}
-NAMES = ("view_env_state", "capture_scene", "locate")
+NAMES = ("view_env_state", "capture_scene", "locate", "get_robot_status")
 
 
 def tool_policies():
     return {
         "view_env_state": ToolExecutionPolicy(resource_key="episode", concurrency="parallel"),
+        "get_robot_status": ToolExecutionPolicy(resource_key="episode", concurrency="exclusive"),
         # A new snapshot is what a replan after a failed action starts from.
         "capture_scene": ToolExecutionPolicy(resource_key="episode", concurrency="exclusive",
                                              replan_observation=True),
@@ -123,6 +124,16 @@ class SceneTools(ToolProvider):
                           calibrated_cameras=[camera.name for camera in cameras if camera.has_calibration],
                           scene_geometry=self.episode.description.environment.metadata.get("scene_geometry", False))
         specs = [spec for spec in specs if spec.name in self.names]
+        if ("get_robot_status" in self.names
+                and LIVE_ROBOT_STATE in getattr(self.episode.description, "capabilities", ())):
+            specs.append(ToolSpec(
+                "get_robot_status",
+                "Measure the robot's current state without taking images or executing actions. "
+                "Returns named joint angles in radians, end-effector poses in each arm's control frame "
+                "(position in metres, quaternion wxyz), normalized gripper openings (0 closed, 1 open), "
+                "and the measurement time in seconds.",
+                schema({}), True,
+            ))
         if "locate" not in self.names:
             channels = "RGB, depth and calibration" if any(camera.has_depth for camera in cameras) else (
                 "RGB and calibration" if any(camera.has_calibration for camera in cameras) else "RGB")
@@ -181,6 +192,22 @@ class SceneTools(ToolProvider):
             "cameras": list(manifest["cameras"]), "image_cameras": [image.name for image in images],
             **snapshot_metadata(manifest, [image.name for image in images], mirror=self.episode.artifact_mirror),
             **self.robot_reference()}, images=images)
+
+    def get_robot_status(self):
+        measurement = self.episode.env.measure_state()
+        arms = {}
+        for description in self.episode.description.environment.arms:
+            arm = measurement.state.arms[description.name]
+            arms[description.name] = {
+                "joint_angles_rad": dict(zip(description.joint_names, arm.joints, strict=True)),
+                "control_pose": arm.control_pose.model_dump(mode="json"),
+                "control_frame": description.control_frame,
+                "gripper_opening": arm.gripper,
+            }
+        return ToolOutput(extra={
+            "measured_at": measurement.measured_at,
+            "arms": round_physical(arms),
+        })
 
     def locate(self, **arguments):
         return locate(self.episode, perception=self.perception, **arguments)

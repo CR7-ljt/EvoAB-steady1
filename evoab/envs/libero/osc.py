@@ -17,6 +17,8 @@ class LiberoOSC:
         if getattr(self.controller, "input_ref_frame", "world") != "world":
             raise ValueError("OSC controller must accept world-frame deltas")
         self.site = int(self.robot.eef_site_id)
+        self.joint_names = list(self.robot.robot_joints)
+        self.joint_position_indices = [int(self.model.joint(name).qposadr[0]) for name in self.joint_names]
         self.pads = [[self.model.geom(n).id for n in self.gripper.important_geoms[pad]]
                      for pad in ("left_fingerpad", "right_fingerpad")]
 
@@ -32,7 +34,8 @@ class LiberoOSC:
             indices = indices[self.robot.arms[0]]
         width = np.abs(self.data.qpos[indices]).sum()
         pose = Pose(position=centre.tolist(), quaternion=orientation.as_quat()[[3, 0, 1, 2]].tolist())
-        return {"arm": ArmState(control_pose=pose, gripper=float(np.clip(width / .08, 0, 1)),
+        return {"arm": ArmState(control_pose=pose, joints=self.data.qpos[self.joint_position_indices].tolist(),
+                                gripper=float(np.clip(width / .08, 0, 1)),
                                 gripper_command=commands["arm"])}
 
     def encode(self, targets):

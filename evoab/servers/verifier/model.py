@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from evoab.agent.models.catalog import ModelClient
+from evoab.records.artifacts.usage import add_usage, empty_usage
 from evoab.servers.errors import ServiceError
 
 
@@ -82,13 +83,16 @@ def _image_batches(samples: list, max_groups: int, max_images: int) -> list[list
     return batches
 
 
-def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list, max_camera_groups: int, images_per_request: int) -> dict:
+def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
+             max_camera_groups: int, images_per_request: int, *, native_event_seq: int) -> dict:
     native_success = native.get("task_success")
+    native_ref = {"event_seq": native_event_seq, "field": "outcome.task_success"}
     if native_success is None:
         return {"backend": "skipped", "result": "insufficient_evidence",
-                "evidence": [{"file": "native_outcome.json", "field": "task_success"}] if "task_success" in native else [],
+                "evidence": [native_ref] if "task_success" in native else [],
                 "failure_reason": "Analysis skipped because the environment supplied no task verdict.",
-                "lesson": "No lesson generated.", "images_reviewed": 0, "image_batches": 0}
+                "lesson": "No lesson generated.", "images_reviewed": 0, "image_batches": 0,
+                "usage": empty_usage()}
     if not isinstance(native_success, bool):
         raise ValueError("Expected a boolean or null native task_success")
     identity = run.get("episode_identity") or {}
@@ -103,6 +107,7 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
     batches = _image_batches(samples, max_camera_groups, images_per_request)
     notes = None
     action_ids = {e["event_seq"] for e in selected}
+    verifier_usage = empty_usage()
     try:
         with closing(ModelClient(preset)) as client:
             model = client.model
@@ -120,6 +125,7 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
                                     {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}])
                 reply = client.complete([{"role": "system", "content": PROMPT if final else NOTES_PROMPT},
                                          {"role": "user", "content": content}])
+                add_usage(verifier_usage, getattr(reply, "usage", None), requests=1)
                 if reply.error:
                     raise ValueError("Model reported an inference error")
                 if final:
@@ -133,8 +139,9 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
         cited = [refs[seq] for seq in dict.fromkeys(verdict.evidence)]
         if verdict.result != ("success" if native_success else "failure"):
             raise ValueError("Verdict conflicts with the native outcome")
-        cited.insert(0, {"file": "native_outcome.json", "field": "task_success"})
+        cited.insert(0, native_ref)
     except Exception as exc:
         raise ServiceError("verification_model_failed", f"Could not obtain a valid verdict: {exc}", status=502) from exc
     return {**verdict.model_dump(), "evidence": cited, "backend": "vlm", "preset": preset, "model": model,
-            "images_reviewed": sum(map(len, batches)), "image_batches": sum(bool(batch) for batch in batches)}
+            "images_reviewed": sum(map(len, batches)), "image_batches": sum(bool(batch) for batch in batches),
+            "usage": verifier_usage}

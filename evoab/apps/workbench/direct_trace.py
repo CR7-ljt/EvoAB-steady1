@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from evoab.apps.workbench import trace as base
+from evoab.records.artifacts.trajectory import read_run_records
 
 
 def is_direct(run_dir: Path) -> bool:
@@ -26,10 +27,9 @@ def _sum_usage(attempts: list[dict[str, Any]]) -> dict[str, int]:
     return total
 
 
-def _ending(run_dir: Path, result: dict | None, calls: list[dict], policy: dict, steps: int) -> dict | None:
+def _ending(result: dict | None, native: dict, calls: list[dict], policy: dict, steps: int) -> dict | None:
     if result is None:
         return None
-    native = base._read_json(run_dir / "native_outcome.json") or {}
     budget = policy.get("max_episode_steps")
     steps = next((v for v in (native.get("native_steps"), native.get("steps"), steps) if v is not None), None)
     chain = []
@@ -54,7 +54,8 @@ def _ending(run_dir: Path, result: dict | None, calls: list[dict], policy: dict,
 def build(run_dir: Path) -> dict[str, Any]:
     root = run_dir / "direct"
     policy = base._read_json(root / "policy.json") or {}
-    result = base._read_json(run_dir / "result.json")
+    run = read_run_records(run_dir)
+    result = run.result
     monitor = base._read_json(run_dir / "monitor.json") or {}
     frames = [{"step": f["step"], "t": f.get("captured_at"), "proprio": f["proprio"],
                "images": f["images"]}
@@ -92,7 +93,7 @@ def build(run_dir: Path) -> dict[str, Any]:
         "instruction": policy.get("instruction") or monitor.get("instruction"),
         "max_steps": policy.get("max_episode_steps"), "policy": {k: v for k, v in policy.items() if k != "blocks"},
         "prompt_blocks": policy.get("blocks") or {}, "frames": frames, "calls": calls, "totals": totals,
-        "ending": _ending(run_dir, result, calls, policy, steps),
+        "ending": _ending(result, run.native_outcome or {}, calls, policy, steps),
     }
 
 

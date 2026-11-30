@@ -6,6 +6,8 @@ from pathlib import Path
 import threading
 import time
 
+from evoab.records.artifacts.trajectory import read_run_records
+
 
 def read_json(path):
     try:
@@ -81,8 +83,15 @@ class RunReader:
         from .state import project
         with self.lock:
             changed = self.events.refresh() | self.frames.refresh()
-            names = ('result.json', 'monitor.json', 'deployment.json', 'supervisor.json', 'native_outcome.json')
+            names = ('monitor.json', 'deployment.json', 'supervisor.json')
             metadata = {n[:-5]: read_json(self.root / n) for n in names}
+            if changed or self.metadata is None:
+                run = read_run_records(self.root, events=self.events.records)
+                metadata.update(result=run.result or {}, native_outcome=run.native_outcome or {})
+            else:
+                # Legacy verification can replace result.json without changing the trajectory.
+                metadata.update(result=read_json(self.root / 'result.json') or self.metadata['result'],
+                                native_outcome=read_json(self.root / 'native_outcome.json') or self.metadata['native_outcome'])
             monitor = dict(metadata['monitor'])
             heartbeat = monitor.pop('heartbeat_at', None)
             if (monitor.get('state') in {'starting', 'deploying', 'running', 'finishing'}

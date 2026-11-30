@@ -33,6 +33,7 @@ from evoab.agent.act.action.actions import REPRESENTATIONS, JointRow, Limits, Ou
 from evoab.envs.protocol.contracts import (
     ArmCommand, CaptureRequest, JointCommand, JointTarget, PoseCommand, Pose, StepRequest,
 )
+from evoab.records.artifacts.usage import add_usage, empty_usage
 from evoab.records.telemetry.logging import get_logger
 
 logger = get_logger("direct")
@@ -104,7 +105,7 @@ class DirectPolicy:
         self.cancelled = threading.Event()
         # Monotonic time after which no new inference starts (set by the caller's episode budget).
         self.deadline: float | None = None
-        self.usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "requests": 0}
+        self.usage = empty_usage()
 
     # -- observation ----------------------------------------------------------
 
@@ -286,9 +287,7 @@ class DirectPolicy:
         measured = self._measured_targets(current["proprio"])
         for attempt in range(1 + self.config.repair_attempts):
             completion = self.model.complete(messages, tools=tools, tool_choice="required")
-            for key in ("input_tokens", "output_tokens", "total_tokens"):
-                self.usage[key] += int(completion.usage.get(key) or 0)
-            self.usage["requests"] += 1
+            add_usage(self.usage, completion.usage, requests=1)
             entry = {"attempt": attempt + 1, "started_at": completion.started_at,
                      "latency_s": round(completion.latency_s, 3), "finish_reason": completion.finish_reason,
                      "usage": completion.usage, "content": completion.content, "reasoning": completion.reasoning,

@@ -50,12 +50,12 @@ flowchart LR
 
 ## Quickstart
 
-Linux, Python 3.11, Docker and an NVIDIA GPU with the NVIDIA Container Toolkit.
+Linux, [uv](https://docs.astral.sh/uv/), Docker and an NVIDIA GPU with the NVIDIA Container Toolkit.
 
 ```bash
 git clone https://github.com/Elvin-yk/EvoAB.git && cd EvoAB
-python3.11 -m venv .venv && source .venv/bin/activate
-pip install -e '.[agent]'
+uv venv -p 3.11 && source .venv/bin/activate          # uv fetches Python 3.11 if missing
+uv pip install -e '.[agent]'
 
 export MY_API_KEY=...                                  # any OpenAI-compatible endpoint
 evoab models add-provider "My API" --base-url https://host/v1 --key-env MY_API_KEY
@@ -99,7 +99,7 @@ line by line, and `CARD.md`), and a recipe can enable any combination:
 Everything else is a recipe option over these three: a VLA policy as a tool
 ([`policy.yaml`](examples/recipes/policy.yaml)), programs kept across episodes
 as in RAX ([`code_iterate.yaml`](examples/recipes/code_iterate.yaml)), a
-four-tool baseline ([`clean.yaml`](examples/recipes/clean.yaml)), all three ways
+three-tool baseline ([`clean.yaml`](examples/recipes/clean.yaml)), all three ways
 in one session ([`all.yaml`](examples/recipes/all.yaml)), or several roles that
 delegate to each other. More reproductions are on the
 [method roadmap](https://github.com/Elvin-yk/EvoAB/issues/34).
@@ -127,7 +127,7 @@ Preparing each environment: [benchmarks](docs/benchmarks.md).
 Work is posted as issues on the [task board](https://github.com/Elvin-yk/EvoAB/issues/11);
 anyone can claim one. Decisions are collected in
 [#42](https://github.com/Elvin-yk/EvoAB/issues/42). Read [AGENTS.md](AGENTS.md),
-develop with `pip install -e '.[dev,agent]'`, and open pull requests against
+develop with `uv pip install -e '.[dev,agent]'`, and open pull requests against
 `main` that link their issue.
 
 ## License

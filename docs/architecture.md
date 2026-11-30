@@ -29,7 +29,7 @@ Two rules hold everywhere:
    `run_program`), and `action` (the model itself emits action chunks). Acting
    only through `action` is the stateless Direct loop; next to `tools` or `code`,
    the chunk is one more call in the agent's session. There is no fourth way.
-2. **Everything else is a tool.** Motion primitives (`move`, `grasp`), perception
+2. **Everything else is a tool.** Motion and gripper control (`move`), perception
    (`locate`) and **policies** are tools reached through `tools` or `code`; motion
    tools are not "direct control". A policy (a VLA, a world-action
    model, a scripted or learned controller) maps observations and an instruction
@@ -63,10 +63,11 @@ evoab/
 │   └── team/        roles and delegate_<role>
 ├── tools/       System 1: model-visible tools (gripper, scene, skills, episode, hybrid policy, @tool)
 ├── runtime/     scheduling, resource exclusion, background jobs, replanning
-├── envs/        System 0: one adapter per benchmark, plus
+├── envs/        Simulation benchmarks and shared episode integration
 │   ├── protocol/    the environment HTTP protocol (snapshots, receipts)
 │   ├── observation/ observation pipeline and ToolPackage proxy
 │   └── docker/      benchmark images (pull) and containers (start)
+├── embody/      physical robot adapters and vendor SDK bindings
 ├── servers/     user-run services: actor (VLA/WAM), perception (SAM3), session verifier
 ├── records/     artifacts, telemetry and events of a run
 ├── apps/        console, Studio, replay and the runs/benchmarks commands (workbench/)
@@ -104,7 +105,7 @@ checked against:
 
   | Module | Tools | Options |
   |---|---|---|
-  | `gripper` | `move`, `grasp`, `release`, `hold` | |
+  | `gripper` | `move`, `check_move_feasibility` where supported | Pose goals, grasp, release, hold, and kinematic checks |
   | `scene` | `view_env_state`, `capture_scene`, `locate` | `segmentation` (SAM3) |
   | `skills` | `list_skills`, `read_skill`, optional `write_skill` | `write` |
   | `episode` | `finish` | |
@@ -133,10 +134,24 @@ capability is tracked in [#12](https://github.com/Elvin-yk/EvoAB/issues/12).
 Environments are HTTP services (`envs/protocol/`, protocol v4). The
 environment owns native state, immutable snapshots, one primitive step at a time
 and execution receipts. Tools compose those steps into higher-level actions and
-check stopping conditions; there are no server-side `move` or `grasp` routes.
+check stopping conditions; the service exposes one primitive step per request.
 
 - **Snapshots** bind images, calibration and robot state; `locate` reads a
   snapshot, so it can run while the arm moves.
+- **Live state** is an optional adapter operation advertised as
+  `live_robot_state`. `GET /state` serializes the measurement with the episode's
+  execution lock. It leaves the snapshot store, action sequence and receipts intact.
+- **Pose path IK** is an optional adapter operation advertised as `pose_path_ik`.
+  The shared gripper tool generates nominal waypoints with the same interpolation,
+  profile and tolerances as stepwise `move`. `POST /pose-path-checks` binds those
+  waypoints to the measured start state and solves them under the execution
+  lock without advancing the environment or allocating an action receipt.
+  The service checks the start version, and the hardware adapter re-reads
+  the SDK to detect pose or joint drift between measurement and solving.
+- **Pose holds** use an explicit per-arm intent on the pose-step protocol.
+  The service resolves it from measured state, and the R1 Lite hardware
+  adapter resolves it from the same feedback used to check motion bounds
+  immediately before publishing the command.
 - **Receipts** settle every command. A lost acknowledgement is reconciled, never
   replayed. Model-request retries never authorize physical retries.
 - **Metadata** in the environment description adjusts shared tools without new
@@ -154,26 +169,39 @@ endpoint returns references to durable manifests and PNGs. The Session emits
 one `observation_sampled` event per camera group, including groups collected
 inside a multi-step command.
 
-After the trajectory writer closes and the native outcome is available, a
-configured Session writes its initial result with a pending verification
-request ID. It sends `POST /verification/jobs` with `request_id`,
-`native_outcome_path`, `trajectory_path` and `result_path`. The verifier
-serializes jobs through its FIFO worker. All three files belong to the same
-session within its shared runs root. The worker atomically updates only the
-`verification` field and replies with the request ID and completed status.
-Repeating the request with the same ID acknowledges the existing result.
+The Session records the environment's original verdict as a `native_outcome`
+event when it receives the finish response. It drains outstanding work and
+artifact writes, records `run_summary` and `SessionClosed`, and flushes and
+closes `trajectory.jsonl`. A session with sufficient evidence records a
+pending verification ID in the summary and posts `request_id` and
+`trajectory_path` to `/verification/jobs` after the file is closed.
+The verifier reads the execution records up to the seal, appends
+`verification_completed`, and acknowledges after persisting it. The trajectory
+is the source of the result and native outcome for new runs. Studio, replay,
+and the Python SDK can still read archives that used separate JSON files.
+Repeated requests with the same ID acknowledge the existing verdict.
 The stub records the four output fields and labels its response with its backend.
-For model-based verification the worker reads evidence from shared storage
-and sends selected event details and all archived camera views to the hosted
-model API configured by its preset. For multi-request episodes, each call sees
-the next image batch and cited observations from the preceding review. The
-worker writes the verdict after the last batch succeeds. It accepts a JSON verdict only when its event citations resolve
-to records presented to the model and it agrees with any native task verdict.
+
+The model receives the task and acceptance criteria, when available, plus the
+native outcome fields `task_success`, `score`, and `stop_reason`. The worker
+selects up to 32 `ToolCall`, `ToolResult`, `ToolExecution`, and `ErrorEvent`
+records across the episode up to `SessionClosed`. This includes `finish`
+records as candidates. The worker sends the sampled camera PNGs from shared
+storage in batches with their event sequence, native step, and camera labels.
+Each subsequent request also receives cited observations from the preceding
+review. The worker writes the verdict after the last batch succeeds. It accepts
+a JSON verdict only when its event citations resolve to records presented to
+the model and its result agrees with `native_outcome.task_success`.
 Model and response errors leave the request pending for retry.
-The client uses a bounded wait and leaves result-file ownership with the worker
+The client uses a bounded wait and leaves trajectory append ownership with the worker
 after submission.
 
 ## Scheduling
+
+The trajectory records the first tool queue snapshot and each subsequent change
+to the active queues. Snapshot timestamps and event IDs are excluded from this
+comparison. Persisted events retain their original event IDs, so the trajectory
+may contain gaps in `event_seq`.
 
 Each tool declares a policy: return mode (`immediate` or `background`) and
 placement (`exclusive` on a resource, or `parallel`). Physical actions,

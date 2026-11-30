@@ -87,7 +87,7 @@ class PromptContext:
     observation_profile: str = "none"
     # How the role acts: any of "tools" (calls), "code" (programs) and "action" (chunks).
     act: tuple[str, ...] = ("tools",)
-    # "compact" is the minimal four-tool baseline presentation.
+    # "compact" is the minimal baseline presentation.
     style: str = "full"
     # The first user message already carries a calibrated RGB observation.
     initial_observation: bool = False

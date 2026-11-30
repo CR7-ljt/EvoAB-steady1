@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Move review and merge automation for all changes to CodeRabbit Automatic
+  Approvals and Triage. Replace the two-approval rule with one approval for
+  the current revision and retire the EvoAB merge App workflow. The package
+  build and four installation checks remain required.
+
+- Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
+  an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
+
+- Automatic per-run token usage accounting: runs now record normalized `usage`
+  (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
+  `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
+  `trajectory.jsonl` (`run_summary`) and `RunResult.usage`, covering built-in
+  agent rounds, Direct action inferences, delegated roles, VLA chunk reviews,
+  and Observation ToolPackage VLM auto-prompting. Model-backed session
+  verification records its batch token usage in `verification_completed`.
+  `evoab runs list|show`, `evoab usage`, and Studio now report native agent
+  and mixed-mode runs accurately instead of zero.
+
+- R1 Lite hardware workspace bounds are optional per arm. Keep a configured
+  arm's section to enforce its existing XYZ limits. Remove its entire
+  `[workspace.left]` or `[workspace.right]` section to omit that limit.
+
+- R1 Lite simulation and configured hardware sessions expose the read-only
+  `check_move_feasibility` tool. To enable it on hardware, add the calibrated
+  URDF and SDK frame links under `[kinematics]` in the hardware TOML and restart
+  the service. The pose path protocol now takes the measured `start` state in
+  place of `expected_state_version`. Upgrade the EvoAB client and the prepared
+  environment service together.
+
+- Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
+  The environment has no `pip`; install into it with `uv pip`.
+
 ### No compatibility paths
 
 Old spellings and old record formats are no longer accepted; the replacements
@@ -9,8 +41,9 @@ already existed.
 
 - CLI: the underscore aliases `--env_url`, `--sam3_url`, `--action_model_url`
   and `--obs_pipeline` are removed; use the dashed flags. The hidden
-  `--deploy local` is removed: `evoab run` without `--env-url` already starts
-  its own environment. Studio and its command preview no longer pass it.
+  `--deploy local` is removed. To start a managed environment, omit
+  `--env-url` and unset `EVOAB_ENV_URL`. If set, the variable selects a
+  prepared environment. Studio clears it for managed launches.
 - `evoab doctor` no longer reports `EVOAB_API_KEY`, `EVOAB_PROVIDER_URL` or
   `EVOAB_ENV_URL`: models use presets, nothing reads a provider URL variable,
   and the environment URL is a developer path.

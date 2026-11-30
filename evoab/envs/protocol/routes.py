@@ -12,10 +12,13 @@ from .contracts import (
     GoalRegionRequest,
     CaptureRequest,
     FinishRequest,
+    PosePathCheckReply,
+    PosePathCheckRequest,
     PreviewRequest,
     ProtocolError,
     RequestIdentity,
     RequestRejected,
+    StateMeasurement,
     StepRequest,
 )
 from .service import EnvironmentService, ServiceError
@@ -107,6 +110,11 @@ def build_router(service: EnvironmentService | None = None, *,
     def record(current: Current, index: int = -1):
         return current.record(index)
 
+    @router.get("/state")
+    def measure_state(current: Current, response: Response) -> StateMeasurement:
+        response.headers["Cache-Control"] = "no-store"
+        return current.measure_state()
+
     @router.get("/artifacts/{artifact_id}")
     def artifact(artifact_id: str, current: Current):
         reference = current.artifacts.describe(artifact_id)
@@ -128,6 +136,11 @@ def build_router(service: EnvironmentService | None = None, *,
     @router.post("/previews")
     def preview(body: Envelope[PreviewRequest], current: Current):
         return current.preview(body.identity, body.payload)
+
+    @router.post("/pose-path-checks")
+    def check_pose_path(body: PosePathCheckRequest, current: Current, response: Response) -> PosePathCheckReply:
+        response.headers["Cache-Control"] = "no-store"
+        return current.check_pose_path(body)
 
     @router.post("/goal-regions")
     def goal_region(body: Envelope[GoalRegionRequest], current: Current):

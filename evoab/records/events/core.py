@@ -45,6 +45,16 @@ class SessionClosed(Event):
     failure_category: str | None = None
 
 
+@dataclass(kw_only=True)
+class NativeOutcome(Event):
+    outcome: dict[str, Any]
+
+
+@dataclass(kw_only=True)
+class RunSummary(Event):
+    summary: dict[str, Any]
+
+
 # Agent run events
 @dataclass
 class AgentRunStarted(Event):

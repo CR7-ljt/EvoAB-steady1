@@ -226,7 +226,7 @@ def apply_to_args(args: Any, compiled: CompiledRecipe, *, explicit: set[str] = f
     args.observation_profile = entry.observation_profile if entry.observation_profile != "none" \
         else execution.observation_profile
     if args.tool_style == "compact":
-        # The compact style is the four-tool baseline contract: completed results only.
+        # The compact style exposes completed results only.
         if execution.return_mode != "immediate":
             raise ValueError("the compact tool style requires execution.return_mode: immediate")
         if args.observation_profile != "none" or args.skill_writing or entry.act != ("tools",):

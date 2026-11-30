@@ -8,7 +8,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from evoab.records.artifacts.run import write_json_atomic
-from evoab.records.events.core import ObservationSampled
+from evoab.records.events.core import Event, NativeOutcome, ObservationSampled
 from evoab.envs.base import EpisodeOutcome
 from evoab.envs.composition import assemble_tools
 from evoab.envs.protocol.client import EnvironmentClient, EnvironmentRequestError
@@ -41,7 +41,7 @@ class Episode:
         self.recent_observations = []
         self._sample_cursor = 0
         self._sample_lock = threading.Lock()
-        self._emit_sample: Callable[[ObservationSampled], None] | None = None
+        self._emit_event: Callable[[Event], None] | None = None
         self.finished = False
         self.outcome = None
         self.finish_request = None
@@ -75,20 +75,19 @@ class Episode:
             return ToolOutput(success=False, error="Tool execution failed",
                               extra={"execution_uncertain": self.env.uncertain})
 
-    def bind_sample_events(self, emit: Callable[[ObservationSampled], None]) -> None:
-        if "sampled_image_index" in self.description.capabilities:
-            self._emit_sample = emit
-            self._sync_samples()
+    def bind_events(self, emit: Callable[[Event], None]) -> None:
+        self._emit_event = emit
+        self._sync_samples()
 
     def _sync_samples(self, count: int | None = None) -> None:
-        if self._emit_sample is None:
+        if self._emit_event is None or "sampled_image_index" not in self.description.capabilities:
             return
         with self._sample_lock:
             if count is not None and count <= self._sample_cursor:
                 return
             try:
                 for item in self.env.sampled_images(self._sample_cursor):
-                    self._emit_sample(ObservationSampled(**item))
+                    self._emit_event(ObservationSampled(**item))
                     self._sample_cursor += 1
                 self.storage_errors.pop("sample_index", None)
             except Exception as error:
@@ -156,18 +155,23 @@ class Episode:
         return self.outcome
 
     def _record_finish(self, result):
+        if self.finished:
+            return
         # A local write failure cannot undo the service's confirmed outcome.
         self.outcome = result["outcome"]
         self.finished = True
         self._sync_samples()
-        for name, value in (("finish_request.json", self.finish_request),
-                            ("native_outcome.json", self.outcome)):
+        if self._emit_event is not None:
             try:
-                write_json_atomic(self.output / name, value, ensure_ascii=True,
-                                  allow_nan=False, trailing_newline=True)
+                self._emit_event(NativeOutcome(outcome=self.outcome))
             except Exception as error:
-                self.storage_errors[name] = f"{type(error).__name__}: {error}"
-                logger.warning("Could not persist %s: %s", name, error)
+                self.storage_errors["native_outcome"] = str(error)
+        try:
+            write_json_atomic(self.output / "finish_request.json", self.finish_request, ensure_ascii=True,
+                              allow_nan=False, trailing_newline=True)
+        except Exception as error:
+            self.storage_errors["finish_request.json"] = f"{type(error).__name__}: {error}"
+            logger.warning("Could not persist finish_request.json: %s", error)
 
     def robot_resources(self):
         """Resolve declared robot references through the shared verified mirror."""
