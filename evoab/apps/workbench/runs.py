@@ -1,8 +1,10 @@
 """Read run directories: identity, status, outcome and model usage.
 
-Usage comes from the provider responses each run records under
-``codex_responses/exchange_*/response.body.gz`` (OpenAI-style ``usage``).
-Finished runs cache their totals in ``studio_usage.json``.
+Usage comes from the finalized ``run_summary`` in ``trajectory.jsonl`` when present,
+or is aggregated directly from run-local records (``agent/rounds.jsonl``,
+``direct/calls.jsonl``, delegated ``roles/*/``, reviewer archives and observation
+auto-prompt records). Archived legacy runs remain readable and cache their totals
+in ``studio_usage.json``.
 """
 
 from __future__ import annotations
@@ -20,10 +22,19 @@ from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench import jobs
 from evoab.records.artifacts.discovery import discover
 from evoab.records.artifacts.trajectory import read_run_records
+from evoab.records.artifacts.usage import (
+    add_usage,
+    collect_run_usage,
+    empty_usage,
+    has_native_primary_records,
+    has_native_usage_records,
+    normalize_usage,
+)
 
 #: An unfinalized run whose files changed this recently counts as running.
 RUNNING_WINDOW_S = 180
 USAGE_CACHE = "studio_usage.json"
+USAGE_CACHE_VERSION = 2
 #: Launch records and logs written by Studio under the runs root.
 STUDIO_DIR = ".studio"
 # Existing Studio logs record the replay command emitted by their version of the monitor.
@@ -53,32 +64,8 @@ def _usage_from_body(raw: str) -> dict[str, Any] | None:
     return usage
 
 
-def collect_usage(run_dir: Path) -> dict[str, int]:
-    """Sum token usage over every recorded provider exchange of one run."""
-    totals = {
-        "requests": 0,
-        "input_tokens": 0,
-        "cached_input_tokens": 0,
-        "output_tokens": 0,
-        "reasoning_tokens": 0,
-        "total_tokens": 0,
-    }
-    # Direct policies record every attempt's usage with the inference.
-    calls = run_dir / "direct" / "calls.jsonl"
-    if calls.is_file():
-        for line in calls.read_text(encoding="utf-8").splitlines():
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            for attempt in record.get("attempts", []):
-                usage = attempt.get("usage") or {}
-                totals["requests"] += 1
-                totals["input_tokens"] += int(usage.get("input_tokens") or 0)
-                totals["output_tokens"] += int(usage.get("output_tokens") or 0)
-                totals["cached_input_tokens"] += int(usage.get("cached_input_tokens") or 0)
-                totals["total_tokens"] += int(usage.get("total_tokens") or 0)
-        return totals
+def _collect_legacy_primary_usage(run_dir: Path) -> dict[str, int]:
+    totals = empty_usage()
     q0_metas = sorted(run_dir.glob("q0/sessions/*/api/*/attempt_*/meta.json"))
     if q0_metas:
         for meta_path in q0_metas:
@@ -86,29 +73,7 @@ def collect_usage(run_dir: Path) -> dict[str, int]:
             usage = (meta or {}).get("usage")
             if not isinstance(usage, dict) or not usage:
                 continue
-            totals["requests"] += 1
-            prompt = usage.get("input_tokens", usage.get("prompt_tokens", 0)) or 0
-            completion = usage.get("output_tokens", usage.get("completion_tokens", 0)) or 0
-            prompt_details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
-            completion_details = usage.get("output_tokens_details") or usage.get("completion_tokens_details") or {}
-            cached = (
-                prompt_details.get("cached_tokens")
-                or usage.get("cached_input_tokens")
-                or usage.get("cache_read_input_tokens")
-                or usage.get("cache_read_tokens")
-                or 0
-            )
-            reasoning = (
-                completion_details.get("reasoning_tokens")
-                or usage.get("reasoning_tokens")
-                or usage.get("thinking_tokens")
-                or 0
-            )
-            totals["input_tokens"] += int(prompt)
-            totals["output_tokens"] += int(completion)
-            totals["cached_input_tokens"] += int(cached)
-            totals["reasoning_tokens"] += int(reasoning)
-            totals["total_tokens"] += int(usage.get("total_tokens") or int(prompt) + int(completion))
+            add_usage(totals, usage, requests=1)
         return totals
     for body in sorted(run_dir.glob("*_responses/exchange_*/response.body.gz")):
         totals["requests"] += 1
@@ -118,28 +83,36 @@ def collect_usage(run_dir: Path) -> dict[str, int]:
             continue
         if not usage:
             continue
-        prompt = usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0
-        completion = usage.get("completion_tokens", usage.get("output_tokens", 0)) or 0
-        prompt_details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
-        completion_details = usage.get("completion_tokens_details") or usage.get("output_tokens_details") or {}
-        totals["input_tokens"] += int(prompt)
-        totals["output_tokens"] += int(completion)
-        totals["cached_input_tokens"] += int(prompt_details.get("cached_tokens") or 0)
-        totals["reasoning_tokens"] += int(completion_details.get("reasoning_tokens") or 0)
-        totals["total_tokens"] += int(usage.get("total_tokens") or prompt + completion)
+        add_usage(totals, usage, requests=0)
     return totals
 
 
-def _usage(run_dir: Path, finished: bool) -> dict[str, int]:
+def collect_usage(run_dir: Path) -> dict[str, int]:
+    """Sum token usage over every recorded model call of one run."""
+    totals, by_source = collect_run_usage(run_dir)
+    if "agent" not in by_source and "direct" not in by_source and not has_native_primary_records(run_dir):
+        legacy = _collect_legacy_primary_usage(run_dir)
+        if legacy["requests"]:
+            add_usage(totals, legacy, requests=legacy["requests"])
+    return totals
+
+
+def _usage(run_dir: Path, finished: bool, result: dict[str, Any] | None = None) -> dict[str, int]:
+    if finished and isinstance((result or {}).get("usage"), dict) and "requests" in result["usage"]:
+        return normalize_usage(result["usage"])
     cache = run_dir / USAGE_CACHE
     if finished:
         cached = _read_json(cache)
-        if cached is not None:
-            return cached
+        if (
+            cached is not None
+            and cached.get("schema_version") == USAGE_CACHE_VERSION
+            and (cached.get("requests") or not has_native_usage_records(run_dir))
+        ):
+            return normalize_usage(cached)
     usage = collect_usage(run_dir)
     if finished:
         try:
-            cache.write_text(json.dumps(usage), encoding="utf-8")
+            cache.write_text(json.dumps({"schema_version": USAGE_CACHE_VERSION, **usage}), encoding="utf-8")
         except OSError:
             pass
     return usage
@@ -147,7 +120,7 @@ def _usage(run_dir: Path, finished: bool) -> dict[str, int]:
 
 def _last_change(run_dir: Path) -> float:
     latest = run_dir.stat().st_mtime
-    for name in ("trajectory.jsonl", "monitor_frames.jsonl", "service.log"):
+    for name in ("trajectory.jsonl", "monitor_frames.jsonl", "service.log", "agent/rounds.jsonl", "direct/calls.jsonl"):
         try:
             latest = max(latest, (run_dir / name).stat().st_mtime)
         except OSError:
@@ -272,7 +245,7 @@ def summarize_run(
         "error": (result or {}).get("error") or (
             supervisor.get("error") if supervisor.get("state") == "evaluator_failed" else None
         ) or launch.get("error"),
-        "usage": _usage(run_dir, finished),
+        "usage": _usage(run_dir, finished, result),
     }
 
 

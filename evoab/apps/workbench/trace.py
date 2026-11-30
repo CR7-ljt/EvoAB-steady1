@@ -278,7 +278,7 @@ def _usage(meta: dict[str, Any]) -> dict[str, int]:
         "input": int(inp),
         "cached": int(inp_d.get("cached_tokens") or usage.get("cached_input_tokens") or 0),
         "output": int(out),
-        "reasoning": int(out_d.get("reasoning_tokens") or 0),
+        "reasoning": int(out_d.get("reasoning_tokens") or usage.get("reasoning_tokens") or usage.get("thinking_tokens") or 0),
         "total": int(usage.get("total_tokens") or inp + out),
     }
 

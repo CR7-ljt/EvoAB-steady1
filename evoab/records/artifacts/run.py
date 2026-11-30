@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 from uuid import uuid4
 
+from evoab.records.artifacts.usage import empty_usage, normalize_usage
+
+
 def build_run_result(
     args,
     *,
@@ -15,6 +18,8 @@ def build_run_result(
     outcome,
     storage_errors=None,
     artifact_storage=None,
+    usage=None,
+    usage_by_source=None,
 ) -> dict:
     """Combine the episode outcome, agent result and persistence status into a run record."""
     from evoab.config import public_config
@@ -62,7 +67,10 @@ def build_run_result(
         "error": error_msg or (agent_result.error if agent_result else None),
         "agent_message": agent_result.message[:1000] if agent_result and agent_result.message else None,
         "provider_log_path": agent_result.provider_log_path if agent_result else None,
+        "usage": normalize_usage(usage) if usage is not None else empty_usage(),
     }
+    if usage_by_source:
+        record["usage_by_source"] = {name: normalize_usage(bucket) for name, bucket in usage_by_source.items()}
     errors = dict(storage_errors or {})
     if artifact_storage is not None:
         record["artifact_layout_version"] = 1

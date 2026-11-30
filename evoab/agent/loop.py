@@ -19,6 +19,7 @@ from typing import Any
 
 from evoab.agent.contracts import AgentLaunch, AgentResult
 from evoab.agent.models.probe import probe_native_preset
+from evoab.records.artifacts.usage import collect_rounds_usage, normalize_usage, sum_usages
 
 
 def _consolidator(workspace: Path, registry):
@@ -83,7 +84,8 @@ class NativeAgent:
             error=outcome.error, stop_reason=outcome.stop_reason, turns_used=outcome.calls,
             provider_error=outcome.error if outcome.stop_reason == "provider_error" else None,
             tool_calls=outcome.calls, steps_used=outcome.steps, elapsed_s=time.time() - started,
-            trace_format="direct")
+            trace_format="direct",
+            usage=normalize_usage(outcome.usage, requests=outcome.usage.get("requests", 0)))
 
     def run(self, *, prompt, task: str, toolkit, executor, max_turns: int = 50, event_bus=None,
             session_dir: Path | None = None) -> AgentResult:
@@ -135,12 +137,14 @@ class NativeAgent:
             outcome = client._loop.run_until_complete(go())
         finally:
             client.close()
+        round_usages = getattr(outcome, "round_usages", None) or ()
+        usage = sum_usages(round_usages, requests_per_item=1) if round_usages else collect_rounds_usage(hook.path)
         return AgentResult(
             success=outcome.error is None, message=outcome.final_content or "", error=outcome.error,
             stop_reason=None if outcome.stop_reason == "completed" else outcome.stop_reason,
             turns_used=len(outcome.round_usages), tool_calls=len(outcome.tools_used),
             steps_used=len(outcome.round_usages) + len(outcome.tools_used), elapsed_s=time.time() - started,
-            trace_format="native")
+            trace_format="native", usage=usage)
 
 
 def agent_launch(name: str) -> AgentLaunch | None:

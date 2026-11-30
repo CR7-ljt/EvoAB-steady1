@@ -50,6 +50,7 @@ class AgentResult:
     provider_log_path: str | None = None
     trace_format: str | None = None
     traceback: str | None = None
+    usage: dict[str, int] | None = None
 
 
 class AgentInterrupted(KeyboardInterrupt):

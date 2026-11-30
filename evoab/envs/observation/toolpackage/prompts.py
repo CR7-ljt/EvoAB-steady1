@@ -5,10 +5,12 @@ import base64
 import json
 import os
 import re
+import time
 from typing import Any
 
 import httpx
 
+from evoab.records.artifacts.usage import empty_usage, normalize_usage
 from evoab.records.telemetry.logging import get_logger
 
 from .config import AutoPromptConfig, TargetConfig, TargetsConfig
@@ -92,13 +94,21 @@ def extract_prompts_by_rule(instruction: str, *, max_targets: int = 6) -> list[T
     return targets
 
 
+class _VLMPromptParseError(ValueError):
+    """Raised when an HTTP 200 VLM response returns malformed target JSON after spending tokens."""
+
+    def __init__(self, message: str, usage_meta: dict[str, Any]):
+        super().__init__(message)
+        self.usage_meta = usage_meta
+
+
 def extract_prompts_by_vlm(
     instruction: str,
     config: AutoPromptConfig,
     *,
     first_frame_png: bytes | None = None,
-) -> list[TargetSpec]:
-    """Call an OpenAI-compatible VLM/LLM once at episode start to extract object prompts."""
+) -> tuple[list[TargetSpec], dict[str, Any]]:
+    """Call an OpenAI-compatible VLM/LLM once at episode start and return ``(targets, usage_meta)``."""
     if not config.vlm_base_url or not config.vlm_model:
         raise ValueError("VLM prompt extraction requires vlm_base_url and vlm_model")
     api_key = os.environ.get(config.vlm_api_key_env, "")
@@ -133,6 +143,7 @@ def extract_prompts_by_vlm(
             {"role": "user", "content": user_content},
         ],
     }
+    started = time.monotonic()
     response = httpx.post(
         url,
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -140,11 +151,27 @@ def extract_prompts_by_vlm(
         timeout=config.vlm_timeout_s,
     )
     response.raise_for_status()
-    content = response.json()["choices"][0]["message"]["content"]
-    parsed = _parse_json_object(content)
-    items = parsed.get("targets") if isinstance(parsed, dict) else None
-    if not isinstance(items, list):
-        raise ValueError("VLM response missing 'targets' list")
+    body = response.json()
+    raw_usage = body.get("usage") if isinstance(body, dict) else None
+    try:
+        usage_counts = normalize_usage(raw_usage, requests=1)
+    except Exception:  # noqa: BLE001 - malformed usage fields must not discard extracted targets
+        usage_counts = normalize_usage(None, requests=1)
+    meta: dict[str, Any] = {
+        "strategy": "vlm",
+        "model": config.vlm_model,
+        "elapsed_s": round(time.monotonic() - started, 3),
+        **usage_counts,
+    }
+    try:
+        content = body["choices"][0]["message"]["content"]
+        parsed = _parse_json_object(content)
+        items = parsed.get("targets") if isinstance(parsed, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("VLM response missing 'targets' list")
+    except Exception as error:
+        raise _VLMPromptParseError(str(error), meta) from error
+
     seen: set[str] = set()
     result: list[TargetSpec] = []
     for item in items:
@@ -162,7 +189,7 @@ def extract_prompts_by_vlm(
         result.append(TargetSpec(label=label, prompt=prompt, source="auto_vlm"))
         if len(result) >= config.max_targets:
             break
-    return result
+    return result, meta
 
 
 def _parse_json_object(text: str) -> Any:
@@ -187,6 +214,68 @@ def _from_config(items: list[TargetConfig], *, source: str) -> list[TargetSpec]:
     ]
 
 
+def resolve_targets_with_metadata(
+    *,
+    task: str,
+    instruction: str,
+    targets_config: TargetsConfig,
+    auto_prompt: AutoPromptConfig,
+    first_frame_png: bytes | None = None,
+) -> tuple[tuple[TargetSpec, ...], dict[str, Any]]:
+    """Resolve episode target prompts and return ``(targets, prompt_usage_metadata)``."""
+    if task and task in targets_config.by_task and targets_config.by_task[task]:
+        return tuple(_from_config(targets_config.by_task[task], source=f"task_config:{task}")), {
+            "strategy": "task_config", **empty_usage(),
+        }
+    # Also match normalized task basename (e.g. "suite/task_name" -> "task_name").
+    short_task = task.rsplit("/", 1)[-1] if task else ""
+    if short_task and short_task in targets_config.by_task and targets_config.by_task[short_task]:
+        return tuple(_from_config(targets_config.by_task[short_task], source=f"task_config:{short_task}")), {
+            "strategy": "task_config", **empty_usage(),
+        }
+    if targets_config.default:
+        return tuple(_from_config(targets_config.default, source="default_config")), {
+            "strategy": "default_config", **empty_usage(),
+        }
+    if not auto_prompt.enabled:
+        return (), {"strategy": "disabled", **empty_usage()}
+
+    spent_vlm_meta: dict[str, Any] | None = None
+    if auto_prompt.strategy in ("vlm", "hybrid"):
+        has_vlm = bool(
+            auto_prompt.vlm_base_url
+            and auto_prompt.vlm_model
+            and os.environ.get(auto_prompt.vlm_api_key_env)
+        )
+        if has_vlm:
+            try:
+                extracted, meta = extract_prompts_by_vlm(
+                    instruction, auto_prompt, first_frame_png=first_frame_png
+                )
+                if extracted:
+                    return tuple(extracted), meta
+                spent_vlm_meta = meta
+            except Exception as error:
+                if auto_prompt.strategy == "vlm":
+                    raise
+                if isinstance(error, _VLMPromptParseError):
+                    spent_vlm_meta = error.usage_meta
+                logger.warning("VLM auto-prompt failed, falling back to rule extractor: %s", error)
+        elif auto_prompt.strategy == "vlm":
+            raise ValueError(
+                "auto_prompt.strategy='vlm' requires vlm_base_url, vlm_model and credential env "
+                f"{auto_prompt.vlm_api_key_env}"
+            )
+
+    fallback_text = instruction or short_task.replace("_", " ")
+    fallback_meta = (
+        {**spent_vlm_meta, "strategy": "hybrid_rule_fallback"}
+        if spent_vlm_meta is not None
+        else {"strategy": "rule", **empty_usage()}
+    )
+    return tuple(extract_prompts_by_rule(fallback_text, max_targets=auto_prompt.max_targets)), fallback_meta
+
+
 def resolve_targets(
     *,
     task: str,
@@ -196,37 +285,11 @@ def resolve_targets(
     first_frame_png: bytes | None = None,
 ) -> tuple[TargetSpec, ...]:
     """Resolve episode target prompts: explicit task config -> default -> VLM/rule auto-extraction."""
-    if task and task in targets_config.by_task and targets_config.by_task[task]:
-        return tuple(_from_config(targets_config.by_task[task], source=f"task_config:{task}"))
-    # Also match normalized task basename (e.g. "suite/task_name" -> "task_name").
-    short_task = task.rsplit("/", 1)[-1] if task else ""
-    if short_task and short_task in targets_config.by_task and targets_config.by_task[short_task]:
-        return tuple(_from_config(targets_config.by_task[short_task], source=f"task_config:{short_task}"))
-    if targets_config.default:
-        return tuple(_from_config(targets_config.default, source="default_config"))
-    if not auto_prompt.enabled:
-        return ()
-
-    if auto_prompt.strategy in ("vlm", "hybrid"):
-        has_vlm = bool(
-            auto_prompt.vlm_base_url
-            and auto_prompt.vlm_model
-            and os.environ.get(auto_prompt.vlm_api_key_env)
-        )
-        if has_vlm:
-            try:
-                extracted = extract_prompts_by_vlm(instruction, auto_prompt, first_frame_png=first_frame_png)
-                if extracted:
-                    return tuple(extracted)
-            except Exception as error:
-                if auto_prompt.strategy == "vlm":
-                    raise
-                logger.warning("VLM auto-prompt failed, falling back to rule extractor: %s", error)
-        elif auto_prompt.strategy == "vlm":
-            raise ValueError(
-                "auto_prompt.strategy='vlm' requires vlm_base_url, vlm_model and credential env "
-                f"{auto_prompt.vlm_api_key_env}"
-            )
-
-    fallback_text = instruction or short_task.replace("_", " ")
-    return tuple(extract_prompts_by_rule(fallback_text, max_targets=auto_prompt.max_targets))
+    targets, _ = resolve_targets_with_metadata(
+        task=task,
+        instruction=instruction,
+        targets_config=targets_config,
+        auto_prompt=auto_prompt,
+        first_frame_png=first_frame_png,
+    )
+    return targets

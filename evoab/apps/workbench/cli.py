@@ -71,8 +71,10 @@ def _runs_show(bench, args) -> None:
             print(f"{key:18} {run[key]}")
     print(f"{'started':18} {_when(run.get('started_at'))}")
     usage = run.get("usage") or {}
+    reasoning = f", {_tokens(usage.get('reasoning_tokens'))} reasoning" if usage.get("reasoning_tokens") else ""
     print(f"{'usage':18} {usage.get('requests', 0)} requests, {_tokens(usage.get('input_tokens'))} in "
-          f"({_tokens(usage.get('cached_input_tokens'))} cached), {_tokens(usage.get('output_tokens'))} out")
+          f"({_tokens(usage.get('cached_input_tokens'))} cached), {_tokens(usage.get('output_tokens'))} out"
+          f"{reasoning}, {_tokens(usage.get('total_tokens'))} total")
 
 
 def _runs_trace(bench, args) -> None:

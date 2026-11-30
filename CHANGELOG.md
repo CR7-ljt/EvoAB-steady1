@@ -20,6 +20,16 @@
   Studio history and
   `evoab runs list` now include nested experiment directories under the runs root.
 
+- Automatic per-run token usage accounting: runs now record normalized `usage`
+  (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
+  `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
+  `trajectory.jsonl` (`run_summary`) and `RunResult.usage`, covering built-in
+  agent rounds, Direct action inferences, delegated roles, VLA chunk reviews,
+  and Observation ToolPackage VLM auto-prompting. Model-backed session
+  verification records its batch token usage in `verification_completed`.
+  `evoab runs list|show`, `evoab usage`, and Studio now report native agent
+  and mixed-mode runs accurately instead of zero.
+
 - R1 Lite simulation and configured hardware sessions expose the read-only
   `check_move_feasibility` tool. To enable it on hardware, add the calibrated
   URDF and SDK frame links under `[kinematics]` in the hardware TOML and restart
