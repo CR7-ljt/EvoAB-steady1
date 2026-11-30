@@ -23,7 +23,7 @@ class RosProcess:
     def __init__(self, python: Path, config: HardwareConfig, *, motion: bool):
         command = [
             str(python), str(Path(__file__).with_name("ros2_worker.py")),
-            "--scene-topic", config.scene_topic, "--period", str(config.control_period_s),
+            "--camera-topics", json.dumps(config.camera_topics), "--period", str(config.control_period_s),
             "--timeout", str(config.feedback_timeout_s), "--max-age", str(config.feedback_max_age_s),
         ]
         if motion:
@@ -82,7 +82,7 @@ def main():
     parser.add_argument("--hardware-config", type=Path, required=True)
     parser.add_argument("--ros-python", type=Path, default=Path("/usr/bin/python3"))
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--probe", action="store_true", help="Read SDK state and scene camera and exit")
+    mode.add_argument("--probe", action="store_true", help="Read SDK state and configured cameras and exit")
     mode.add_argument("--enable-motion", action="store_true", help="Serve a supervised hardware episode")
     parser.add_argument("--task", default="tabletop_manipulation")
     parser.add_argument("--instruction")
@@ -111,7 +111,8 @@ def main():
         adapter = factory()
         try:
             snapshot = adapter.capture()
-            print(json.dumps({"state": snapshot.state, "scene_shape": snapshot.cameras["scene"].rgb.shape}))
+            print(json.dumps({"state": snapshot.state, "camera_shapes": {
+                name: frame.rgb.shape for name, frame in snapshot.cameras.items()}}))
         finally:
             adapter.close()
         return

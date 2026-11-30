@@ -146,11 +146,13 @@ Its task outcome is unverified unless a matching evaluation is available.
 
 The [R1 Lite MuJoCo adapter](../evoab/embody/r1_lite/mujoco_sim.py) serves a
 prepared episode for the robot’s `mujoco` backend. It uses Galaxea's R1 Lite
-URDF and meshes and fixes the base and torso. Both backends publish a single
-left-head RGB view, each arm’s six joint angles, end-effector pose in its
-declared control frame, and measured gripper opening. The simulator mounts its
-camera on the URDF’s left optical link and uses the nominal platform camera
-field of view ([Galaxea hardware specifications](https://docs.galaxea-ai.com/Guide/R1Lite/R1Lite_Hardware_Introduction/)).
+URDF and meshes and fixes the base and torso. The simulator publishes three RGB
+views: `scene` from the left head camera and `left_wrist` and `right_wrist` from
+the D405 mounts. The cameras use the nominal head and wrist fields of view
+([Galaxea hardware specifications](https://docs.galaxea-ai.com/Guide/R1Lite/R1Lite_Hardware_Introduction/)).
+An unfiltered capture returns all three. A move returns the head view and the
+participating arm's wrist view. Both backends report each arm's six joint
+angles, end-effector pose in its declared control frame, and measured opening.
 It models the end-effector at each gripper link. Real pose coordinates come
 from the SDK in the frame verified for that installation. Both accept native
 pose, hold and gripper commands. Neither publishes depth, camera calibration
@@ -194,8 +196,8 @@ the RGB observations and reports native `task_success: true`.
 ### Galaxea R1 Lite hardware
 
 The [R1 Lite hardware adapter](../evoab/embody/r1_lite/adapter.py) uses Galaxea's
-ROS 2 Humble pose controller, arm and gripper feedback, and a compressed RGB
-camera. In a prepared episode, the EvoAB `move` tool controls arm pose and
+ROS 2 Humble pose controller, arm and gripper feedback, and compressed RGB
+cameras. In a prepared episode, the EvoAB `move` tool controls arm pose and
 supports grasping, releasing, and holding in place. It uses the
 SDK's end-effector origin in one fixed control frame. Keep the torso and
 chassis fixed. See Galaxea's [motion control interface](https://docs.galaxea-dynamics.com/R1Lite/en/docs/2026/software_interface/r1lite_motion_control/)
@@ -214,8 +216,16 @@ Create a TOML file with the installed `sdk_version`, fixed `frame_id`, and
 `lower_m` and `upper_m` XYZ arrays measured for that arm's clear tabletop
 work area. Set `feedback_frame_id` if the SDK uses a different header label
 for that **same** frame, including an empty label when the frame has been
-verified separately. Override `scene_topic` if the compressed head RGB
-topic differs on the installed SDK. Run a read-only probe first.
+verified separately. Override `scene_topic` if the compressed head RGB topic
+differs on the installed SDK. For installed wrist cameras, add their RGB topics
+under `[wrist_topics]`. Omit sides without a camera. Run the read-only probe
+to check that the configured views and the robot state arrive together.
+
+```toml
+[wrist_topics]
+left = "/hdas/camera_wrist_left/color/image_raw/compressed"
+right = "/hdas/camera_wrist_right/color/image_raw/compressed"
+```
 
 To expose `check_move_feasibility` during a hardware episode, install MuJoCo in
 the EvoAB environment with `uv pip install mujoco==3.3.7` and add the

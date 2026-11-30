@@ -12,7 +12,10 @@
   Existing run archives remain readable. Completed simulations now have a Studio
   single camera area for the event timeline and saved recordings. The R1 Lite
   simulator now uses the SDK pose-control interface, joint and gripper feedback,
-  and head RGB. Use pose commands in the declared control frame for both backends.
+  and head and wrist RGB. MuJoCo captures `scene`, `left_wrist`, and `right_wrist`
+  by default. Hardware exposes the installed wrists configured in `[wrist_topics]`.
+  Hardware probe consumers read the per-camera `camera_shapes` map in place of
+  `scene_shape`. Use pose commands in the declared control frame for both backends.
   Use `--pose-path-ik` to match hardware that enables the optional read-only IK check.
   Studio history and
   `evoab runs list` now include nested experiment directories under the runs root.

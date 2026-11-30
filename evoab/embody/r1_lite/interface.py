@@ -1,6 +1,7 @@
 """Control and observation contracts of the Galaxea SDK pose bridge."""
 
 import math
+from collections.abc import Collection
 
 from evoab.envs.protocol.contracts import (
     ActionCommand, ArmCommand, ArmControlCapabilities, ArmDescription, CameraDescription,
@@ -8,6 +9,7 @@ from evoab.envs.protocol.contracts import (
 )
 
 ARMS = ("left", "right")
+RGB_CAMERAS = ("scene", "left_wrist", "right_wrist")
 CONTROL_PERIOD_S = 0.1
 MAX_STEP_M = 0.025
 MAX_STEP_RAD = 0.15
@@ -33,8 +35,17 @@ def validate_path_start(start: EnvironmentState, measured: EnvironmentState) -> 
             raise RequestRejected(f"The {side} arm moved since the pose path start was measured")
 
 
+def select_cameras(description: EnvironmentDescription, requested: list[str] | None) -> list[str]:
+    available = [camera.name for camera in description.cameras]
+    if requested is None:
+        return available
+    if not requested or len(set(requested)) != len(requested) or not set(requested) <= set(available):
+        raise RequestRejected(f"Select distinct cameras from {', '.join(available)}")
+    return requested
+
+
 def robot_description(*, frame: str, period_s: float, max_steps: int, max_step_m: float,
-                      max_step_rad: float, physical_hardware: bool) -> EnvironmentDescription:
+                      max_step_rad: float, physical_hardware: bool, cameras: Collection[str]) -> EnvironmentDescription:
     # The planner uses the same bounds as the hardware adapter for individual waypoints.
     radius = max(0.1, max_step_m / max_step_rad)
     return EnvironmentDescription(
@@ -49,7 +60,9 @@ def robot_description(*, frame: str, period_s: float, max_steps: int, max_step_m
             )
             for side in ARMS
         ],
-        cameras=[CameraDescription(name="scene", has_depth=False, has_calibration=False)],
+        cameras=[CameraDescription(name=name, role="scene" if name == "scene" else "wrist",
+                                   has_depth=False, has_calibration=False)
+                 for name in RGB_CAMERAS if name in cameras],
         control_frequency_hz=1 / period_s,
         max_episode_steps=max_steps,
         metadata={

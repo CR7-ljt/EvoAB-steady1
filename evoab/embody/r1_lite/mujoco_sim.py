@@ -17,8 +17,8 @@ from evoab.envs.protocol.contracts import (
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 from evoab.embody.r1_lite import MUJOCO
 from evoab.embody.r1_lite.interface import (
-    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, arm_joints, robot_description, validate_pose_commands,
-    validate_path_start, within_pose_step,
+    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, RGB_CAMERAS, arm_joints, robot_description,
+    select_cameras, validate_path_start, validate_pose_commands, within_pose_step,
 )
 from evoab.embody.r1_lite.kinematics import KinematicArm, PosePathIK
 from evoab.envs.simulation import serve_episode, server_parser, source_root
@@ -26,7 +26,6 @@ from evoab.envs.simulation import serve_episode, server_parser, source_root
 GALAXEA_REVISION = "abe7f5161eeaa150e6eaffdf443af5df7f23f356"
 TASK = "stack_blocks"
 INSTRUCTION = "Stack the red block on top of the blue block and release it."
-CAMERA = "scene"
 CAMERA_WIDTH, CAMERA_HEIGHT = 1280, 720
 SUBSTEPS = 50
 TABLE_HEIGHT = 0.79
@@ -62,6 +61,8 @@ def build_model(asset_dir: Path, seed: int) -> mujoco.MjModel:
     if world is None:
         raise ValueError("The converted R1 Lite model is missing its worldbody")
     world.insert(0, ET.Element("light", pos="0 0 2.5", diffuse="0.8 0.8 0.8"))
+    ET.SubElement(world, "light", directional="true", pos="1 -0.8 1.9", dir="-0.45 0.5 -1",
+                  ambient="0.08 0.08 0.08", diffuse="0.25 0.25 0.25", specular="0 0 0", castshadow="false")
     ET.SubElement(world, "geom", name="floor", type="plane", size="2 2 0.1", pos="0 0 -0.1",
                   rgba="0.25 0.27 0.30 1")
     ET.SubElement(world, "geom", name="table", type="box", size="0.26 0.38 0.025",
@@ -77,9 +78,10 @@ def build_model(asset_dir: Path, seed: int) -> mujoco.MjModel:
 
     bodies = {body.attrib["name"]: body for body in world.iter("body")}
     # The URDF camera link uses optical axes. MuJoCo cameras look along -Z with +Y up.
-    ET.SubElement(bodies["camera_head_left_link"], "camera", name=CAMERA, quat="0 1 0 0", fovy="116")
+    ET.SubElement(bodies["camera_head_left_link"], "camera", name="scene", quat="0 1 0 0", fovy="116")
     actuators = ET.SubElement(scene, "actuator")
     for side in ARMS:
+        ET.SubElement(bodies[f"{side}_D405_link"], "camera", name=f"{side}_wrist", quat="0 1 0 0", fovy="58")
         fingers = finger_joints(side)
         ET.SubElement(bodies[f"{side}_gripper_link"], "site", name=f"{side}_grasp",
                       pos="0 0 0", size="0.004", rgba="0 0 0 0")
@@ -141,7 +143,7 @@ class R1Lite:
         mujoco.mj_forward(self.model, self.data)
         self.description = robot_description(
             frame="base_link", period_s=CONTROL_PERIOD_S, max_steps=max_steps,
-            max_step_m=MAX_STEP_M, max_step_rad=MAX_STEP_RAD, physical_hardware=False,
+            max_step_m=MAX_STEP_M, max_step_rad=MAX_STEP_RAD, physical_hardware=False, cameras=RGB_CAMERAS,
         )
         self.description.metadata.update(robot=MUJOCO.robot, backend=MUJOCO.backend, observation_source="mujoco")
 
@@ -236,15 +238,16 @@ class R1Lite:
         raise RequestRejected("Joint previews are unavailable")
 
     def capture(self, cameras=None, *, high_resolution=False) -> CapturedObservation:
-        if cameras is not None and cameras != [CAMERA]:
-            raise RequestRejected(f"Select the {CAMERA} camera")
+        names = select_cameras(self.description, cameras)
         if self.renderer is None:
             self.renderer = mujoco.Renderer(self.model, height=CAMERA_HEIGHT, width=CAMERA_WIDTH)
-        self.renderer.update_scene(self.data, camera=CAMERA)
-        rgb = self.renderer.render()
+        frames = {}
+        for name in names:
+            self.renderer.update_scene(self.data, camera=name)
+            frames[name] = CameraFrame(self.renderer.render())
         state = self.read_state()
         return CapturedObservation(self.episode_id, self.steps, time.time(), state.model_dump(mode="json"),
-                                   {CAMERA: CameraFrame(rgb)}, terminated=self.success,
+                                   frames, terminated=self.success,
                                    truncated=self.steps >= self.max_steps and not self.success)
 
     def finish(self, reason: str, status: str | None = None) -> dict:

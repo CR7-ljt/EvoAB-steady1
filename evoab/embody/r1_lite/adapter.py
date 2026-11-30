@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from .kinematics import PosePathIK
 
 from .interface import (
-    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, robot_description, validate_pose_commands,
+    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, robot_description, select_cameras, validate_pose_commands,
     validate_path_start, within_pose_step,
 )
 
@@ -79,6 +79,7 @@ class HardwareConfig(BaseModel):
     # Set to an empty string when the SDK omits the frame ID and the operator has verified its frame.
     feedback_frame_id: str | None = None
     scene_topic: str = "/hdas/camera_head/left_raw/image_raw_color/compressed"
+    wrist_topics: dict[Literal["left", "right"], str] = Field(default_factory=dict)
     workspace: dict[Literal["left", "right"], Workspace]
     kinematics: KinematicsConfig | None = None
     control_period_s: float = Field(default=CONTROL_PERIOD_S, ge=0.05, le=1, allow_inf_nan=False)
@@ -94,9 +95,14 @@ class HardwareConfig(BaseModel):
             raise ValueError("Configure a measured workspace for each arm")
         if self.feedback_timeout_s <= self.control_period_s:
             raise ValueError("The feedback timeout must exceed the control period")
-        if not self.scene_topic.startswith("/") or not self.scene_topic.endswith("/compressed"):
-            raise ValueError("Use the absolute topic of a ROS CompressedImage scene camera")
+        topics = list(self.camera_topics.values())
+        if len(set(topics)) != len(topics) or any(not t.startswith("/") or not t.endswith("/compressed") for t in topics):
+            raise ValueError("Use a distinct absolute ROS CompressedImage topic for each camera")
         return self
+
+    @property
+    def camera_topics(self) -> dict[str, str]:
+        return {"scene": self.scene_topic, **{f"{side}_wrist": topic for side, topic in self.wrist_topics.items()}}
 
 
 class RobotState(BaseModel):
@@ -113,7 +119,7 @@ class Feedback(BaseModel):
     model_config = ConfigDict(extra="forbid")
     arms: dict[Literal["left", "right"], RobotState]
     captured_at: FiniteFloat = Field(gt=0)
-    scene: str | None = None
+    images: dict[str, str] = Field(default_factory=dict)
 
 
 class Transport(Protocol):
@@ -142,6 +148,7 @@ class R1LiteHardware:
         self.description = robot_description(
             frame=config.frame_id, period_s=config.control_period_s, max_steps=config.max_episode_steps,
             max_step_m=config.max_step_m, max_step_rad=config.max_step_rad, physical_hardware=True,
+            cameras=config.camera_topics,
         )
         if config.kinematics is not None:
             from .kinematics import load_hardware_kinematics
@@ -170,8 +177,8 @@ class R1LiteHardware:
             raise ValueError("SDK feedback is missing an arm or uses an unexpected frame")
         return feedback
 
-    def _read(self, *, image: bool = False, fresh: bool = False) -> Feedback:
-        return self._decode(self.transport.request("read", image=image, fresh=fresh))
+    def _read(self, *, cameras: list[str] | None = None, fresh: bool = False) -> Feedback:
+        return self._decode(self.transport.request("read", cameras=cameras or [], fresh=fresh))
 
     def _state(self, feedback: Feedback | None = None) -> EnvironmentState:
         return EnvironmentState(
@@ -287,22 +294,23 @@ class R1LiteHardware:
         raise RequestRejected("Joint previews are unavailable")
 
     def capture(self, cameras=None, *, high_resolution=False) -> CapturedObservation:
-        if cameras is not None and cameras != ["scene"]:
-            raise RequestRejected("Select the scene camera")
+        names = select_cameras(self.description, cameras)
         if self.fault is not None:
             raise RequestRejected("A fresh snapshot requires recovery of the robot feedback path")
         try:
-            feedback = self._read(image=True)
-            if feedback.scene is None:
-                raise ValueError("Observer supplied no image")
-            with Image.open(io.BytesIO(base64.b64decode(feedback.scene, validate=True))) as image:
-                rgb = np.asarray(image.convert("RGB"))
+            feedback = self._read(cameras=names)
+            if set(feedback.images) != set(names):
+                raise ValueError("SDK feedback did not include the requested camera set")
+            frames = {}
+            for name in names:
+                with Image.open(io.BytesIO(base64.b64decode(feedback.images[name], validate=True))) as image:
+                    frames[name] = CameraFrame(np.asarray(image.convert("RGB")))
         except (RuntimeError, ValueError, OSError) as error:
             raise RequestRejected(f"Fresh robot scene is unavailable: {error}") from error
         self.feedback = feedback
         return CapturedObservation(
             self.episode_id, self.state_version, feedback.captured_at,
-            self._state().model_dump(mode="json"), {"scene": CameraFrame(rgb)},
+            self._state().model_dump(mode="json"), frames,
             truncated=self.steps >= self.config.max_episode_steps,
         )
 
