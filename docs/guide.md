@@ -62,7 +62,7 @@ Every method runs on EvoAB's built-in agent; `--model` picks the preset.
 ## Studio
 
 ```bash
-tmux new-session -d -s evoab-studio "evoab studio --runs-root ~/evoab-runs --port 8770"
+tmux new-session -d -s evoab-studio "evoab studio --port 8770"
 ```
 
 Open `http://<host>:8770`. The header shows the commit Studio runs and turns
@@ -88,7 +88,7 @@ you never start environments or pass their addresses yourself.
 
 ```bash
 evoab run --benchmark calvin --task open_drawer \
-  --recipe tools --model my-model --output-dir ./runs --monitor
+  --recipe tools --model my-model --monitor
 
 # the same method, RGB only, acting through tools and action chunks
 evoab run --benchmark calvin --task open_drawer --recipe tools --model my-model \
@@ -231,7 +231,14 @@ standalone `grasp`, `release`, and `hold` calls with these `move` arguments.
 
 ## Results
 
-Each run writes a directory under `--output-dir`. The append-only
+Runs default to `$EVOAB_RUNS_ROOT` or `~/evoab-runs`. Studio, the CLI and
+the verifier use this root. If you choose another root with `--output-dir`,
+start the verifier with the same `--runs-root` or set `EVOAB_RUNS_ROOT` for
+both processes. Episodes that carry experience reserve their experience
+directory until they finish. Choose separate `--experience-dir` paths when
+running them in parallel.
+
+The append-only
 `trajectory.jsonl` holds run events, the native outcome, execution timing, and the verification verdict.
 Read token counts from the run's `llm_calls.jsonl`. Each provider attempt
 writes one row, including retries, compaction, Direct action inference,
@@ -250,13 +257,13 @@ activity title is stored as `activity_label` in new records. Older runs may
 store it in `label`. The directory also contains `recipe.json`,
 `effective_prompt.md` and `tools.json` (the agent's prompt and tools), content-addressed `images/` and
 `artifacts/`, `roles/NNN_<role>/` for delegations and `direct/` for action-chunk
-requests. `evoab replay ./runs` replays saved runs in the browser without a model.
+requests. `evoab replay "${EVOAB_RUNS_ROOT:-$HOME/evoab-runs}"` replays saved runs in the browser without a model.
 
 To exercise the verifier transport, start the stub in a separate terminal with
 a shared directory containing the session files and environment image archive.
 
 ```bash
-python -m evoab.servers.verifier.server --runs-root ./outputs --port 18780
+python -m evoab.servers.verifier.server --port 18780
 ```
 
 Add `--verifier-url http://127.0.0.1:18780` to `evoab run`, or set
@@ -282,7 +289,7 @@ environment. For a preset named `verifier-api`, start the worker as follows.
 See [Models](#models) for provider and preset setup.
 
 ```bash
-python -m evoab.servers.verifier.server --runs-root ./outputs --model-preset verifier-api
+python -m evoab.servers.verifier.server --model-preset verifier-api
 ```
 
 The worker sends the API the task, native outcome summary, up to 32 execution

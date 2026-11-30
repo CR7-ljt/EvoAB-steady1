@@ -10,6 +10,19 @@
 - Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
   an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
 
+- R1 Lite simulation and hardware feasibility checks now clamp each arm joint's
+  IK seed angle to its model limits before testing for convergence.
+
+- Automatic per-run token usage accounting: runs now record normalized `usage`
+  (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
+  `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
+  `trajectory.jsonl` (`run_summary`) and `RunResult.usage`, covering built-in
+  agent rounds, Direct action inferences, delegated roles, VLA chunk reviews,
+  and Observation ToolPackage VLM auto-prompting. Model-backed session
+  verification records its batch token usage in `verification_completed`.
+  `evoab runs list|show`, `evoab usage`, and Studio now report native agent
+  and mixed-mode runs accurately instead of zero.
+
 - Fine-grained token accounting and per-step timing breakdown across all run
   modes: `ModelClient` now appends physical provider attempts (including retries
   and transcript compaction) to run-local `llm_calls.jsonl` while preserving
@@ -40,6 +53,17 @@
   the service. The pose path protocol now takes the measured `start` state in
   place of `expected_state_version`. Upgrade the EvoAB client and the prepared
   environment service together.
+
+### One runs directory
+
+`evoab run`, `evoab deploy env`, the verifier stub, `evoab doctor`, Studio and
+`evoab runs` all use the same root: `$EVOAB_RUNS_ROOT`, else `~/evoab-runs`.
+Before, `run` wrote to `./outputs` and `deploy env` to `./runs`, relative to the
+current directory, where Studio did not see them. `EVOAB_OUTPUT_DIR` is removed;
+set `EVOAB_RUNS_ROOT` instead. The SDK's `DeploymentConfig.output_dir` defaults
+to the same root. Move existing runs from `./outputs` or `./runs` into
+the configured root (`$EVOAB_RUNS_ROOT` or `~/evoab-runs`) to see them in Studio. `--output-dir` still picks another root
+for one run.
 
 - Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
   The environment has no `pip`; install into it with `uv pip`.

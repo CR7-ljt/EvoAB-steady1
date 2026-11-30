@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
+from evoab.records import default_runs_root
 from evoab.records.artifacts.run import read_result_json
 from evoab.records.artifacts.trajectory import append_verification, read_run_records
 from evoab.servers.batching import BatchQueueFull, BatchWorker, BatchWorkerClosed
@@ -126,7 +127,8 @@ def build_app(runs_root: Path, *, model_preset: str | None = None, max_camera_gr
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs-root", required=True, type=Path, help="Shared root of session and environment artifacts")
+    parser.add_argument("--runs-root", type=Path, default=default_runs_root(),
+                        help="Shared root of session and environment artifacts (default: $EVOAB_RUNS_ROOT or ~/evoab-runs)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18780)
     parser.add_argument("--model-preset", help="EvoAB preset for a model API that accepts text and images")
