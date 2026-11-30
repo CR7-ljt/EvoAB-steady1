@@ -386,8 +386,6 @@ def _recorded_images(root: Path) -> list[tuple[str, str]]:
     Raw records count, not only currently ready ones: an older or stale record still
     depends on its image, so its reference must survive this deployment's cleanup.
     """
-    from evoab.envs.docker.container import is_container, parse
-
     target = Path(root).resolve()
     found = []
     for record in sorted(cache_root().glob("*/*/runtime.json")):
@@ -400,9 +398,6 @@ def _recorded_images(root: Path) -> list[tuple[str, str]]:
         payload = data.get("data") if isinstance(data, dict) else None
         deployment = (payload or {}).get("container") if isinstance(payload, dict) else None
         image = deployment.get("image") if isinstance(deployment, dict) else None
-        python = str(data.get("python") or "") if isinstance(data, dict) else ""
-        if not image and is_container(python):
-            image = parse(python)[0]
         if image:
             found.append((record.parent.parent.name, str(image)))
     return found
