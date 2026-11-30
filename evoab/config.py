@@ -55,6 +55,8 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
     args.log_level = "DEBUG" if args.debug else "INFO"
     if args.debug:
         args.telemetry = "debug"
+    from evoab.records import default_runs_root
+    args.output_dir = str(Path(args.output_dir or default_runs_root()).expanduser())
     resolve_recipe(args, integration_spec, explicit=explicit)
     if not agent_enabled:
         args.agent_backend, args.model = None, None
@@ -67,12 +69,10 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
         "env_url",
         "action_model_url",
         "sam3_url",
-        "output_dir",
         "obs_pipeline",
     ):
         if getattr(args, name, None) is None:
             setattr(args, name, runtime_env(name.upper()))
-    args.output_dir = args.output_dir or "outputs"
     # The recipe decides whether locate segments (scene option segmentation); the URL only locates SAM3.
     if not args.segmentation:
         args.sam3_url = None
@@ -107,9 +107,9 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
         raise ValueError("--env-url must be a prepared episode HTTP(S) URL")
     local = getattr(args, "deploy", None) == "local"
     if local and args.env_url:
-        raise ValueError("--deploy local and --env-url (including environment variables) are mutually exclusive")
+        raise ValueError("A managed environment and --env-url (including EVOAB_ENV_URL) are mutually exclusive")
     if not args.env_url and not local:
-        raise ValueError("--env-url or EVOAB_ENV_URL is required (or select --deploy local)")
+        raise ValueError("--env-url or EVOAB_ENV_URL is required")
     if local:
         from evoab.envs.docker.config import validate_deployment
         validate_deployment(args)
@@ -167,8 +167,7 @@ def resolve_recipe(args, integration_spec, *, explicit=()):
     episodes = recipe.loop.episodes
     experience = getattr(args, "experience_dir", None)
     if episodes.carry and not experience:
-        output = args.output_dir or runtime_env("OUTPUT_DIR") or "outputs"
-        experience = str(Path(output) / "experience" / recipe.id / args.integration)
+        experience = str(Path(args.output_dir) / "experience" / recipe.id / args.integration)
     args.experience_dir = str(Path(experience).expanduser().resolve()) if experience else None
     args.skills_root = (str(Path(args.experience_dir) / "skills")
                         if args.experience_dir and "skills" in episodes.carry else None)

@@ -107,10 +107,13 @@ add new documentation files.
 CodeRabbit reviews changes to `main` across all paths and change types.
 Resolve blocking findings and let it review the current commit. GitHub
 requires one approval, dismisses stale approvals on push, and enforces
-the package build and four installation checks.
+the CodeRabbit check, package build and four installation checks. For a PR
+that changes automatic approval settings, CodeRabbit uses the settings on
+the target branch to decide whether it can approve the change.
 
 Configure the hosted CodeRabbit Triage merge rule for EvoAB. Match open,
-reviewed pull requests with an approved provider review decision. Exclude
+reviewed pull requests. GitHub enforces the approving review on the current
+commit when the integration attempts the merge. Exclude
 the `do-not-merge` label, keep automatic repairs off, and use merge commits.
 When enabling the rule, use Review matches to select eligible existing PRs
 for processing as well as future matches. CodeRabbit's GitHub integration
