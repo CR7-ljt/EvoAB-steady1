@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from evoab.envs.protocol.contracts import (
     ActionCommand,
+    ArmCommand,
     ArmState,
     EnvironmentState,
     FiniteFloat,
@@ -80,7 +81,7 @@ class HardwareConfig(BaseModel):
     feedback_frame_id: str | None = None
     scene_topic: str = "/hdas/camera_head/left_raw/image_raw_color/compressed"
     wrist_topics: dict[Literal["left", "right"], str] = Field(default_factory=dict)
-    workspace: dict[Literal["left", "right"], Workspace]
+    workspace: dict[Literal["left", "right"], Workspace] = Field(default_factory=dict)
     kinematics: KinematicsConfig | None = None
     control_period_s: float = Field(default=CONTROL_PERIOD_S, ge=0.05, le=1, allow_inf_nan=False)
     feedback_timeout_s: float = Field(default=2.0, ge=0.5, le=15, allow_inf_nan=False)
@@ -91,8 +92,6 @@ class HardwareConfig(BaseModel):
 
     @model_validator(mode="after")
     def check_setup(self):
-        if set(self.workspace) != set(ARMS):
-            raise ValueError("Configure a measured workspace for each arm")
         if self.feedback_timeout_s <= self.control_period_s:
             raise ValueError("The feedback timeout must exceed the control period")
         topics = list(self.camera_topics.values())
@@ -226,7 +225,10 @@ class R1LiteHardware:
     def validate_commands(self, commands: list[ActionCommand], mode: str) -> None:
         for command in validate_pose_commands(commands, mode):
             for side, target in command.arms.items():
-                if not isinstance(target, HoldTarget) and not self.config.workspace[side].contains(target.pose.position):
+                if not isinstance(target, ArmCommand):
+                    continue
+                workspace = self.config.workspace.get(side)
+                if workspace is not None and not workspace.contains(target.pose.position):
                     raise RequestRejected(f"{side} target is outside its configured workspace")
 
     def step_pose(self, command: PoseCommand) -> StepReceipt:
@@ -248,8 +250,10 @@ class R1LiteHardware:
             else:
                 pose, gripper = target.pose, target.gripper
                 first_gripper_request = False
-            if (not self.config.workspace[side].contains(measured.position)
-                    or not within_pose_step(measured, pose, self.config.max_step_m, self.config.max_step_rad)):
+            workspace = self.config.workspace.get(side)
+            if workspace is not None and not workspace.contains(measured.position):
+                raise RequestRejected(f"{side} measured pose is outside its configured workspace")
+            if not within_pose_step(measured, pose, self.config.max_step_m, self.config.max_step_rad):
                 raise RequestRejected(f"{side} measured or requested pose exceeds the control limits")
             payload[side] = {
                 "pose": pose.model_dump(mode="json"),

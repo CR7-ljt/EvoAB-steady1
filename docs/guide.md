@@ -211,10 +211,15 @@ Bring up the official **pose** controller in SDK target-topic mode and make
 sure it is the controller for both arms. Verify the robot has one command
 source and that the operator can stop it through the hardware controls.
 
-Create a TOML file with the installed `sdk_version`, fixed `frame_id`, and
-`[workspace.left]` and `[workspace.right]` sections. Each section supplies
-`lower_m` and `upper_m` XYZ arrays measured for that arm's clear tabletop
-work area. Set `feedback_frame_id` if the SDK uses a different header label
+Create a TOML file with the installed `sdk_version` and fixed `frame_id`.
+To limit an arm's end-effector position, add `[workspace.left]` or
+`[workspace.right]` with both `lower_m` and `upper_m` XYZ arrays in meters
+in `frame_id`. Omit the section for each arm that needs no EvoAB XYZ limit.
+Before dispatch, the adapter checks each configured arm's measured and target
+positions, including the measured position of an arm holding still. The
+per-step translation and rotation limits apply to both arms in every configuration.
+
+Set `feedback_frame_id` if the SDK uses a different header label
 for that **same** frame, including an empty label when the frame has been
 verified separately. Override `scene_topic` if the compressed head RGB topic
 differs on the installed SDK. For installed wrist cameras, add their RGB topics
