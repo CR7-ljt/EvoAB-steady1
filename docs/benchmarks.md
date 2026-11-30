@@ -212,7 +212,7 @@ after release.
 
 The `gripper` capability also offers `check_move_feasibility` when the service
 advertises pose path IK. It accepts the same arguments as `move` and checks
-nominal arm waypoints in order using the native IK solver. At the start of each
+nominal arm waypoints in order using EvoAB's NumPy IK solver. At the start of each
 solve, EvoAB clips each seed joint angle to that joint's model limits in radians.
 Each waypoint seeds the next with its solved joints. The result reports `kinematically_feasible`,
 the checked `state_version`, and the arm, zero-based waypoint index and reason
@@ -280,9 +280,10 @@ for that **same** frame, including an empty label when the frame has been
 verified separately. Override `scene_topic` if the compressed head RGB
 topic differs on the installed SDK. Run a read-only probe first.
 
-To expose `check_move_feasibility` during a hardware episode, install MuJoCo in
-the EvoAB environment with `uv pip install mujoco==3.3.7` and add the
+To expose `check_move_feasibility` during a hardware episode, add the
 installed robot's calibrated, expanded URDF to the hardware configuration.
+EvoAB reads the arm geometry and joint limits directly from the URDF and
+checks waypoints using NumPy, which is included in the base installation.
 The path is relative to the TOML file unless absolute.
 
 ```toml

@@ -105,7 +105,11 @@ def build_model(asset_dir: Path, seed: int) -> mujoco.MjModel:
 
 
 @dataclass(frozen=True)
-class Arm(KinematicArm):
+class Arm:
+    site: int
+    qpos: np.ndarray
+    dofs: np.ndarray
+    limits: np.ndarray
     drives: np.ndarray
     finger_qpos: np.ndarray
     finger_drives: np.ndarray
@@ -113,11 +117,19 @@ class Arm(KinematicArm):
     @classmethod
     def from_model(cls, model: mujoco.MjModel, side: str) -> Arm:
         names = arm_joints(side)
-        arm = KinematicArm.from_joints(model, f"{side}_grasp", names)
+        joints = [model.joint(name).id for name in names]
         fingers = [model.joint(name).id for name in finger_joints(side)]
-        return cls(arm.site, arm.qpos, arm.dofs, arm.limits, np.array([model.actuator(name).id for name in names]),
+        return cls(model.site(f"{side}_grasp").id, model.jnt_qposadr[joints], model.jnt_dofadr[joints],
+                   model.jnt_range[joints], np.array([model.actuator(name).id for name in names]),
                    model.jnt_qposadr[fingers],
                    np.array([model.actuator(name).id for name in finger_joints(side)]))
+
+    def chain_at_reference(self, model: mujoco.MjModel, data: mujoco.MjData) -> KinematicArm:
+        joints = model.dof_jntid[self.dofs]
+        quaternion = np.empty(4)
+        mujoco.mju_mat2Quat(quaternion, data.site_xmat[self.site])
+        return KinematicArm.from_reference(self.qpos, self.limits, data.xanchor[joints],
+                                           data.xaxis[joints], data.site_xpos[self.site], quaternion)
 
 
 class R1Lite:
@@ -125,7 +137,10 @@ class R1Lite:
         self.model = build_model(asset_dir, seed)
         self.data = mujoco.MjData(self.model)
         self.arms = {side: Arm.from_model(self.model, side) for side in SIDES}
-        self.ik = PosePathIK(self.model, self.arms)
+        mujoco.mj_kinematics(self.model, self.data)
+        self.ik = PosePathIK(self.model.qpos0, {
+            side: arm.chain_at_reference(self.model, self.data) for side, arm in self.arms.items()
+        })
         self.episode_id = episode_id
         self.seed = seed
         self.max_steps = max_steps
@@ -203,7 +218,7 @@ class R1Lite:
             if isinstance(target, JointTarget):
                 targets[side] = target
                 continue
-            q = self.ik.solve(self.arms[side], target.pose, seed=self.data.qpos)
+            q = self.ik.solve(self.ik.arms[side], target.pose, seed=self.data.qpos)
             if q is None:
                 return StepReceipt(accepted=False, state=self.read_state(), execution_outcome="none",
                                    diagnostics={"reason": f"{side} grasp pose is unreachable"})
