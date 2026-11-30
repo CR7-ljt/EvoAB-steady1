@@ -164,7 +164,8 @@ class NativeAgent:
 
         async def go():
             with (execution_role(resolved_role, role_run or ""), llm_usage_source("api"),
-                  llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="agent", preset=self.preset)):
+                  llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="agent", preset=self.preset,
+                                 observe_attempt=hook.observe_model_attempt)):
                 return await AgentRunner().run(spec)
 
         observer = hook.observe_event

@@ -31,8 +31,10 @@
   Runs without this ledger report zero usage in the CLI, Studio, and SDK.
   For archived runs with sealed usage totals or Q0 attempts, run
   `python -m scripts.migrate_run_usage RUN_DIRECTORY` from a source checkout.
-  Imported records preserve available totals and leave unknown identities
-  unattributed. The original artifacts are preserved.
+  The importer reconciles available totals with existing attempts and leaves
+  unknown identities unattributed. Incompatible archive totals and damaged
+  records mark accounting as incomplete. Sequence summaries expose recording
+  and completeness flags for each episode and for the whole sequence.
 
 - Run records and replay show iteration, model, execution, and queue-wait
   timing. Background tools use scheduler events. Each repeated recipe writes

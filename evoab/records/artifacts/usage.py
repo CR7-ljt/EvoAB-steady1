@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import fcntl
 import os
+import stat
 import threading
 from collections import deque
 import logging
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ class LLMCallScope:
     role: str = "main"
     phase: str = "agent"
     preset: str | None = None
+    observe_attempt: Callable[[float, float], None] | None = None
 
 
 _LLM_CALL_SCOPE: ContextVar[LLMCallScope | None] = ContextVar("evoab_llm_call_scope", default=None)
@@ -116,13 +118,11 @@ def normalize_usage(raw: Any, *, requests: int | None = None) -> dict[str, int]:
         input_tokens = cached_tokens + cache_write_tokens
     uncached_input_tokens = max(0, input_tokens - cached_tokens - cache_write_tokens)
     total_tokens = _first_int(_get(raw, "total_tokens")) or (input_tokens + output_tokens)
-    explicit_reasoning = _first_int(
+    reasoning_tokens = _first_int(
         _get(raw, "reasoning_tokens"),
         _get(raw, "thinking_tokens"),
         _get(output_details, "reasoning_tokens"),
     )
-    hidden_reasoning = max(0, total_tokens - (input_tokens + output_tokens))
-    reasoning_tokens = explicit_reasoning if explicit_reasoning > 0 else hidden_reasoning
     raw_estimated = _get(raw, "estimated_tokens")
     if raw_estimated is not None and not isinstance(raw_estimated, bool):
         estimated_tokens = _first_int(raw_estimated)
@@ -182,6 +182,7 @@ def llm_call_scope(
     phase: str = "agent",
     role_run: str | None = None,
     preset: str | None = None,
+    observe_attempt: Callable[[float, float], None] | None = None,
 ):
     """Bind run-local call attribution so physical provider calls append to ``llm_calls.jsonl``."""
     if run_dir is None:
@@ -194,13 +195,17 @@ def llm_call_scope(
         role=role or (current.role if current is not None else "main"),
         phase=phase,
         preset=preset if preset is not None else (current.preset if current is not None else None),
+        observe_attempt=observe_attempt or (current.observe_attempt if current and phase == "compaction" else None),
     )
     token = _LLM_CALL_SCOPE.set(resolved)
     try:
         yield resolved
     finally:
         _LLM_CALL_SCOPE.reset(token)
-        flush_run_calls(resolved.run_dir)
+        try:
+            flush_run_calls(resolved.run_dir)
+        except OSError:
+            logger.exception("Could not persist pending provider calls for %s", resolved.run_dir)
 
 
 def current_llm_call_scope() -> LLMCallScope | None:
@@ -210,6 +215,39 @@ def current_llm_call_scope() -> LLMCallScope | None:
 
 _pending_calls: dict[Path, deque[bytes]] = {}
 _ledger_lock = threading.Lock()
+
+
+def open_call_ledger(path: Path, mode: str, **options):
+    """Open only the run's regular ledger, without following a linked file."""
+    def open_regular(name, flags):
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError("Expected a run-local regular call ledger")
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+    return open(path, mode, opener=open_regular, **options)
+
+
+def append_call_lines(ledger, data: bytes) -> None:
+    """Append complete JSONL records under the caller's exclusive lock."""
+    if not data:
+        return
+    start = ledger.seek(0, os.SEEK_END)
+    if start:
+        ledger.seek(-1, os.SEEK_END)
+        if ledger.read(1) != b"\n":
+            data = b"\n" + data
+    try:
+        if ledger.write(data) != len(data):
+            raise OSError("Incomplete provider call ledger write")
+        ledger.flush()
+    except OSError:
+        ledger.truncate(start)
+        raise
 
 
 def flush_run_calls(run_dir: Path, row: dict[str, Any] | None = None) -> None:
@@ -223,16 +261,10 @@ def flush_run_calls(run_dir: Path, row: dict[str, Any] | None = None) -> None:
         if not pending:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("ab", buffering=0) as handle:
+        with open_call_ledger(path, "a+b", buffering=0) as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             while pending:
-                start = handle.seek(0, os.SEEK_END)
-                try:
-                    if handle.write(pending[0]) != len(pending[0]):
-                        raise OSError("Incomplete provider call ledger write")
-                except OSError:
-                    handle.truncate(start)
-                    raise
+                append_call_lines(handle, pending[0])
                 pending.popleft()
         del _pending_calls[path]
 
@@ -245,8 +277,10 @@ def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, An
     try:
         started_at_ms = _first_int(_get(call, "started_at_ms"))
         duration_ms = _first_int(_get(call, "duration_ms"))
-        started_at = round(started_at_ms / 1000.0, 4) if started_at_ms else round(time.time(), 4)
         latency_s = round(duration_ms / 1000.0, 4)
+        started_at = round(started_at_ms / 1000.0 if started_at_ms else time.time() - latency_s, 4)
+        if scope.observe_attempt is not None:
+            scope.observe_attempt(started_at, latency_s)
         raw_usage = _get(call, "usage")
         usage = normalize_usage(raw_usage, requests=1)
         ttft_ms = _first_int(_get(raw_usage, "ttft_ms"))
@@ -297,13 +331,18 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def read_run_calls(run_dir: Path) -> tuple[list[dict[str, Any]], bool]:
     """Read usable call records and indicate whether every stored row was usable."""
-    flush_run_calls(run_dir)
-    try:
-        ledger = (run_dir / LLM_CALLS_FILE).open(encoding="utf-8", errors="replace")
-    except FileNotFoundError:
-        return [], True
-    records = []
     complete = True
+    try:
+        flush_run_calls(run_dir)
+    except OSError:
+        complete = False
+    try:
+        ledger = open_call_ledger(run_dir / LLM_CALLS_FILE, "r", encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return [], complete
+    except OSError:
+        return [], False
+    records = []
     with ledger:
         fcntl.flock(ledger, fcntl.LOCK_SH)
         for line in ledger:
@@ -312,6 +351,8 @@ def read_run_calls(run_dir: Path) -> tuple[list[dict[str, Any]], bool]:
             except ValueError:
                 row = None
             if (not isinstance(row, dict) or not isinstance(row.get("usage"), dict)
+                    or any(type(value) is not int or value < 0
+                           for key, value in row["usage"].items() if key in USAGE_KEYS)
                     or not all(isinstance(row.get(key), str) for key in ("role", "phase"))
                     or (row.get("model") is not None and not isinstance(row["model"], str))
                     or (row.get("started_at") is not None and
@@ -320,6 +361,8 @@ def read_run_calls(run_dir: Path) -> tuple[list[dict[str, Any]], bool]:
                         not all(type(row.get(key)) is int for key in ("inference", "attempt")))):
                 complete = False
                 continue
+            if row.get("accounting_complete") is False:
+                complete = False
             records.append(row)
     return records, complete
 
@@ -337,8 +380,7 @@ def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
         source = "roles" if call.get("role_run") else ("agent" if phase == "compaction" else phase)
         usage = call.get("usage")
         add_usage(total, usage)
-        if model := call.get("model"):
-            add_usage(by_model.setdefault(model, empty_usage()), usage)
+        add_usage(by_model.setdefault(call.get("model") or "—", empty_usage()), usage)
         for groups, key in ((by_role, role), (by_phase, phase), (by_source, source)):
             add_usage(groups.setdefault(key, empty_usage()), usage)
     return {"usage": total, "usage_by_source": by_source, "usage_complete": complete,
@@ -351,7 +393,8 @@ def collect_run_usage(run_dir: Path) -> tuple[dict[str, int], dict[str, dict[str
     return accounting["usage"], accounting["usage_by_source"]
 
 
-def _merge_intervals(intervals: Iterable[tuple[float, float]]) -> float:
+def interval_duration(intervals: Iterable[tuple[float, float]]) -> float:
+    """Elapsed time in the union of completed intervals."""
     valid = sorted((s, e) for s, e in intervals if e > s)
     if not valid:
         return 0.0
@@ -443,7 +486,7 @@ def collect_run_timing(
             continue
         _add_llm(row["role"], row["phase"], _first_float(row.get("latency_s")), _first_float(row.get("started_at")))
 
-    llm_s = _merge_intervals(llm_intervals) + llm_unanchored_s
+    llm_s = interval_duration(llm_intervals) + llm_unanchored_s
 
     # 2. Tool execution & queue wait timing.
     exec_records: dict[str, dict[str, Any]] = {}
@@ -453,7 +496,9 @@ def collect_run_timing(
         eid = str(event.get("execution_id") or event.get("job_id") or event.get("call_id") or "")
         if not eid:
             continue
-        rec = exec_records.setdefault(eid, {"name": str(event.get("tool_name") or "")})
+        rec = exec_records.setdefault(eid, {"name": str(event.get("tool_name") or ""),
+            "role_run": event.get("role_run") or "", "call_id": event.get("call_id"),
+            "arguments": event.get("arguments") or {}})
         if event.get("tool_name") and not rec["name"]:
             rec["name"] = str(event["tool_name"])
         phase = event.get("phase")
@@ -488,31 +533,45 @@ def collect_run_timing(
     roles_dir = run_dir / "roles"
     if roles_dir.is_dir():
         round_paths.extend(sorted(roles_dir.glob("*/agent/rounds.jsonl")))
-    round_tool_fallback_s = 0.0
+    unmatched = {}
+    for eid, rec in exec_records.items():
+        unmatched.setdefault((rec["role_run"], rec["name"]), {})[eid] = rec
+    unanchored_tool_s = 0.0
     for rpath in round_paths:
+        role_tag = (role_run or "") if rpath.parent.parent == run_dir else rpath.parent.parent.name
         for row in _read_jsonl(rpath):
-            timing = row.get("timing") if isinstance(row.get("timing"), dict) else {}
-            round_tool_fallback_s += _first_float(timing.get("tool_s")) or 0.0
             for call in row.get("tool_calls") or ():
-                if not isinstance(call, dict):
+                if not isinstance(call, dict) or not (name := call.get("name")):
                     continue
-                cname = str(call.get("name") or "")
-                if not cname or call.get("execution_id") in exec_records:
+                peers = unmatched.get((role_tag, name), {})
+                eid = call.get("execution_id")
+                if eid in exec_records:
+                    peers.pop(eid, None)
                     continue
-                c_start = _first_float(call.get("started_at"))
-                c_end = _first_float(call.get("finished_at"))
-                c_dur = _first_float(call.get("duration_s"))
-                if c_dur is None and c_start is not None and c_end is not None:
-                    c_dur = max(0.0, c_end - c_start)
-                if c_dur is None:
+                start, end = _first_float(call.get("started_at")), _first_float(call.get("finished_at"))
+                matches = [key for key, rec in peers.items() if call.get("id") and rec["call_id"] == call["id"]]
+                if not matches and start is not None and end is not None:
+                    # Earlier recordings lack provider IDs. Match only a single compatible execution.
+                    matches = [key for key, rec in peers.items()
+                               if not rec["call_id"] and rec["arguments"] == (call.get("arguments") or {})
+                               and rec.get("started_at") is not None and rec.get("finished_at") is not None
+                               and start - .001 <= rec["started_at"] <= rec["finished_at"] <= end + .001]
+                if len(matches) == 1:
+                    peers.pop(matches[0])
                     continue
-                # Only add here if trajectory ToolExecution did not already record this tool type.
-                if cname not in {r["name"] for r in exec_records.values()}:
-                    entry = tools_by_name.setdefault(cname, {"calls": 0, "duration_s": 0.0, "queue_wait_s": 0.0})
-                    entry["calls"] += 1
-                    entry["duration_s"] += c_dur
-                    if not cname.startswith("delegate_") and c_start is not None and c_end is not None and c_end > c_start:
-                        tool_intervals.append((c_start, c_end))
+                duration = _first_float(call.get("duration_s"))
+                if start is not None and end is not None:
+                    duration = max(0.0, end - start)
+                if duration is None:
+                    continue
+                entry = tools_by_name.setdefault(name, {"calls": 0, "duration_s": 0.0, "queue_wait_s": 0.0})
+                entry["calls"] += 1
+                entry["duration_s"] += duration
+                if not name.startswith("delegate_"):
+                    if start is None or end is None:
+                        unanchored_tool_s += duration
+                    else:
+                        tool_intervals.append((start, end))
 
     direct_paths = [run_dir / "direct" / "calls.jsonl"]
     if roles_dir.is_dir():
@@ -524,7 +583,7 @@ def collect_run_timing(
             if begin is not None and end is not None and end > begin:
                 tool_intervals.append((begin, end))
 
-    tools_s = _merge_intervals(tool_intervals) if tool_intervals else round_tool_fallback_s
+    tools_s = interval_duration(tool_intervals) + unanchored_tool_s
 
     rounded_tools = {
         name: {
@@ -573,7 +632,7 @@ def collect_run_timing(
             elif "perception" in name or "sam3" in name or "locate" in name:
                 perc_intervals.append((s_sec, e_sec))
         if env_intervals or perc_intervals:
-            result["env_rpc_s"] = round(_merge_intervals(env_intervals), 3)
-            result["perception_s"] = round(_merge_intervals(perc_intervals), 3)
+            result["env_rpc_s"] = round(interval_duration(env_intervals), 3)
+            result["perception_s"] = round(interval_duration(perc_intervals), 3)
 
     return result

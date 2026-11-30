@@ -96,7 +96,7 @@ def _write_sealed_run(
 
 
 class UsageHelpersTests(unittest.TestCase):
-    def test_normalize_and_sum_across_provider_shapes_and_hidden_reasoning(self):
+    def test_normalize_and_sum_across_provider_shapes_and_unattributed_totals(self):
         openai_raw = {
             "prompt_tokens": 1200,
             "completion_tokens": 300,
@@ -104,8 +104,8 @@ class UsageHelpersTests(unittest.TestCase):
             "completion_tokens_details": {"reasoning_tokens": 120},
             "total_tokens": 1500,
         }
-        # nanobot LLMUsage has no .reasoning_tokens attribute; hidden thinking tokens exceed input + output.
-        nanobot_hidden = SimpleNamespace(
+        # A provider total can include tool or other usage with no reported breakdown.
+        nanobot_unattributed = SimpleNamespace(
             input_tokens=500,
             output_tokens=100,
             cache_read_tokens=200,
@@ -122,7 +122,7 @@ class UsageHelpersTests(unittest.TestCase):
             total_tokens=100,
         )
         n1 = normalize_usage(openai_raw)
-        n2 = normalize_usage(nanobot_hidden)
+        n2 = normalize_usage(nanobot_unattributed)
         n3 = normalize_usage(estimated_obj)
         self.assertEqual(n1, {
             "requests": 1,
@@ -142,14 +142,14 @@ class UsageHelpersTests(unittest.TestCase):
             "cache_write_tokens": 50,
             "uncached_input_tokens": 250,
             "output_tokens": 100,
-            "reasoning_tokens": 90,
+            "reasoning_tokens": 0,
             "estimated_tokens": 0,
             "total_tokens": 690,
         })
         self.assertEqual(n3["estimated_tokens"], 100)
         self.assertEqual(n3["uncached_input_tokens"], 80)
 
-        total = sum_usages([openai_raw, nanobot_hidden, estimated_obj])
+        total = sum_usages([openai_raw, nanobot_unattributed, estimated_obj])
         self.assertEqual(total, {
             "requests": 3,
             "input_tokens": 1780,
@@ -157,7 +157,7 @@ class UsageHelpersTests(unittest.TestCase):
             "cache_write_tokens": 150,
             "uncached_input_tokens": 1030,
             "output_tokens": 420,
-            "reasoning_tokens": 210,
+            "reasoning_tokens": 120,
             "estimated_tokens": 100,
             "total_tokens": 2290,
         })
@@ -176,6 +176,7 @@ class UsageHelpersTests(unittest.TestCase):
                 "cached_input_tokens": 20,
                 "cache_write_tokens": 10,
                 "output_tokens": 50,
+                "reasoning_tokens": 25,
                 "total_tokens": 175,
             }
         })
@@ -234,7 +235,7 @@ class PhysicalLLMCallLedgerTests(unittest.TestCase):
 
             async def _exercise():
                 with llm_call_scope(run_dir, role="main", phase="agent", preset="p-main"):
-                    # Attempt 1 failed (429 retry), attempt 2 succeeded with hidden reasoning (+40).
+                    # Attempt 1 failed; the second response includes an unclassified token difference.
                     record_run_llm_call(
                         _fake_call(inp=0, out=0, total=0, duration_ms=150, started_at_ms=1_000_000,
                                    finish_reason="error", error_status_code=429, error_kind="rate_limit")
@@ -290,7 +291,7 @@ class PhysicalLLMCallLedgerTests(unittest.TestCase):
             self.assertEqual(acc["usage"]["cached_input_tokens"], 300 + 1500 + 100 + 200)
             self.assertEqual(acc["usage"]["cache_write_tokens"], 100)
             self.assertEqual(acc["usage"]["uncached_input_tokens"], (1000 - 400) + (2000 - 1500) + (400 - 100) + (600 - 200) + 900)
-            self.assertEqual(acc["usage"]["reasoning_tokens"], 40 + 15)
+            self.assertEqual(acc["usage"]["reasoning_tokens"], 0)
             self.assertEqual(acc["usage"]["total_tokens"], 1140 + 2150 + 450 + 655 + 980)
 
             self.assertEqual(set(acc["usage_by_phase"]), {"agent", "compaction", "direct", "reviewer", "verifier"})
@@ -516,7 +517,7 @@ class PerRunAggregationTests(unittest.TestCase):
             self.assertEqual(set(acc["usage_by_source"]), {"agent", "roles", "reviewer", "obs_prompt"})
             self.assertEqual(acc["usage"]["requests"], 7)
             self.assertEqual(acc["usage"]["cache_write_tokens"], 25)
-            self.assertEqual(acc["usage"]["reasoning_tokens"], 10 + 5 + 10)  # 10 inferred in round 1 + 5 mock + 10 reviewer
+            self.assertEqual(acc["usage"]["reasoning_tokens"], 5 + 10)  # Only the mock and reviewer explicitly report reasoning.
             self.assertEqual(acc["usage"]["total_tokens"], 470 + 240 + 180 + 195 + 120 + 350 + 295)
 
             _write_sealed_run(run_dir, timing=timing)
@@ -927,20 +928,112 @@ class SessionFinalizeUsageAndTimingTests(unittest.TestCase):
 
 
 class AccountingReviewTests(unittest.TestCase):
+    def test_persistent_write_failure_preserves_results_exceptions_and_readable_calls(self):
+        from evoab.records.artifacts.usage import open_call_ledger
+
+        def readonly(path, mode, **options):
+            if mode == "a+b":
+                raise PermissionError("test ledger is read-only")
+            return open_call_ledger(path, mode, **options)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _record(root, "main", "agent", {"total_tokens": 4})
+            with patch("evoab.records.artifacts.usage.open_call_ledger", readonly), self.assertLogs(level="ERROR"):
+                with llm_call_scope(root, role="verifier", phase="verifier"):
+                    record_run_llm_call({"usage": {"total_tokens": 7}})
+                with self.assertRaisesRegex(ValueError, "original error"), llm_call_scope(root):
+                    raise ValueError("original error")
+                partial = collect_run_accounting(root)
+                self.assertEqual(partial["usage"]["total_tokens"], 4)
+                self.assertFalse(partial["usage_complete"])
+            for _ in range(2):
+                restored = collect_run_accounting(root)
+                self.assertTrue(restored["usage_complete"])
+                self.assertEqual(restored["usage"]["total_tokens"], 11)
+
+    def test_migration_accounts_for_partial_ledger_without_final_newline(self):
+        from scripts.migrate_run_usage import migrate
+        from evoab.recipe.episodes import _summarize_episode_dir, build_sequence_summary
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for index, tokens in enumerate((18, 24)):
+                path = root / f"q0/sessions/s/api/a/attempt_{index}/meta.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({"usage": {"total_tokens": tokens}}))
+            ledger = root / LLM_CALLS_FILE
+            ledger.write_text(json.dumps({"role": "main", "phase": "agent", "model": "M",
+                                          "usage": {"requests": 1, "total_tokens": 18}}))
+            self.assertEqual((migrate(root), migrate(root)), (1, 0))
+            with ledger.open("a") as out:
+                out.write('{"role":"main","phase":"agent","usage":{"total_tokens":"unknown"}}\n')
+            info = collect_run_accounting(root)
+            self.assertEqual((info["usage"]["requests"], info["usage"]["total_tokens"], info["usage"]["reasoning_tokens"]), (2, 42, 0))
+            self.assertEqual({key: usage["total_tokens"] for key, usage in info["usage_by_model"].items()},
+                             {"M": 18, "—": 24})
+            episode = _summarize_episode_dir(root, index=1, exit_code=0)
+            summary = build_sequence_summary(recipe_id="one", repeat_budget=1, stop_on_success=False,
+                                             started_at=1., finished_at=2., episode_records=[episode])
+            self.assertFalse(episode["usage_complete"])
+            self.assertFalse(summary["usage_complete"])
+            self.assertTrue(summary["usage_recorded"])
+            totals = usage_totals([{**info, "status": "success", "model": "entry-preset"}])
+            self.assertEqual({item["key"]: item["total_tokens"] for item in totals["by_model"]}, {"M": 18, "—": 24})
+            self.assertEqual(totals["overall"]["runs"], 1)
+
+    def test_delegation_and_independent_same_name_executions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_jsonl(root / TRAJECTORY, [
+                {"type": "ToolExecution", "execution_id": eid, "call_id": eid, "tool_name": name,
+                 "phase": phase, "timestamp": at}
+                for eid, name, start, end in (("a", "move", 1, 2), ("b", "delegate_worker", 3, 7))
+                for phase, at in (("started", start), ("finished", end))
+            ])
+            _write_jsonl(root / "agent/rounds.jsonl", [{"timing": {"tool_s": 5}, "tool_calls": [
+                {"id": "a", "name": "move", "duration_s": 1},
+                {"id": "b", "name": "delegate_worker", "duration_s": 4}]}])
+            self.assertEqual(collect_run_timing(root)["tools_s"], 1)
+            _write_jsonl(root / "roles/one/agent/rounds.jsonl", [{"tool_calls": [
+                {"id": "c", "name": "move", "started_at": 4., "finished_at": 6.}]}])
+            timing = collect_run_timing(root)
+            self.assertEqual(timing["tools_by_name"]["move"]["calls"], 2)
+            self.assertEqual(timing["tools_s"], 3)
+
+    def test_round_counts_physical_compaction_before_primary_request(self):
+        from evoab.agent.calls import RecordingHook
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            hook = RecordingHook(root / "agent")
+            context = SimpleNamespace(iteration=1, tool_calls=[], messages=[], response=None,
+                                      tool_events=[], stop_reason=None, error=None)
+            async def run_round():
+                await hook.before_iteration(context)
+                with llm_call_scope(root, observe_attempt=hook.observe_model_attempt):
+                    with llm_call_scope(root, phase="compaction"):
+                        record_run_llm_call({"started_at_ms": 100_000, "duration_ms": 2000})
+                    await hook.before_model_request()
+                    record_run_llm_call({"started_at_ms": 102_000, "duration_ms": 1000})
+                await hook.after_iteration(context)
+            asyncio.run(run_round())
+            self.assertEqual(json.loads(hook.path.read_text())["timing"]["llm_s"], 3)
+
     def test_failed_write_recovers_once_and_models_stay_distinct(self):
         with tempfile.TemporaryDirectory() as directory:
             run_dir = Path(directory)
-            original = Path.open
+            from evoab.records.artifacts.usage import open_call_ledger
+            original = open_call_ledger
             failed = False
 
             def open_file(path, *args, **kwargs):
                 nonlocal failed
-                if args and args[0] == "ab" and not failed:
+                if args and args[0] == "a+b" and not failed:
                     failed = True
                     raise OSError("temporary write failure")
                 return original(path, *args, **kwargs)
 
-            with patch.object(Path, "open", open_file), llm_call_scope(run_dir, role="planner"):
+            with patch("evoab.records.artifacts.usage.open_call_ledger", open_file), llm_call_scope(run_dir, role="planner"):
                 for model, tokens in (("first", 4), ("second", 9)):
                     record_run_llm_call({"model": model, "usage": {"total_tokens": tokens}})
             accounting = collect_run_accounting(run_dir)
@@ -974,7 +1067,7 @@ class AccountingReviewTests(unittest.TestCase):
             accounting = collect_run_accounting(run_dir)
             self.assertEqual(accounting["usage"]["total_tokens"], 21)
             self.assertEqual(accounting["usage"]["requests"], 2)
-            self.assertEqual(accounting["usage_by_model"], {})
+            self.assertEqual(accounting["usage_by_model"]["—"]["total_tokens"], 21)
 
     def test_replay_uses_unique_parent_intervals_and_real_background_time(self):
         from evoab.apps.workbench.trace import _native_timeline

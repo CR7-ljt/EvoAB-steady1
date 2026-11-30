@@ -20,6 +20,7 @@ from typing import Any
 from evoab.records.artifacts.run import write_json_atomic
 from evoab.records.artifacts.trajectory import read_run_records
 from evoab.records.artifacts.usage import (
+    LLM_CALLS_FILE,
     add_usage,
     collect_run_accounting,
     collect_run_timing,
@@ -33,7 +34,7 @@ _TIMING_SUM_KEYS = ("startup_s", "agent_s", "finalize_s", "total_s", "llm_s", "t
 
 def _summarize_episode_dir(run_dir: Path, *, index: int, exit_code: int) -> dict[str, Any]:
     result = read_run_records(run_dir).result or {}
-    usage = collect_run_accounting(run_dir)["usage"]
+    accounting = collect_run_accounting(run_dir)
     timing = result.get("timing") if isinstance(result.get("timing"), dict) else collect_run_timing(run_dir)
     return {
         "episode_index": index,
@@ -43,7 +44,10 @@ def _summarize_episode_dir(run_dir: Path, *, index: int, exit_code: int) -> dict
         "task_success": result.get("task_success"),
         "steps": result.get("steps"),
         "elapsed_s": result.get("elapsed_s"),
-        "usage": usage,
+        "usage": accounting["usage"],
+        "usage_recorded": accounting["usage_recorded"],
+        "usage_complete": (accounting["usage_recorded"] and accounting["usage_complete"]
+                           and LLM_CALLS_FILE not in (result.get("storage_errors") or {})),
         "timing": timing,
     }
 
@@ -95,6 +99,8 @@ def build_sequence_summary(
         "finished_at": finished_at,
         "sequence_elapsed_s": round(max(0.0, finished_at - started_at), 3),
         "usage": total_usage,
+        "usage_recorded": any(ep.get("usage_recorded") for ep in episode_records),
+        "usage_complete": all(ep.get("usage_recorded") and ep.get("usage_complete") for ep in episode_records),
         "timing": {
             **{key: round(val, 3) for key, val in timing_totals.items()},
             "tools_by_name": rounded_tools,
@@ -151,7 +157,8 @@ def run_sequence(argv: list[str], args) -> int:
                 "run_dir": str(ep_dir) if ep_dir else None, "exit_code": code,
                 "task_success": True if code == 0 and not read_error else None, "steps": None,
                 "elapsed_s": round(max(0.0, time.time() - ep_started), 3),
-                "usage": empty_usage(), "timing": {}, **({"read_error": read_error} if read_error else {}),
+                "usage": empty_usage(), "usage_recorded": False, "usage_complete": False,
+                "timing": {}, **({"read_error": read_error} if read_error else {}),
             })
             if code == 0 and episodes.stop_on_success:
                 break

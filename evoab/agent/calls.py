@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from contextvars import ContextVar
 import json
 import threading
@@ -15,6 +16,8 @@ from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.utils.helpers import build_image_content_blocks
 
 from evoab.runtime import ToolExecutor
+from evoab.runtime.correlation import call_context
+from evoab.records.artifacts.usage import interval_duration
 
 
 class ImageInbox:
@@ -64,7 +67,9 @@ class RobotTool(Tool):
         clock = time.perf_counter()
         result = None
         try:
-            result = await asyncio.to_thread(self._executor.call, self.name, kwargs)
+            provider_id = self._hook.call_id if self._hook is not None else None
+            with call_context(provider_id) if provider_id else nullcontext():
+                result = await asyncio.to_thread(self._executor.call, self.name, kwargs)
         finally:
             finished_at = time.time()
             duration_s = round(max(0.0, time.perf_counter() - clock), 4)
@@ -115,6 +120,15 @@ class RecordingHook(AgentHook):
         self._tool_timings: dict[str, dict[str, Any]] = {}
         self._queued_exec: dict[str, float] = {}
         self._round_queue_wait_s = 0.0
+        self._model_intervals: list[tuple[float, float]] = []
+
+    @property
+    def call_id(self) -> str | None:
+        return self._call_id.get()
+
+    def observe_model_attempt(self, start: float, duration: float) -> None:
+        with self._lock:
+            self._model_intervals.append((start, start + duration))
 
     def observe_event(self, event: Any) -> None:
         """Track scheduler queue wait for tools executed during the active iteration."""
@@ -158,6 +172,7 @@ class RecordingHook(AgentHook):
         with self._lock:
             self._tool_timings = {}
             self._round_queue_wait_s = 0.0
+            self._model_intervals.clear()
 
     async def before_model_request(self) -> None:
         if self._model_clock is None:
@@ -179,6 +194,8 @@ class RecordingHook(AgentHook):
             llm_s = round(max(0.0, end_clock - model_start), 4)
             tool_s = 0.0
         with self._lock:
+            if self._model_intervals:
+                llm_s = round(interval_duration(self._model_intervals), 4)
             pending_timings = dict(self._tool_timings)
             queue_wait_s = round(self._round_queue_wait_s, 4)
 

@@ -4,10 +4,13 @@ import argparse
 import fcntl
 import gzip
 import json
+from collections import defaultdict
 from pathlib import Path
 
 from evoab.records.artifacts.trajectory import read_run_records
-from evoab.records.artifacts.usage import LLM_CALLS_FILE, normalize_usage
+from evoab.records.artifacts.usage import (
+    LLM_CALLS_FILE, append_call_lines, empty_usage, normalize_usage, open_call_ledger, sum_usages,
+)
 
 
 def archived_usage(directory):
@@ -51,21 +54,37 @@ def migrate(directory: Path) -> int:
     candidates = list(archived_usage(directory))
     if not candidates:
         return 0
-    with (directory / LLM_CALLS_FILE).open("a+b") as ledger:
+    by_phase = defaultdict(list)
+    for row in candidates:
+        by_phase[row["phase"]].append(row)
+    with open_call_ledger(directory / LLM_CALLS_FILE, "a+b", buffering=0) as ledger:
         fcntl.flock(ledger, fcntl.LOCK_EX)
         ledger.seek(0)
         existing = [json.loads(line) for line in ledger if line.strip()]
-        covered = {row.get("phase") for row in existing}
-        primary = any(row.get("phase") != "verifier" for row in existing)
-        rows = [{**row, "origin": "archived"} for row in candidates if row["phase"] not in covered
-                and (row["phase"] == "verifier" or not primary)]
-        start = ledger.tell()
-        try:
-            ledger.write(b"".join((json.dumps(row) + "\n").encode() for row in rows))
-            ledger.flush()
-        except OSError:
-            ledger.truncate(start)
-            raise
+        rows = []
+        for phase, archived in by_phase.items():
+            covered = []
+            for row in existing:
+                source = "roles" if row.get("role_run") else row.get("phase")
+                if source == "compaction":
+                    source = "agent"
+                if source == phase or (phase == "unattributed" and source != "verifier"):
+                    covered.append(row)
+            if not covered:
+                rows.extend({**row, "origin": "archived"} for row in archived)
+                continue
+            known = sum_usages(row["usage"] for row in covered)
+            original = sum_usages(row["usage"] for row in archived)
+            delta = {key: value - known[key] for key, value in original.items()}
+            if all(value <= 0 for value in delta.values()):
+                continue
+            # Restore only the missing share of a sealed total. Incompatible totals cannot be combined.
+            if delta["requests"] > 0 and all(value >= 0 for value in delta.values()) and normalize_usage(delta) == delta:
+                rows.append({"phase": phase, "role": "unattributed", "origin": "archived", "usage": delta})
+            elif not any(row.get("accounting_complete") is False for row in covered):
+                rows.append({"phase": phase, "role": "unattributed", "origin": "archived",
+                             "usage": empty_usage(), "accounting_complete": False})
+        append_call_lines(ledger, b"".join((json.dumps(row) + "\n").encode() for row in rows))
         return len(rows)
 
 

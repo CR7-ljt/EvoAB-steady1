@@ -259,7 +259,8 @@ def usage_totals(runs: list[dict[str, Any]]) -> dict[str, Any]:
         day = time.strftime("%Y-%m-%d", time.localtime(run.get("started_at") or 0))
         _add(overall, run)
         _add(groups["by_provider"].setdefault(provider, {}), run)
-        _add(groups["by_model"].setdefault(run.get("model") or "—", {}), run)
+        for model, usage in (run.get("usage_by_model") or {"—": run["usage"]}).items():
+            _add(groups["by_model"].setdefault(model, {}), {**run, "usage": usage})
         _add(groups["by_day"].setdefault(day, {}), run)
     result: dict[str, Any] = {"overall": overall}
     for name, items in groups.items():

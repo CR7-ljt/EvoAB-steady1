@@ -244,6 +244,9 @@ Read token counts from the run's `llm_calls.jsonl`. Each provider attempt
 writes one row, including retries, compaction, Direct action inference,
 delegated roles, chunk review, observation prompts and later verifier calls.
 `RunResult.usage`, the CLI and Studio derive current totals from these rows.
+Reasoning tokens count explicit provider reports. An unexplained difference
+between the total and the reported parts remains unclassified. Studio groups
+usage by the model that handled each attempt, including delegated work.
 Group by `role` or `phase` to separate execution costs from verification.
 Each `agent/rounds.jsonl` entry records iteration, model, tool and queue
 timings. Repeated recipes write a sequence summary of the outcomes, usage
