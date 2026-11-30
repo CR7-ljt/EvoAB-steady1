@@ -84,7 +84,12 @@ class SimpleMemVLARMBenchBackend:
                 or any(right - left != HISTORY_STRIDE for left, right in zip(ticks, ticks[1:]))):
             raise ValueError("RMBench observations must follow the native history cadence")
         new_frames = [frame for frame in history if frame.state_version > state.last_step]
-        wrists = {key: decode_image(observation.images[camera], expected_size=(320, 240)) for camera, key in zip(CAMERAS[1:], IMAGE_KEYS[1:])}
+        wrists = {
+            key: decode_image(observation.images[camera], expected_size=(320, 240))
+            for camera, key in zip(CAMERAS[1:], IMAGE_KEYS[1:])
+        }
+        # Validate the entire observation before advancing the reference policy's frame clock.
+        heads = [decode_image(frame.image, expected_size=(320, 240)) for frame in new_frames]
         if new_frames:
             # Preserve the reference policy's absolute frame clock after other tools move.
             # A complete real window replaces every placeholder before the next prediction.
@@ -99,12 +104,12 @@ class SimpleMemVLARMBenchBackend:
                 state.buffer.reset()
                 state.buffer._frames_seen = dict.fromkeys(IMAGE_KEYS, first.state_version)
                 state.latest_frames = None
-        for frame in new_frames:
+        for frame, head in zip(new_frames, heads):
             if state.latest_frames is not None:
                 # The reference policy reads only sampled head ticks and the latest wrists.
                 for _ in range(HISTORY_STRIDE - 1):
                     state.buffer.observe(state.latest_frames, placeholder=True)
-            state.latest_frames = {IMAGE_KEYS[0]: decode_image(frame.image, expected_size=(320, 240)), **wrists}
+            state.latest_frames = {IMAGE_KEYS[0]: head, **wrists}
             state.buffer.observe(state.latest_frames)
             state.last_step = frame.state_version
 

@@ -1,4 +1,7 @@
-"""Prepare a pinned RMBench episode and expose the shared environment service."""
+"""Serve one pinned RMBench episode on a trusted loopback interface.
+
+Use an isolated runner for the unauthenticated fixture and SSH port forwarding for remote clients.
+"""
 import os
 import re
 import random
@@ -10,7 +13,7 @@ REVISION = "7d1cdfc7661c273a7a5c5f6126e2d1a7f0a3f4b7"
 
 
 def parser():
-    p = server_parser(__doc__, 18785)
+    p = server_parser(__doc__, 18785, loopback_only=True)
     p.add_argument("--task-config", choices=("demo_clean",), default="demo_clean")
     p.add_argument("--instruction-type", choices=("seen", "unseen"))
     p.add_argument("--max-steps", type=int)
