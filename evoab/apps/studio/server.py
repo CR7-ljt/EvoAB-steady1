@@ -23,7 +23,8 @@ from fastapi.staticfiles import StaticFiles
 from evoab.apps.studio.model_settings import model_settings_router
 from evoab.apps.studio.monitor import RescanningCollection, live_progress
 from evoab.apps.web.server import create_monitor_app, preview_image
-from evoab.apps.workbench import Workbench, WorkbenchError, default_runs_root
+from evoab.apps.workbench import Workbench, WorkbenchError, default_runs_root, recordings
+from evoab.apps.workbench.runs import STUDIO_DIR
 
 STATIC = Path(__file__).parent / "static"
 
@@ -203,6 +204,19 @@ def create_app(runs_root: Path) -> FastAPI:
     @app.get("/api/trace/{run_id}/rounds/{index}")
     def run_round(run_id: str, index: int) -> dict[str, Any]:
         return bench.round(run_id, index)
+
+    @app.get("/api/trace/{run_id}/videos")
+    def videos(run_id: str) -> list[str]:
+        return list(recordings.sources(bench.run_dir(run_id)))
+
+    @app.get("/api/trace/{run_id}/video")
+    def video(run_id: str, track: str) -> FileResponse:
+        source = recordings.sources(bench.run_dir(run_id)).get(track)
+        if source is None:
+            raise HTTPException(404, "Recording unavailable")
+        path = recordings.video_file(source, bench.runs_root / STUDIO_DIR / "video-cache")
+        return FileResponse(path, media_type="video/webm" if path.suffix.lower() == ".webm" else "video/mp4",
+                            headers={"Cache-Control": "private, no-cache"})
 
     @app.get("/api/trace/{run_id}/files/{relative:path}")
     def run_file(run_id: str, relative: str, width: int | None = None) -> Response:

@@ -9,7 +9,8 @@
   identity. SDK callers use `SessionConfig(robot=..., backend=..., env_url=...)`.
   Studio offers both backends under **连接机器人**. Studio tool and team endpoints
   move from `/api/benchmarks/{integration}/` to `/api/targets/{integration}/`.
-  Existing run archives remain readable.
+  Existing run archives remain readable. Completed simulations now have a Studio
+  video player for saved recordings and camera frames.
 
 - Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
   The environment has no `pip`; install into it with `uv pip`.

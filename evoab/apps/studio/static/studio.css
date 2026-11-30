@@ -696,3 +696,7 @@ details.sys.inner { margin: 6px 0; }
 .episode-row .chips { margin: 0; }
 .episode-layout { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
 .variant-choice { display: inline-flex; gap: 6px; }
+
+.recording { margin-bottom: 16px; }
+.recording h2 { margin: 0 0 12px; }
+.recording video { display: block; width: 100%; max-height: 55vh; background: #121416; }

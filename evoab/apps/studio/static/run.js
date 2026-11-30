@@ -48,11 +48,12 @@ function pageRun(main, key) {
     closeReplay();
     Object.assign(RV, { run, trace: null, t: null, follow: true, selected: null, open: new Set() });
     put(main, h("div", { class: "page review", "data-run": run.key },
-      h("div", { id: "rvHead" }), h("div", { id: "rvBody" }), h("div", { id: "rvGraph" }), h("div", { id: "rvLog" })));
+      h("div", { id: "rvHead" }), h("div", { id: "rvVideo" }), h("div", { id: "rvBody" }), h("div", { id: "rvGraph" }), h("div", { id: "rvLog" })));
     current.arg = run.key;
   }
   RV.run = run;
   renderHead();
+  loadRecording(run);
   if (!run.id) {
     put($("rvBody"), h("div", { class: "card empty" }, h("b", {}, run.status === "starting" ? "环境准备中" : "没有运行记录"),
       run.status === "starting" ? "运行目录创建后，这里会逐步显示每一轮模型调用与工具执行。" : "这次运行没有生成运行目录，见下方启动日志。"));
@@ -63,6 +64,30 @@ function pageRun(main, key) {
   loadTrace();
   renderRunGraph(run);
   renderLaunchLog(run);
+}
+
+async function loadRecording(run) {
+  const holder = $("rvVideo");
+  if (!holder || !run.id || isLive(run) || run.simulated === false || holder.dataset.run === run.id) return;
+  holder.dataset.run = run.id;
+  const base = `/api/trace/${encodeURIComponent(run.id)}`;
+  const section = h("section", { class: "card card-pad recording" }, h("h2", {}, "仿真视频"));
+  put(holder, section);
+  try {
+    const tracks = await api(`${base}/videos`);
+    if (!tracks.length) { section.append(h("p", { class: "muted" }, "本次运行没有可播放的录像或相机帧。")); return; }
+    const url = (name) => `${base}/video?track=${encodeURIComponent(name)}`;
+    const error = h("p", { class: "notice error", role: "status", hidden: true }, "视频读取失败，请重新选择视角或刷新页面。");
+    const player = h("video", { controls: true, playsinline: true, preload: "none", src: url(tracks[0]),
+      "aria-label": "仿真视频", onerror: () => { error.hidden = false; } });
+    if (tracks.length > 1) section.append(h("label", { class: "field" }, "选择视角或录像",
+      h("select", { class: "input", onchange: (e) => { error.hidden = true; player.src = url(e.target.value); } },
+        tracks.map((name) => h("option", { value: name }, name)))));
+    section.append(player, error);
+  } catch (error) {
+    delete holder.dataset.run;
+    section.append(h("p", { class: "notice error" }, `无法读取录像：${error.message}`));
+  }
 }
 
 function closeReplay() {
@@ -696,6 +721,7 @@ function refreshRun(run) {
     if (location.hash !== `#${run.key}`) history.replaceState(null, "", `#${run.key}`);
   }
   renderHead();
+  loadRecording(run);
   if (run.id && !RV.trace) loadTrace();
   if (!run.id || promoted) renderLaunchLog(run);
 }

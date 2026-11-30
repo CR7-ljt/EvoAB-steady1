@@ -72,7 +72,11 @@ benchmark, or **连接机器人** to connect a simulation or hardware backend.
 For a prepared episode, enter its service URL and choose **只读检测连接**.
 Review the active episode ID and cameras before continuing. Editing the
 target or address requires a new probe. The final confirmation starts the run.
-**运行记录** replays runs with token costs. **设置** manages models and benchmark runtimes. Every Studio action is also
+Open a completed simulation under **运行记录** and press play in **仿真视频**.
+Studio plays MP4 or WebM files in the run directory or its `videos/` folder.
+For runs with recorded camera frames, it builds a seekable MP4 for the selected
+view on first playback. Runs without recorded footage show an empty state.
+**运行记录** also replays the agent timeline with token costs. **设置** manages models and benchmark runtimes. Every Studio action is also
 a command (`evoab runs launch|list|trace|stop`, `evoab benchmarks list|tasks`,
 add `--json`); the HTTP API is at `/openapi.json`. Studio is frozen while new
 capabilities land in the CLI, recipes and SDK first.
