@@ -112,4 +112,6 @@ the package build and four installation checks.
 Configure the hosted CodeRabbit Triage merge rule for EvoAB. Match open,
 reviewed pull requests with an approved provider review decision. Exclude
 the `do-not-merge` label, keep automatic repairs off, and use merge commits.
-CodeRabbit's GitHub integration performs the merge under branch protection.
+When enabling the rule, use Review matches to select eligible existing PRs
+for processing as well as future matches. CodeRabbit's GitHub integration
+performs the merge under branch protection.
