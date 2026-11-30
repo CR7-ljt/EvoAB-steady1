@@ -10,6 +10,11 @@
 - Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
   an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
 
+- R1 Lite hardware `check_move_feasibility` now uses NumPy and the calibrated
+  URDF. Existing `[kinematics]` settings continue to work. Hardware setup
+  can drop the separate MuJoCo installation step. The R1 Lite simulator
+  supplies its arm geometry to the same waypoint solver.
+
 - R1 Lite simulation and hardware feasibility checks now clamp each arm joint's
   IK seed angle to its model limits before testing for convergence.
 
