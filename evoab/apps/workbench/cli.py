@@ -100,6 +100,9 @@ def _runs_show(bench, args) -> None:
         print(f"{'timing':18} llm {timing.get('llm_s', 0):.1f}s, tools {timing.get('tools_s', 0):.1f}s, "
               f"queue {timing.get('queue_wait_s', 0):.2f}s "
               f"(startup {timing.get('startup_s', 0):.1f}s, finalize {timing.get('finalize_s', 0):.1f}s)")
+        if timing.get("llm_by_model"):
+            durations = (f"{model}={duration:.2f}s" for model, duration in timing["llm_by_model"].items())
+            print(f"{'model_timing':18} {', '.join(durations)}")
         tools_by_name = timing.get("tools_by_name") or {}
         if tools_by_name:
             top = [f"{k} {v['duration_s']:.1f}s ({v['calls']}x)" for k, v in list(tools_by_name.items())[:5]]

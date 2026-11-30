@@ -354,7 +354,8 @@ def read_run_calls(run_dir: Path) -> tuple[list[dict[str, Any]], bool]:
                     or any(type(value) is not int or value < 0
                            for key, value in row["usage"].items() if key in USAGE_KEYS)
                     or not all(isinstance(row.get(key), str) for key in ("role", "phase"))
-                    or (row.get("model") is not None and not isinstance(row["model"], str))
+                    or any(row.get(key) is not None and not isinstance(row[key], str)
+                           for key in ("model", "preset", "role_run"))
                     or (row.get("started_at") is not None and
                         (not isinstance(row["started_at"], (float, int)) or not math.isfinite(row["started_at"])))
                     or (("inference" in row or "attempt" in row) and
@@ -371,6 +372,7 @@ def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
     """Derive current totals from physical attempts, including post-seal verification."""
     total = empty_usage()
     by_role: dict[str, dict[str, int]] = {}
+    by_role_preset: dict[str, dict[str, dict[str, int]]] = {}
     by_phase: dict[str, dict[str, int]] = {}
     by_model: dict[str, dict[str, int]] = {}
     by_source: dict[str, dict[str, int]] = {}
@@ -381,11 +383,14 @@ def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
         usage = call.get("usage")
         add_usage(total, usage)
         add_usage(by_model.setdefault(call.get("model") or "—", empty_usage()), usage)
+        presets = by_role_preset.setdefault(role, {})
+        add_usage(presets.setdefault(call.get("preset") or "—", empty_usage()), usage)
         for groups, key in ((by_role, role), (by_phase, phase), (by_source, source)):
             add_usage(groups.setdefault(key, empty_usage()), usage)
     return {"usage": total, "usage_by_source": by_source, "usage_complete": complete,
             "usage_recorded": (Path(run_dir) / LLM_CALLS_FILE).is_file(),
-            "usage_by_role": by_role, "usage_by_phase": by_phase, "usage_by_model": by_model}
+            "usage_by_role": by_role, "usage_by_role_preset": by_role_preset,
+            "usage_by_phase": by_phase, "usage_by_model": by_model}
 
 
 def collect_run_usage(run_dir: Path) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
@@ -468,13 +473,15 @@ def collect_run_timing(
     llm_unanchored_s = 0.0
     llm_by_phase: dict[str, float] = {}
     llm_by_role: dict[str, float] = {}
+    llm_by_model: dict[str, float] = {}
 
-    def _add_llm(role: str, phase: str, dur: float | None, start: float | None = None) -> None:
+    def _add_llm(role: str, phase: str, model: str, dur: float | None, start: float | None = None) -> None:
         nonlocal llm_unanchored_s
         if dur is None or dur <= 0:
             return
         llm_by_phase[phase] = llm_by_phase.get(phase, 0.0) + dur
         llm_by_role[role] = llm_by_role.get(role, 0.0) + dur
+        llm_by_model[model] = llm_by_model.get(model, 0.0) + dur
         if start is not None and start > 0:
             llm_intervals.append((start, start + dur))
         else:
@@ -484,7 +491,8 @@ def collect_run_timing(
     for row in calls:
         if row.get("phase") == "verifier" or (role_run is not None and row.get("role_run") != role_run):
             continue
-        _add_llm(row["role"], row["phase"], _first_float(row.get("latency_s")), _first_float(row.get("started_at")))
+        _add_llm(row["role"], row["phase"], row.get("model") or "—",
+                 _first_float(row.get("latency_s")), _first_float(row.get("started_at")))
 
     llm_s = interval_duration(llm_intervals) + llm_unanchored_s
 
@@ -602,6 +610,7 @@ def collect_run_timing(
         "llm_s": round(llm_s, 3),
         "llm_by_phase": {k: round(v, 3) for k, v in llm_by_phase.items() if v > 0},
         "llm_by_role": {k: round(v, 3) for k, v in llm_by_role.items() if v > 0},
+        "llm_by_model": {k: round(v, 3) for k, v in llm_by_model.items() if v > 0},
         "tools_s": round(tools_s, 3),
         "queue_wait_s": round(queue_wait_s, 3),
         "tools_by_name": rounded_tools,
@@ -609,9 +618,9 @@ def collect_run_timing(
 
     # 3. Optional telemetry span breakdown (--telemetry standard) without requiring telemetry on.
     trace_path = run_dir / "telemetry" / "trace.jsonl"
+    env_intervals: list[tuple[float, float]] = []
+    perc_intervals: list[tuple[float, float]] = []
     if trace_path.is_file():
-        env_intervals: list[tuple[float, float]] = []
-        perc_intervals: list[tuple[float, float]] = []
         for span in _read_jsonl(trace_path):
             if span.get("kind") != "span":
                 continue
@@ -635,4 +644,9 @@ def collect_run_timing(
             result["env_rpc_s"] = round(interval_duration(env_intervals), 3)
             result["perception_s"] = round(interval_duration(perc_intervals), 3)
 
+    work_end = t_finalize if t_finalize is not None else t_end
+    if t_work_start is not None and work_end is not None:
+        covered = interval_duration((max(start, t_work_start), min(end, work_end))
+                                    for start, end in (*llm_intervals, *tool_intervals, *env_intervals, *perc_intervals))
+        result["other_s"] = round(max(0., agent_s - covered - llm_unanchored_s - unanchored_tool_s), 3)
     return result

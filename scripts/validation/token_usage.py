@@ -300,6 +300,7 @@ class PhysicalLLMCallLedgerTests(unittest.TestCase):
             self.assertEqual(acc["usage_by_role"]["main"]["total_tokens"], 1140 + 2150)
             self.assertEqual(acc["usage_by_role"]["controller"]["total_tokens"], 450)
             self.assertEqual(acc["usage_by_role"]["reviewer"]["total_tokens"], 655)
+            self.assertIn("p-main", acc["usage_by_role_preset"]["main"])
 
 
 class PerStepTimingAndHookTests(unittest.TestCase):
@@ -1012,12 +1013,16 @@ class AccountingReviewTests(unittest.TestCase):
                 await hook.before_iteration(context)
                 with llm_call_scope(root, observe_attempt=hook.observe_model_attempt):
                     with llm_call_scope(root, phase="compaction"):
-                        record_run_llm_call({"started_at_ms": 100_000, "duration_ms": 2000})
+                        record_run_llm_call({"model": "M", "started_at_ms": 100_000, "duration_ms": 2000})
                     await hook.before_model_request()
-                    record_run_llm_call({"started_at_ms": 102_000, "duration_ms": 1000})
+                    record_run_llm_call({"model": "N", "started_at_ms": 102_000, "duration_ms": 1000})
                 await hook.after_iteration(context)
             asyncio.run(run_round())
             self.assertEqual(json.loads(hook.path.read_text())["timing"]["llm_s"], 3)
+            timing = collect_run_timing(root, started_at=99, agent_started_at=100,
+                                        finalize_started_at=104, finished_at=105)
+            self.assertEqual(timing["llm_by_model"], {"M": 2., "N": 1.})
+            self.assertEqual(timing["other_s"], 1.)
 
     def test_failed_write_recovers_once_and_models_stay_distinct(self):
         with tempfile.TemporaryDirectory() as directory:

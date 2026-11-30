@@ -133,6 +133,7 @@ function renderHead() {
   const tr = RV.trace;
   const u = run.usage || {};
   const tm = run.timing || {};
+  const roleUsage = Object.entries(run.usage_by_role || {});
   const direct = tr?.kind === "direct";
   const robotCalls = !tr ? null : direct ? tr.totals.steps
     : tr.calls.filter((c) => c.executor === "robot").length + tr.calls.reduce((n, c) => n + c.nested.length, 0);
@@ -150,7 +151,10 @@ function renderHead() {
     ["同任务同模型", run.attempt && `第 ${run.attempt} 次`],
     ...(run.usage_complete === false ? [["用量记录", "记录不完整"]] :
       run.usage_recorded === false ? [["用量记录", "未记录"]] : []),
-    ...Object.entries(run.usage_by_model || {}).map(([name, usage]) => [name, fmtTokens(usage.total_tokens)]),
+    ...Object.entries(run.usage_by_model || {}).map(([name, usage]) => [
+      name, [fmtTokens(usage.total_tokens), tm.llm_by_model?.[name] != null && secs(tm.llm_by_model[name])].filter(Boolean).join(" · "),
+    ]),
+    ...(roleUsage.length > 1 ? roleUsage.map(([role, usage]) => [`角色 ${role}`, fmtTokens(usage.total_tokens)]) : []),
     ["输入词元", fmtTokens(u.input_tokens)], ["输出词元", fmtTokens(u.output_tokens)],
     ["缓存命中", u.cached_input_tokens && fmtInt(u.cached_input_tokens)],
     ["缓存写入", u.cache_write_tokens && fmtInt(u.cache_write_tokens)],

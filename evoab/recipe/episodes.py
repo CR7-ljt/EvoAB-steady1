@@ -64,6 +64,7 @@ def build_sequence_summary(
     """Aggregate token usage, timing, and outcomes across repeated episodes."""
     total_usage = empty_usage()
     timing_totals = {key: 0.0 for key in _TIMING_SUM_KEYS}
+    llm_groups = {key: {} for key in ("llm_by_role", "llm_by_phase", "llm_by_model")}
     tools_by_name: dict[str, dict[str, Any]] = {}
     for ep in episode_records:
         ep_usage = normalize_usage(ep.get("usage"))
@@ -71,6 +72,12 @@ def build_sequence_summary(
         ep_timing = ep.get("timing") if isinstance(ep.get("timing"), dict) else {}
         for key in _TIMING_SUM_KEYS:
             timing_totals[key] += float(ep_timing.get(key) or 0.0)
+        for key, totals in llm_groups.items():
+            for label, duration in (ep_timing.get(key) or {}).items():
+                totals[label] = totals.get(label, 0.0) + duration
+        for key in ("other_s", "env_rpc_s", "perception_s"):
+            if key in ep_timing:
+                timing_totals[key] = timing_totals.get(key, 0.0) + ep_timing[key]
         for tname, tinfo in (ep_timing.get("tools_by_name") or {}).items():
             if not isinstance(tinfo, dict):
                 continue
@@ -103,6 +110,8 @@ def build_sequence_summary(
         "usage_complete": all(ep.get("usage_recorded") and ep.get("usage_complete") for ep in episode_records),
         "timing": {
             **{key: round(val, 3) for key, val in timing_totals.items()},
+            **{key: {label: round(duration, 3) for label, duration in totals.items()}
+               for key, totals in llm_groups.items() if totals},
             "tools_by_name": rounded_tools,
         },
         "episodes": episode_records,
