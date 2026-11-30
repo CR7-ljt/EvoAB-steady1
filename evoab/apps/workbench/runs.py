@@ -1,8 +1,10 @@
 """Read run directories: identity, status, outcome and model usage.
 
-Usage comes from the provider responses each run records under
-``codex_responses/exchange_*/response.body.gz`` (OpenAI-style ``usage``).
-Finished runs cache their totals in ``studio_usage.json``.
+Usage comes from the finalized ``run_summary`` in ``trajectory.jsonl`` when present,
+or is aggregated directly from run-local records (``agent/rounds.jsonl``,
+``direct/calls.jsonl``, delegated ``roles/*/``, reviewer archives and observation
+auto-prompt records). Archived legacy runs remain readable and cache their totals
+in ``studio_usage.json``.
 """
 
 from __future__ import annotations
@@ -17,6 +19,12 @@ from typing import Any
 
 from evoab.apps.workbench import jobs
 from evoab.records.artifacts.trajectory import read_run_records
+from evoab.records.artifacts.usage import (
+    collect_run_usage,
+    empty_usage,
+    has_native_usage_records,
+    normalize_usage,
+)
 
 #: An unfinalized run whose files changed this recently counts as running.
 RUNNING_WINDOW_S = 180
@@ -50,31 +58,11 @@ def _usage_from_body(raw: str) -> dict[str, Any] | None:
 
 
 def collect_usage(run_dir: Path) -> dict[str, int]:
-    """Sum token usage over every recorded provider exchange of one run."""
-    totals = {
-        "requests": 0,
-        "input_tokens": 0,
-        "cached_input_tokens": 0,
-        "output_tokens": 0,
-        "reasoning_tokens": 0,
-        "total_tokens": 0,
-    }
-    # Direct policies record every attempt's usage with the inference.
-    calls = run_dir / "direct" / "calls.jsonl"
-    if calls.is_file():
-        for line in calls.read_text(encoding="utf-8").splitlines():
-            try:
-                record = json.loads(line)
-            except ValueError:
-                continue
-            for attempt in record.get("attempts", []):
-                usage = attempt.get("usage") or {}
-                totals["requests"] += 1
-                totals["input_tokens"] += int(usage.get("input_tokens") or 0)
-                totals["output_tokens"] += int(usage.get("output_tokens") or 0)
-                totals["cached_input_tokens"] += int(usage.get("cached_input_tokens") or 0)
-                totals["total_tokens"] += int(usage.get("total_tokens") or 0)
+    """Sum token usage over every recorded model call of one run."""
+    totals, _ = collect_run_usage(run_dir)
+    if totals["requests"] or has_native_usage_records(run_dir):
         return totals
+    totals = empty_usage()
     q0_metas = sorted(run_dir.glob("q0/sessions/*/api/*/attempt_*/meta.json"))
     if q0_metas:
         for meta_path in q0_metas:
@@ -126,12 +114,14 @@ def collect_usage(run_dir: Path) -> dict[str, int]:
     return totals
 
 
-def _usage(run_dir: Path, finished: bool) -> dict[str, int]:
+def _usage(run_dir: Path, finished: bool, result: dict[str, Any] | None = None) -> dict[str, int]:
+    if finished and isinstance((result or {}).get("usage"), dict) and "requests" in result["usage"]:
+        return normalize_usage(result["usage"])
     cache = run_dir / USAGE_CACHE
     if finished:
         cached = _read_json(cache)
-        if cached is not None:
-            return cached
+        if cached is not None and (cached.get("requests") or not has_native_usage_records(run_dir)):
+            return normalize_usage(cached)
     usage = collect_usage(run_dir)
     if finished:
         try:
@@ -143,7 +133,7 @@ def _usage(run_dir: Path, finished: bool) -> dict[str, int]:
 
 def _last_change(run_dir: Path) -> float:
     latest = run_dir.stat().st_mtime
-    for name in ("trajectory.jsonl", "monitor_frames.jsonl", "service.log"):
+    for name in ("trajectory.jsonl", "monitor_frames.jsonl", "service.log", "agent/rounds.jsonl", "direct/calls.jsonl"):
         try:
             latest = max(latest, (run_dir / name).stat().st_mtime)
         except OSError:
@@ -239,7 +229,7 @@ def summarize_run(
         "error": (result or {}).get("error") or (
             supervisor.get("error") if supervisor.get("state") == "evaluator_failed" else None
         ) or launch.get("error"),
-        "usage": _usage(run_dir, finished),
+        "usage": _usage(run_dir, finished, result),
     }
 
 

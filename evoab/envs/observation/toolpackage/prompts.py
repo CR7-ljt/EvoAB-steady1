@@ -5,10 +5,12 @@ import base64
 import json
 import os
 import re
+import time
 from typing import Any
 
 import httpx
 
+from evoab.records.artifacts.usage import empty_usage, normalize_usage
 from evoab.records.telemetry.logging import get_logger
 
 from .config import AutoPromptConfig, TargetConfig, TargetsConfig
@@ -97,8 +99,8 @@ def extract_prompts_by_vlm(
     config: AutoPromptConfig,
     *,
     first_frame_png: bytes | None = None,
-) -> list[TargetSpec]:
-    """Call an OpenAI-compatible VLM/LLM once at episode start to extract object prompts."""
+) -> tuple[list[TargetSpec], dict[str, Any]]:
+    """Call an OpenAI-compatible VLM/LLM once at episode start and return ``(targets, usage_meta)``."""
     if not config.vlm_base_url or not config.vlm_model:
         raise ValueError("VLM prompt extraction requires vlm_base_url and vlm_model")
     api_key = os.environ.get(config.vlm_api_key_env, "")
@@ -133,6 +135,7 @@ def extract_prompts_by_vlm(
             {"role": "user", "content": user_content},
         ],
     }
+    started = time.monotonic()
     response = httpx.post(
         url,
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -140,7 +143,8 @@ def extract_prompts_by_vlm(
         timeout=config.vlm_timeout_s,
     )
     response.raise_for_status()
-    content = response.json()["choices"][0]["message"]["content"]
+    body = response.json()
+    content = body["choices"][0]["message"]["content"]
     parsed = _parse_json_object(content)
     items = parsed.get("targets") if isinstance(parsed, dict) else None
     if not isinstance(items, list):
@@ -162,7 +166,13 @@ def extract_prompts_by_vlm(
         result.append(TargetSpec(label=label, prompt=prompt, source="auto_vlm"))
         if len(result) >= config.max_targets:
             break
-    return result
+    meta: dict[str, Any] = {
+        "strategy": "vlm",
+        "model": config.vlm_model,
+        "elapsed_s": round(time.monotonic() - started, 3),
+        **normalize_usage(body.get("usage"), requests=1),
+    }
+    return result, meta
 
 
 def _parse_json_object(text: str) -> Any:
@@ -187,25 +197,31 @@ def _from_config(items: list[TargetConfig], *, source: str) -> list[TargetSpec]:
     ]
 
 
-def resolve_targets(
+def resolve_targets_with_metadata(
     *,
     task: str,
     instruction: str,
     targets_config: TargetsConfig,
     auto_prompt: AutoPromptConfig,
     first_frame_png: bytes | None = None,
-) -> tuple[TargetSpec, ...]:
-    """Resolve episode target prompts: explicit task config -> default -> VLM/rule auto-extraction."""
+) -> tuple[tuple[TargetSpec, ...], dict[str, Any]]:
+    """Resolve episode target prompts and return ``(targets, prompt_usage_metadata)``."""
     if task and task in targets_config.by_task and targets_config.by_task[task]:
-        return tuple(_from_config(targets_config.by_task[task], source=f"task_config:{task}"))
+        return tuple(_from_config(targets_config.by_task[task], source=f"task_config:{task}")), {
+            "strategy": "task_config", **empty_usage(),
+        }
     # Also match normalized task basename (e.g. "suite/task_name" -> "task_name").
     short_task = task.rsplit("/", 1)[-1] if task else ""
     if short_task and short_task in targets_config.by_task and targets_config.by_task[short_task]:
-        return tuple(_from_config(targets_config.by_task[short_task], source=f"task_config:{short_task}"))
+        return tuple(_from_config(targets_config.by_task[short_task], source=f"task_config:{short_task}")), {
+            "strategy": "task_config", **empty_usage(),
+        }
     if targets_config.default:
-        return tuple(_from_config(targets_config.default, source="default_config"))
+        return tuple(_from_config(targets_config.default, source="default_config")), {
+            "strategy": "default_config", **empty_usage(),
+        }
     if not auto_prompt.enabled:
-        return ()
+        return (), {"strategy": "disabled", **empty_usage()}
 
     if auto_prompt.strategy in ("vlm", "hybrid"):
         has_vlm = bool(
@@ -215,9 +231,11 @@ def resolve_targets(
         )
         if has_vlm:
             try:
-                extracted = extract_prompts_by_vlm(instruction, auto_prompt, first_frame_png=first_frame_png)
+                extracted, meta = extract_prompts_by_vlm(
+                    instruction, auto_prompt, first_frame_png=first_frame_png
+                )
                 if extracted:
-                    return tuple(extracted)
+                    return tuple(extracted), meta
             except Exception as error:
                 if auto_prompt.strategy == "vlm":
                     raise
@@ -229,4 +247,25 @@ def resolve_targets(
             )
 
     fallback_text = instruction or short_task.replace("_", " ")
-    return tuple(extract_prompts_by_rule(fallback_text, max_targets=auto_prompt.max_targets))
+    return tuple(extract_prompts_by_rule(fallback_text, max_targets=auto_prompt.max_targets)), {
+        "strategy": "rule", **empty_usage(),
+    }
+
+
+def resolve_targets(
+    *,
+    task: str,
+    instruction: str,
+    targets_config: TargetsConfig,
+    auto_prompt: AutoPromptConfig,
+    first_frame_png: bytes | None = None,
+) -> tuple[TargetSpec, ...]:
+    """Resolve episode target prompts: explicit task config -> default -> VLM/rule auto-extraction."""
+    targets, _ = resolve_targets_with_metadata(
+        task=task,
+        instruction=instruction,
+        targets_config=targets_config,
+        auto_prompt=auto_prompt,
+        first_frame_png=first_frame_png,
+    )
+    return targets

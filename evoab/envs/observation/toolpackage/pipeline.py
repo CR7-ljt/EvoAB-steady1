@@ -17,7 +17,7 @@ from evoab.records.telemetry.logging import get_logger
 from .config import ObservationPipelineConfig, PluginConfig, TargetConfig
 from .contracts import DetectionAnnotation, FrameInput, TargetSpec, VisualProcessor
 from .plugins import create_processor
-from .prompts import resolve_targets
+from .prompts import resolve_targets_with_metadata
 from .renderer import render_annotations
 
 logger = get_logger("observation.toolpackage.pipeline")
@@ -51,6 +51,7 @@ class ObservationPipeline:
         self.archive_dir = Path(archive_dir).expanduser().resolve() if archive_dir is not None else None
         self._lock = threading.RLock()
         self._targets: tuple[TargetSpec, ...] | None = None
+        self._prompt_usage: dict[str, Any] = {}
         self._target_task = ""
         self._target_instruction = ""
         self._frames_processed = 0
@@ -102,7 +103,7 @@ class ObservationPipeline:
         with self._lock:
             if self._targets is not None:
                 return self._targets
-            resolved = resolve_targets(
+            resolved, prompt_usage = resolve_targets_with_metadata(
                 task=task,
                 instruction=instruction,
                 targets_config=self.config.targets,
@@ -110,9 +111,10 @@ class ObservationPipeline:
                 first_frame_png=first_frame_png,
             )
             self._targets = resolved
+            self._prompt_usage = dict(prompt_usage)
             self._target_task = task
             self._target_instruction = instruction
-            self._persist_targets(resolved, task=task, instruction=instruction)
+            self._persist_targets(resolved, task=task, instruction=instruction, prompt_usage=prompt_usage)
             logger.info(
                 "Resolved %d observation targets for task=%r: %s",
                 len(resolved),
@@ -163,7 +165,12 @@ class ObservationPipeline:
         result = tuple(converted)
         with self._lock:
             self._targets = result
-            self._persist_targets(result, task=self._target_task, instruction=self._target_instruction)
+            self._persist_targets(
+                result,
+                task=self._target_task,
+                instruction=self._target_instruction,
+                prompt_usage=self._prompt_usage,
+            )
         return result
 
     def process_frame(
@@ -250,6 +257,7 @@ class ObservationPipeline:
                 "cameras": self.config.cameras,
                 "targets_resolved": self._targets is not None,
                 "targets": [item.to_dict() for item in (self._targets or ())],
+                "prompt_usage": dict(self._prompt_usage),
                 "frames_processed": self._frames_processed,
                 "render_enabled": self.config.render.enabled,
                 "dedup_iou_threshold": self.config.dedup_iou_threshold,
@@ -271,13 +279,21 @@ class ObservationPipeline:
                     except Exception as error:
                         logger.warning("Failed to close observation plugin %s: %s", plugin_cfg.type, error)
 
-    def _persist_targets(self, targets: tuple[TargetSpec, ...], *, task: str, instruction: str) -> None:
+    def _persist_targets(
+        self,
+        targets: tuple[TargetSpec, ...],
+        *,
+        task: str,
+        instruction: str,
+        prompt_usage: dict[str, Any] | None = None,
+    ) -> None:
         if self.archive_dir is None:
             return
         payload = {
             "task": task,
             "instruction": instruction,
             "updated_at": time.time(),
+            **({"prompt_usage": dict(prompt_usage)} if prompt_usage else {}),
             "targets": [item.to_dict() for item in targets],
         }
         (self.archive_dir / "targets.json").write_text(

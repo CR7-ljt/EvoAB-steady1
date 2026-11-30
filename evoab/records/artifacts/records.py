@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from evoab.records.artifacts.trajectory import TRAJECTORY, read_run_records
+from evoab.records.artifacts.usage import empty_usage
 
 
 @dataclass(frozen=True)
@@ -40,6 +41,11 @@ class RunResult:
     @property
     def storage_errors(self) -> dict[str, str]:
         return dict(self.record.get("storage_errors", {}))
+
+    @property
+    def usage(self) -> dict[str, int]:
+        raw = self.record.get("usage")
+        return dict(raw) if isinstance(raw, dict) else empty_usage()
 
 
 @dataclass(frozen=True)

@@ -232,8 +232,11 @@ standalone `grasp`, `release`, and `hold` calls with these `move` arguments.
 ## Results
 
 Each run writes a directory under `--output-dir`. The append-only
-`trajectory.jsonl` holds run events, the native outcome, the run summary, and
-the verification verdict when enabled. Each new record begins with a readable
+`trajectory.jsonl` holds run events, the native outcome, the run summary
+(including aggregated `usage` and `usage_by_source` across agent rounds, Direct
+inferences, delegated roles, chunk reviews and observation auto-prompting), and
+the verification verdict (with its own `usage` when model-backed verification
+is enabled). Each new record begins with a readable
 English `label`, such as `Tool · move · Receipt` or `Verification Result`.
 The `type` field identifies the event schema. For `AgentActivity`, the original
 activity title is stored as `activity_label` in new records. Older runs may
