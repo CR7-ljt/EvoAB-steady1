@@ -14,10 +14,14 @@ import hashlib
 import json
 import re
 import time
+from collections import defaultdict
+from functools import cache
 from pathlib import Path
 from typing import Any
 
+from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench import jobs
+from evoab.records.artifacts.discovery import discover, recording_only
 from evoab.records.artifacts.trajectory import read_run_records
 from evoab.records.artifacts.usage import (
     add_usage,
@@ -34,7 +38,8 @@ USAGE_CACHE = "studio_usage.json"
 USAGE_CACHE_VERSION = 2
 #: Launch records and logs written by Studio under the runs root.
 STUDIO_DIR = ".studio"
-_RUN_DIR_LINE = re.compile(r"--run-dir (\S+)")
+# Existing Studio logs record the replay command emitted by their version of the monitor.
+_RUN_DIR_LINE = re.compile(r"^(?:Replay later: evoab replay |Replay: evoab monitor --run-dir )(.+)$", re.MULTILINE)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -140,11 +145,20 @@ def load_launches(root: Path) -> list[dict[str, Any]]:
         except OSError:
             text = ""
         match = _RUN_DIR_LINE.search(text)
-        record["run_dir"] = Path(match.group(1)).name if match else None
+        record["run_dir"] = str(Path(match.group(1).strip()).expanduser().resolve()) if match else None
         record["log_tail"] = "\n".join(text.strip().splitlines()[-6:])
         record["alive"] = jobs.is_running(record)
         launches.append(record)
     return launches
+
+
+def _first_event(directory: Path) -> dict:
+    try:
+        with (directory / "trajectory.jsonl").open("rb") as stream:
+            record = json.loads(stream.readline())
+            return record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def summarize_run(
@@ -155,24 +169,45 @@ def summarize_run(
     run = read_run_records(run_dir)
     result = run.result
     launch = launch or {}
-    if result is None and not launch and not (run_dir / "supervisor.json").exists():
+    movie_archive = recording_only(run_dir, result)
+    if result is None and not movie_archive and not launch and not any((run_dir / name).is_file() for name in (
+        "trajectory.jsonl", "monitor.json", "supervisor.json",
+    )):
         return None
     outcome = run.native_outcome or {}
     supervisor = _read_json(run_dir / "supervisor.json") or {}
+    monitor = _read_json(run_dir / "monitor.json") or {}
+    first = _first_event(run_dir)
     config = (result or {}).get("config") or {}
     instruction = (result or {}).get("instruction") or launch.get("instruction")
     if not instruction:
-        instruction = (_read_json(run_dir / "monitor.json") or {}).get("instruction")
+        instruction = monitor.get("instruction") or first.get("instruction")
+    integration = (result or {}).get("integration") or config.get("integration") or launch.get("integration")
+    integration = integration or monitor.get("integration") or first.get("integration")
+    target = ROBOT_BACKENDS.get(integration)
     finished = result is not None
     if finished:
-        status = "success" if result.get("task_success") else ("error" if result.get("error") else "failure")
+        if result.get("task_success"):
+            status = "success"
+        elif result.get("error") or (target and result.get("accepted") is False):
+            status = "error"
+        elif target and result.get("task_success") is None and not result.get("failure_category"):
+            status = "unverified"
+        else:
+            status = "failure"
     elif supervisor.get("state") == "evaluator_failed":
         status = "error"
+    elif movie_archive and not launch.get("alive"):
+        status = "unverified"
     elif launch.get("alive") or (not launch and now - _last_change(run_dir) < RUNNING_WINDOW_S):
         status = "running"
     else:
         status = "interrupted"
-    started = launch.get("started_at") or run_dir.stat().st_ctime
+    started = launch.get("started_at") or monitor.get("started_at") or first.get("timestamp") or first.get("timestamp_unix_s")
+    if started is None:
+        # The session directory includes its creation timestamp, even after an archive is copied.
+        stamp = re.search(r"_(\d+)_[0-9a-f]{8}$", run_dir.name)
+        started = int(stamp[1]) if stamp else run_dir.stat().st_ctime
     elapsed = (result or {}).get("elapsed_s")
     if elapsed is None:
         elapsed = (now if status == "running" else _last_change(run_dir)) - started
@@ -182,13 +217,16 @@ def summarize_run(
         "monitor_id": hashlib.sha256(str(run_dir.resolve()).encode()).hexdigest()[:16],
         "launch_id": launch.get("launch_id"),
         "status": status,
+        "recording_only": movie_archive and not launch.get("alive"),
         "instruction": instruction,
         "task": (result or {}).get("task_id") or launch.get("task"),
-        "integration": (result or {}).get("integration") or launch.get("integration"),
+        "integration": integration,
         "profile": launch.get("profile") or config.get("runtime_profile"),
         "benchmark": (result or {}).get("suite") or launch.get("benchmark"),
         "embodiment": launch.get("embodiment"),
-        "simulated": launch.get("simulated", True),
+        "robot": target.robot if target else None,
+        "backend": target.backend if target else None,
+        "simulated": not target.physical if target else launch.get("simulated", True),
         "provider_id": launch.get("provider_id"),
         "provider": launch.get("provider_label"),
         "model": (result or {}).get("model_preset") or (result or {}).get("model") or launch.get("model"),
@@ -219,6 +257,7 @@ def summarize_run(
 def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
     """A launch whose run directory has not appeared yet."""
     alive = bool(launch.get("alive"))
+    target = ROBOT_BACKENDS.get(launch.get("integration"))
     return {
         "id": None,
         "monitor_id": None,
@@ -228,9 +267,11 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "instruction": launch.get("instruction"),
         "integration": launch.get("integration"),
         "profile": launch.get("profile"),
+        "robot": target.robot if target else None,
+        "backend": target.backend if target else None,
         "benchmark": launch.get("benchmark"),
         "embodiment": launch.get("embodiment"),
-        "simulated": launch.get("simulated", True),
+        "simulated": not target.physical if target else launch.get("simulated", True),
         "provider_id": launch.get("provider_id"),
         "provider": launch.get("provider_label"),
         "model": launch.get("model"),
@@ -246,23 +287,21 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "environment_steps": None,
         "task_success": None,
         "agent_message": None,
-        "error": None if alive else launch.get("log_tail"),
+        "error": None if alive else launch.get("error") or launch.get("log_tail"),
         "usage": {"requests": 0, "input_tokens": 0, "cached_input_tokens": 0,
                   "output_tokens": 0, "reasoning_tokens": 0, "total_tokens": 0},
     }
 
 
-def _method(run: dict[str, Any]) -> str:
+def _method(method_id: str | None, agent: str) -> str:
     """``Method label · agent`` for a run, using the method library when the method still exists."""
     from evoab.agent.loop import agent_launch
     from evoab.recipe.methods import get_method
 
-    method_id = run.get("method_id")
     try:
         method = get_method(method_id) if method_id else None
     except ValueError:
         method = None
-    agent = run.get("agent") or "—"
     try:
         registered = agent_launch(agent) if agent != "—" else None
     except ValueError:
@@ -275,31 +314,93 @@ def _method(run: dict[str, Any]) -> str:
 def short_id(run: dict[str, Any]) -> str:
     """Display id: the random suffix of the run directory, else of the launch id."""
     if run.get("id"):
-        return str(run["id"]).rsplit("_", 1)[-1]
+        return Path(run.get("directory") or run["id"]).name.rsplit("_", 1)[-1]
     return str(run.get("launch_id") or "").rsplit("_", 1)[-1]
 
 
-def scan_runs(root: Path) -> list[dict[str, Any]]:
-    """All runs directly under ``root`` plus pending Studio launches, newest first.
-
-    Each run also gets its method label, a short display id and ``attempt``:
-    the how-many-th started run of the same task with the same model (oldest
-    first). Launches that never created a run directory get no attempt.
-    """
+def run_directories(root: Path) -> dict[str, Path]:
+    """Map URL-segment IDs to run directories, including distinct runs with the same basename."""
     if not root.is_dir():
-        return []
+        return {}
+    root = root.resolve()
+    directories = {}
+    for path in discover([root], include_root=False):
+        relative = path.relative_to(root).as_posix()
+        # Flat generated names keep their existing links. Nested IDs must fit one HTTP segment.
+        run_id = relative
+        if not re.fullmatch(r"[\w.-]+", relative, re.ASCII):
+            run_id = "~" + hashlib.sha256(relative.encode()).hexdigest()
+        directories[run_id] = path
+    return directories
+
+
+def _match_launches(
+    root: Path, directories: dict[str, Path], launches: list[dict[str, Any]]
+) -> tuple[dict[Path, dict[str, Any]], list[dict[str, Any]]]:
+    """Match current paths first, then uniquely identifiable paths from a relocated archive."""
+    relative_paths, basenames = defaultdict(set), defaultdict(set)
+    current = {path.resolve() for path in directories.values()}
+    for path in directories.values():
+        target = path.resolve()
+        for spelling in (path, target):
+            parts = spelling.relative_to(root).parts
+            relative_paths[parts].add(target)
+            basenames[spelling.name].add(target)
+
+    exact, relocated = defaultdict(list), defaultdict(list)
+    pending = []
+    for launch in launches:
+        logged = launch.get("run_dir")
+        if logged:
+            path = Path(logged)
+            if path in current:
+                exact[path].append(launch)
+                continue
+            if original_root := launch.get("output_root"):
+                old_root = Path(original_root)
+                relative = path.relative_to(old_root).parts if path.is_relative_to(old_root) else ()
+                candidates = relative_paths.get(relative, set())
+            else:
+                # An old root component may also be a directory inside the new archive.
+                # All matching full relative paths are possible until the root is known.
+                parts = path.parts
+                candidates = set().union(*(relative_paths.get(parts[i:], ()) for i in range(len(parts))))
+                if not candidates:
+                    candidates = basenames.get(path.name, set())
+            if candidates:
+                if len(candidates) == 1:
+                    relocated[next(iter(candidates))].append(launch)
+                continue
+            # A log that announced a run is not evidence of a failed launch after archival.
+            if not launch.get("alive"):
+                continue
+        pending.append(launch)
+    by_directory = {}
+    for path in current:
+        candidates = exact.get(path) or relocated.get(path, [])
+        if len(candidates) == 1:
+            by_directory[path] = candidates[0]
+    return by_directory, pending
+
+
+def scan_runs(root: Path, directories: dict[str, Path] | None = None) -> list[dict[str, Any]]:
+    """Runs throughout the archive plus pending launches, ordered by their start time."""
+    root = root.resolve()
     now = time.time()
-    launches = load_launches(root)
-    by_dir = {launch["run_dir"]: launch for launch in launches if launch["run_dir"]}
+    if directories is None:
+        directories = run_directories(root)
+    by_dir, pending = _match_launches(root, directories, load_launches(root))
     runs = []
-    for child in root.iterdir():
-        if child.is_dir() and child.name != STUDIO_DIR:
-            summary = summarize_run(child, now, by_dir.get(child.name))
-            if summary is not None:
-                runs.append(summary)
-    runs.extend(_pending(launch, now) for launch in launches if not launch["run_dir"])
+    for run_id, path in directories.items():
+        relative = path.relative_to(root).as_posix()
+        summary = summarize_run(path, now, by_dir.get(path.resolve()))
+        if summary is not None:
+            summary.update(id=run_id, directory=relative)
+            runs.append(summary)
+    runs.extend(_pending(launch, now) for launch in pending)
     runs.sort(key=lambda r: r["started_at"] or 0)
     counts: dict[tuple[Any, ...], int] = {}
+    method_label = cache(_method)
     for run in runs:
         if run["id"]:
             key = (run.get("integration"), run.get("profile"), run.get("task"), run.get("model"))
@@ -308,7 +409,7 @@ def scan_runs(root: Path) -> list[dict[str, Any]]:
         else:
             run["attempt"] = None
         run["short_id"] = short_id(run)
-        run["method"] = _method(run)
+        run["method"] = method_label(run.get("method_id"), run.get("agent") or "—")
         run["key"] = f"run/{run['id']}" if run["id"] else f"launch/{run['launch_id']}"
     runs.reverse()
     return runs

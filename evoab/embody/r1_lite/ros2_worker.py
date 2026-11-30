@@ -26,7 +26,7 @@ class SDK:
         self.pose_publishers = {}
         self.gripper_publishers = {}
         inputs = {
-            ("scene", None): (args.scene_topic, CompressedImage),
+            **{("camera", name): (topic, CompressedImage) for name, topic in args.camera_topics.items()},
             **{("pose", side): (f"/motion_control/pose_ee_arm_{side}", PoseStamped) for side in ARMS},
             **{("joints", side): (f"/hdas/feedback_arm_{side}", JointState) for side in ARMS},
             **{("gripper", side): (f"/hdas/feedback_gripper_{side}", JointState) for side in ARMS},
@@ -44,10 +44,9 @@ class SDK:
         stamp = msg.header.stamp
         self.samples[key] = (stamp.sec * 1_000_000_000 + stamp.nanosec, msg)
 
-    def read(self, *, image, after=0):
+    def read(self, cameras=(), *, after=0):
         keys = [(field, side) for side in ARMS for field in ("pose", "joints", "gripper")]
-        if image:
-            keys.append(("scene", None))
+        keys.extend(("camera", name) for name in cameras)
         deadline = time.monotonic() + self.args.timeout
         while rclpy.ok():
             now = self.node.get_clock().now().nanoseconds
@@ -57,7 +56,7 @@ class SDK:
             if not missing:
                 stamps = [self.samples[key][0] for key in keys]
                 if max(stamps) - min(stamps) <= 100_000_000:
-                    return self.feedback(image)
+                    return self.feedback(cameras)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 if missing:
@@ -67,7 +66,7 @@ class SDK:
             rclpy.spin_once(self.node, timeout_sec=min(remaining, 0.05))
         raise RuntimeError("ROS context closed")
 
-    def feedback(self, image):
+    def feedback(self, cameras):
         arms = {}
         for side in ARMS:
             _, measured = self.samples["pose", side]
@@ -83,9 +82,10 @@ class SDK:
         stamp = min(self.samples[field, side][0]
                     for side in ARMS for field in ("pose", "joints", "gripper"))
         data = {"arms": arms, "captured_at": stamp / 1e9}
-        if image:
-            stamp, frame = self.samples["scene", None]
-            data.update(captured_at=stamp / 1e9, scene=base64.b64encode(bytes(frame.data)).decode("ascii"))
+        if cameras:
+            data["captured_at"] = min(self.samples["camera", name][0] for name in cameras) / 1e9
+            data["images"] = {name: base64.b64encode(bytes(self.samples["camera", name][1].data)).decode("ascii")
+                              for name in cameras}
         return data
 
     def prepare(self, targets, frame_id, stamp):
@@ -118,7 +118,7 @@ class SDK:
         try:
             if request["operation"] == "read":
                 after = self.node.get_clock().now().nanoseconds if request.get("fresh") else 0
-                data = self.read(image=request["image"], after=after)
+                data = self.read(request["cameras"], after=after)
             elif request["operation"] == "step":
                 stamp = self.node.get_clock().now()
                 messages = self.prepare(request["targets"], request["frame_id"], stamp)
@@ -127,7 +127,7 @@ class SDK:
                     pub.publish(message)
                 self.last_dispatch_ns = self.node.get_clock().now().nanoseconds
                 after = self.last_dispatch_ns + int(self.args.period * 1e9)
-                data = self.read(image=False, after=after)
+                data = self.read(after=after)
             else:
                 raise ValueError("Unknown SDK worker operation")
             return json.dumps({"data": data}, allow_nan=False)
@@ -137,7 +137,7 @@ class SDK:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scene-topic", required=True)
+    parser.add_argument("--camera-topics", type=json.loads, required=True)
     parser.add_argument("--period", type=float, required=True)
     parser.add_argument("--timeout", type=float, required=True)
     parser.add_argument("--max-age", type=float, required=True)

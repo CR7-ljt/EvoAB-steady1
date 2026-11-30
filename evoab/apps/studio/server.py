@@ -10,7 +10,10 @@ thumbnails. The machine-readable API description is served at
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
+import ipaddress
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -19,11 +22,13 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from evoab.apps.studio.model_settings import model_settings_router
 from evoab.apps.studio.monitor import RescanningCollection, live_progress
 from evoab.apps.web.server import create_monitor_app, preview_image
-from evoab.apps.workbench import Workbench, WorkbenchError
+from evoab.apps.workbench import Workbench, WorkbenchError, recordings
+from evoab.apps.workbench.runs import STUDIO_DIR
 from evoab.records import default_runs_root
 
 STATIC = Path(__file__).parent / "static"
@@ -40,8 +45,31 @@ def create_app(runs_root: Path) -> FastAPI:
     app = FastAPI(title="EvoAB Studio", docs_url=None, redoc_url=None)
     app.include_router(model_settings_router())
     bench = Workbench(runs_root)
+    video_encoder = asyncio.Lock()
+    # Only the operator starting Studio can register prepared robot destinations.
+    services = {url.strip().rstrip("/") for url in os.environ.get(
+        "EVOAB_STUDIO_ROBOT_URLS", "http://127.0.0.1:18790,http://127.0.0.1:18791"
+    ).split(",") if url.strip()}
+
+    def authorize_operator(request: Request) -> None:
+        peer = request.client.host if request.client else ""
+        local_names = {"localhost", "127.0.0.1", "::1"}
+        try:
+            local_peer = ipaddress.ip_address(peer).is_loopback
+        except ValueError:
+            local_peer = False
+        origin = request.headers.get("origin")
+        if (not local_peer or request.url.hostname not in local_names
+                or (origin and origin != f"{request.url.scheme}://{request.url.netloc}")):
+            raise HTTPException(status_code=403, detail="Use loopback Studio or an authenticated loopback tunnel")
+
+    def authorize_robot(request: Request, env_url: str) -> None:
+        authorize_operator(request)
+        if env_url.rstrip("/") not in services:
+            raise HTTPException(status_code=403, detail="Register the episode URL in EVOAB_STUDIO_ROBOT_URLS")
+
     collection = RescanningCollection(bench.runs_root)
-    app.mount("/replay", create_monitor_app(collection))
+    app.mount("/replay", create_monitor_app(collection, authorize_original=authorize_operator))
     app.mount("/static", StaticFiles(directory=STATIC), name="studio-static")
 
     @app.exception_handler(WorkbenchError)
@@ -83,19 +111,32 @@ def create_app(runs_root: Path) -> FastAPI:
 
     # -- benchmarks -----------------------------------------------------------
 
+    @app.post("/api/episodes/probe")
+    def probe(request: Request, integration: str = Body(...), env_url: str = Body(...), profile: str = Body(...)) -> dict:
+        from evoab.embody import ROBOT_BACKENDS
+        from evoab.envs import probe_episode
+        target = ROBOT_BACKENDS.get(integration)
+        if target is None or target.backend != profile:
+            raise HTTPException(status_code=400, detail="Select a robot backend to inspect an episode URL")
+        authorize_robot(request, env_url)
+        try:
+            return probe_episode(integration, env_url)
+        except (ValueError, OSError, RuntimeError) as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
     @app.get("/api/benchmarks")
     def benchmark_list() -> list[dict[str, Any]]:
         return bench.benchmarks()
 
-    @app.get("/api/benchmarks/{integration}/team-tools")
+    @app.get("/api/targets/{integration}/team-tools")
     def team_tools(integration: str) -> dict:
         return bench.team_tools(integration)
 
-    @app.post("/api/benchmarks/{integration}/team-preview")
+    @app.post("/api/targets/{integration}/team-preview")
     def team_preview(integration: str, payload: dict = Body(...), graph: bool = False) -> dict:
         return bench.team_preview(integration, payload, graph=graph)
 
-    @app.get("/api/benchmarks/{integration}/tools")
+    @app.get("/api/targets/{integration}/tools")
     def benchmark_tools(integration: str, method: str, agent: str) -> dict[str, list[str]]:
         return bench.tool_groups(integration, method, agent)
 
@@ -175,12 +216,15 @@ def create_app(runs_root: Path) -> FastAPI:
         return {"runs": items, "totals": bench.usage(items)}
 
     @app.post("/api/runs", status_code=201)
-    def run_start(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    def run_start(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        from evoab.embody import ROBOT_BACKENDS
+        if payload.get("integration") in ROBOT_BACKENDS:
+            authorize_robot(request, str(payload.get("env_url") or ""))
         return bench.launch(payload)
 
     @app.post("/api/runs/{launch_id}/stop")
-    def run_stop(launch_id: str) -> dict[str, Any]:
-        return bench.stop(launch_id)
+    def run_stop(launch_id: str, request: Request) -> dict[str, Any]:
+        return bench.stop(launch_id, authorize_robot=lambda: authorize_operator(request))
 
     @app.get("/api/runs/{launch_id}/log")
     def run_log(launch_id: str) -> dict[str, Any]:
@@ -196,8 +240,33 @@ def create_app(runs_root: Path) -> FastAPI:
     def run_round(run_id: str, index: int) -> dict[str, Any]:
         return bench.round(run_id, index)
 
+    @app.get("/api/trace/{run_id}/videos")
+    def videos(run_id: str, request: Request) -> list[str]:
+        authorize_operator(request)
+        return list(recordings.sources(bench.run_dir(run_id), runs_root=bench.runs_root))
+
+    @app.get("/api/trace/{run_id}/video")
+    async def video(run_id: str, track: str, request: Request) -> FileResponse:
+        authorize_operator(request)
+        run_dir = await run_in_threadpool(bench.run_dir, run_id)
+        tracks = await run_in_threadpool(recordings.sources, run_dir, runs_root=bench.runs_root)
+        source = tracks.get(track)
+        if source is None:
+            raise HTTPException(404, "Recording unavailable")
+        cache = bench.runs_root / STUDIO_DIR / "video-cache"
+        path = await run_in_threadpool(recordings.video_path, source, cache)
+        if not isinstance(source, Path) and not path.is_file():
+            async with video_encoder:
+                try:
+                    await run_in_threadpool(recordings.encode_video, source, path)
+                except recordings.RecordingCacheFull:
+                    raise HTTPException(507, "Studio's generated video cache is full") from None
+        return FileResponse(path, media_type="video/webm" if path.suffix.lower() == ".webm" else "video/mp4",
+                            headers={"Cache-Control": "private, no-cache"})
+
     @app.get("/api/trace/{run_id}/files/{relative:path}")
-    def run_file(run_id: str, relative: str, width: int | None = None) -> Response:
+    def run_file(run_id: str, relative: str, request: Request, width: int | None = None) -> Response:
+        authorize_operator(request)
         path = bench.run_file(run_id, relative)
         headers = {"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
         if width is not None and path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):

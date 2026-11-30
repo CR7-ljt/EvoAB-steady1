@@ -267,7 +267,7 @@ function harnessPreview(w, runtime) {
     timer = setTimeout(async () => {
       if (!root.isConnected) return;
       try {
-        const graph = await api(`/api/benchmarks/${encodeURIComponent(w.bench.integration)}/team-preview?graph=true`, {
+        const graph = await api(`/api/targets/${encodeURIComponent(w.bench.integration)}/team-preview?graph=true`, {
           method: "POST", json: { method: w.method, agent: w.agent, team: configuredTeam(w) },
         });
         if (current !== revision || !root.isConnected) return;
@@ -291,7 +291,7 @@ async function stepMethod(body) {
     if (!teamCatalogs.has(integration) || !METHODS_BY_INTEGRATION.has(integration)) {
       body.append(h("p", { class: "muted" }, "正在读取可用工具…"));
       const [groups] = await Promise.all([
-        api(`/api/benchmarks/${encodeURIComponent(integration)}/team-tools`), loadMethods(integration),
+        api(`/api/targets/${encodeURIComponent(integration)}/team-tools`), loadMethods(integration),
       ]);
       teamCatalogs.set(integration, groups);
       if (body.isConnected) route();
@@ -311,7 +311,9 @@ async function stepMethod(body) {
       body.append(h("p", { class: "muted" }, selectedMethod().summary));
       return;
     }
-    const groups = teamCatalogs.get(integration);
+    const unavailable = new Set(w.bench.info?.unavailable_tools || []);
+    const groups = Object.fromEntries(Object.entries(teamCatalogs.get(integration)).map(([id, tools]) =>
+      [id, tools.filter((name) => !unavailable.has(name))]));
     if (!w.team) w.team = [newAgentCard("planner", groups)];
     const method = selectedMethod();
     if (!method) throw new Error("当前环境没有可用的方法");
@@ -329,7 +331,7 @@ async function downloadTeamRecipe(button) {
   const w = S.wizard;
   button.disabled = true;
   try {
-    const recipe = await api(`/api/benchmarks/${encodeURIComponent(w.bench.integration)}/team-preview`, {
+    const recipe = await api(`/api/targets/${encodeURIComponent(w.bench.integration)}/team-preview`, {
       method: "POST", json: { method: w.method, agent: w.agent, team: configuredTeam(w) },
     });
     const url = URL.createObjectURL(new Blob([JSON.stringify(recipe, null, 2)], { type: "application/json" }));

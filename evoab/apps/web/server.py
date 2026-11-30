@@ -5,7 +5,6 @@ import asyncio
 from pathlib import Path
 import hashlib
 import json
-import os
 import io
 from functools import lru_cache
 import threading
@@ -34,29 +33,6 @@ def thumbnail(source, width):
         stream = io.BytesIO()
         image.save(stream, format='JPEG', quality=82)
         return stream.getvalue()
-
-
-def discover(paths):
-    roots = []
-    for raw in paths:
-        path = Path(raw).expanduser().resolve()
-        if not path.is_dir():
-            raise ValueError(f'Run directory does not exist: {path}')
-        if any((path / f).is_file() for f in ('result.json', 'trajectory.jsonl', 'monitor.json', 'deployment.json')):
-            roots.append(path)
-        else:
-            found = set()
-            # Image/model caches are leaves, not potential run directories.
-            for directory, children, files in os.walk(path, followlinks=False):
-                children[:] = [n for n in children if n not in {
-                    'images', 'artifacts', 'videos', 'monitor_media', '.codex',
-                    'codex_responses', 'telemetry', 'scratch', 'home', 'tmp',
-                }]
-                if set(files) & {'result.json', 'trajectory.jsonl', 'monitor.json'}:
-                    found.add(Path(directory))
-                    children[:] = []
-            roots.extend(sorted(found))
-    return list(dict.fromkeys(roots))
 
 
 class Collection:
@@ -88,7 +64,7 @@ class Collection:
         return entries
 
 
-def create_monitor_app(collection):
+def create_monitor_app(collection, *, authorize_original=None):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get('/api/runs')
@@ -121,7 +97,9 @@ def create_monitor_app(collection):
             headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
     @app.get('/api/runs/{run_id}/media/{relative:path}')
-    def media(run_id: str, relative: str, width: int | None = None):
+    def media(run_id: str, relative: str, request: Request, width: int | None = None):
+        if width is None and authorize_original is not None:
+            authorize_original(request)
         reader = collection.reader(run_id)
         allowed = {f['path'] for f in reader.refresh()['frames']}
         if relative not in allowed:

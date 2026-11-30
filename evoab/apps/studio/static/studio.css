@@ -159,10 +159,13 @@ code, .mono { font-family: var(--mono); font-size: 12.5px; }
 .mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .mode-grid .mode-choice { padding: 18px; gap: 6px; }
 .mode-choice .title { font-size: 18px; }
+.connection-form { margin-top: 12px; }
+.connection-form [role="status"]:not(:empty) { margin-top: 12px; overflow-wrap: anywhere; }
 .choice-arrow { position: absolute; right: 14px; top: 16px; color: var(--muted); }
 .bench-choice .meta { margin-top: auto; padding-top: 8px; }
 @media (max-width: 600px) {
   .step-tab { flex-direction: column; gap: 2px; }
+  .mode-grid { grid-template-columns: 1fr; }
   .mode-grid .mode-choice { padding: 14px; }
 }
 .model-effort { margin-top: 16px; }
@@ -691,3 +694,8 @@ details.sys.inner { margin: 6px 0; }
 .episode-row .chips { margin: 0; }
 .episode-layout { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
 .variant-choice { display: inline-flex; gap: 6px; }
+
+#rvRecording:empty { display: none; }
+.replay-source { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 13px; }
+#rvRecording video { display: block; width: 100%; max-height: 55vh; background: #121416; }
+.show-recording > :is(.cams, .transport, .lanes, .dp-cams, .dp-track, .dp-legend, .dp-playback) { display: none; }

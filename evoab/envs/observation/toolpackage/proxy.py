@@ -24,7 +24,7 @@ from .pipeline import ObservationPipeline
 
 logger = get_logger("observation.toolpackage.proxy")
 
-_PASSTHROUGH_REQUEST_HEADERS = ("x-episode-id", "content-type", "traceparent")
+_PASSTHROUGH_REQUEST_HEADERS = ("x-episode-id", "x-episode-instance-id", "content-type", "traceparent")
 
 
 class ObservationProxyService:

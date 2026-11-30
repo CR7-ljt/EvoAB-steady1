@@ -64,7 +64,7 @@ def _runs_show(bench, args) -> None:
     if args.json:
         _print_json(run)
         return
-    for key in ("short_id", "id", "launch_id", "status", "integration", "benchmark", "task", "method", "provider",
+    for key in ("short_id", "id", "directory", "launch_id", "status", "integration", "benchmark", "task", "method", "provider",
                 "model", "reasoning_effort", "attempt", "environment_steps", "max_steps", "elapsed_s", "error",
                 "agent_message"):
         if run.get(key) not in (None, ""):
@@ -225,7 +225,8 @@ def _runs_launch(bench, args) -> None:
 
 def _methods(bench, args) -> None:
     action = getattr(args, "action", None) or "list"
-    args.integration = _target(getattr(args, "benchmark", None))[0]
+    from evoab.cli import selected_integration
+    args.integration = selected_integration(args)
     if action == "list":
         items = bench.methods(args.integration)
         if args.json:
@@ -253,7 +254,7 @@ def _methods(bench, args) -> None:
         for name, role in compiled.roles.items():
             print(f"{name:12} {'+'.join(role.act):18} tools={', '.join(role.selected_tools) or '—'}"
                   + (f" delegates={', '.join(role.delegates)}" if role.delegates else ""))
-        print(f"{method.id}: valid for {args.benchmark}")
+        print(f"{method.id}: valid for {args.benchmark or args.integration}")
 
 
 def _runs_stop(bench, args) -> None:
@@ -376,11 +377,11 @@ def _tasks(bench, args) -> None:
 def _previews(benchmark: str) -> None:
     """Download a benchmark's optional expert preview videos (Studio shows them beside tasks)."""
     from types import SimpleNamespace
-    from evoab.envs import apply_benchmark
+    from evoab.envs import apply_target
     from evoab.envs.docker.config import adapter_for
     from evoab.envs.docker.runtime import read_runtime
     args = SimpleNamespace(benchmark=benchmark, task=None, command="images", cache_dir=None)
-    apply_benchmark(args)
+    apply_target(args)
     adapter = adapter_for(args)
     download = getattr(adapter, "prepare_previews", None)
     if download is None:
@@ -425,7 +426,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     runs = sub.add_parser("runs", help="List, launch, inspect and stop runs").add_subparsers(dest="action", required=True)
     p = runs.add_parser("list", parents=[common], help="List runs, newest first")
-    p.add_argument("--status", choices=("running", "starting", "success", "failure", "error", "interrupted", "failed"))
+    p.add_argument("--status", choices=("running", "starting", "success", "unverified", "failure", "error", "interrupted", "failed"))
     p.add_argument("--limit", type=int, default=0)
     p.set_defaults(handler=_runs_list)
     for name, handler, help_text in (("show", _runs_show, "Summary of one run"),
@@ -451,16 +452,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Override a recipe value by dotted path, e.g. --set 'roles.main.action.horizon=[16,32]'")
     p.set_defaults(handler=_runs_launch)
 
+    from evoab.cli import add_target_arguments
     me = sub.add_parser("methods", help="The method library and its components").add_subparsers(dest="action")
     p = me.add_parser("list", parents=[common], help="Methods and how they act")
-    p.add_argument("--benchmark", help="Only methods usable on this benchmark")
+    add_target_arguments(p)
     p.set_defaults(handler=_methods)
     p = me.add_parser("components", parents=[common], help="Building blocks a recipe can name")
-    p.add_argument("--benchmark", help="Include this benchmark's tool modules")
+    add_target_arguments(p)
     p.set_defaults(handler=_methods)
     p = me.add_parser("validate", parents=[common], help="Compile a method id or recipe file against a benchmark")
     p.add_argument("recipe")
-    p.add_argument("--benchmark", required=True)
+    add_target_arguments(p, required=True)
     p.set_defaults(handler=_methods)
 
     models = sub.add_parser("models", parents=[common], help="Model providers and presets (default: list)")
@@ -544,7 +546,8 @@ def main(argv: list[str]) -> int:
     if args.command == "settings" and not getattr(args, "action", None):
         args.action, args.json, args.runs_root, args.handler = "show", False, None, _settings
     if args.command == "methods" and not getattr(args, "action", None):
-        args.action, args.json, args.runs_root, args.handler, args.benchmark = "list", False, None, _methods, None
+        args.action, args.json, args.runs_root, args.handler = "list", False, None, _methods
+        args.benchmark = args.robot = args.backend = None
     bench = Workbench(args.runs_root)
     try:
         args.handler(bench, args)

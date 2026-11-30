@@ -65,6 +65,54 @@ function pageRun(main, key) {
   renderLaunchLog(run);
 }
 
+// The run timeline includes model waits. A recording plays in simulation time in the same viewport.
+async function loadRecording(run, trace) {
+  const holder = $("rvRecording");
+  if (!holder || isLive(run) || run.simulated === false || holder.dataset.run === run.id) return;
+  holder.dataset.run = run.id;
+  const base = `/api/trace/${encodeURIComponent(run.id)}`;
+  try {
+    const tracks = await api(`${base}/videos`);
+    if (!holder.isConnected || !tracks.length) return;
+    const picker = h("select", { class: "select", id: "rvSource", "aria-label": "回放来源" },
+      (!run.recording_only || trace.frames.length > 0) && h("option", { value: "" }, "运行时间线"),
+      tracks.map((name) => h("option", { value: name }, `录像 · ${name}`)));
+    const media = h("div", {});
+    const player = h("video", { controls: true, playsinline: true, preload: "metadata", "aria-label": "仿真视频" });
+    const error = h("p", { class: "notice error", role: "status", hidden: true }, "无法播放这段录像。");
+    player.onerror = () => { error.hidden = false; };
+    picker.onchange = () => {
+      const track = picker.value;
+      holder.parentElement.classList.toggle("show-recording", !!track);
+      player.pause();
+      error.hidden = true;
+      if (track) {
+        if (trace.kind === "direct") pause(); else stopPlay();
+        player.src = `${base}/video?track=${encodeURIComponent(track)}`;
+      }
+      put(media, track ? [player, error] : []);
+    };
+    put(holder, h("label", { class: "replay-source" }, "回放来源", picker), media);
+    if (run.recording_only || !trace.frames.length) {
+      picker.value = tracks[0];
+      picker.onchange();
+    }
+  } catch (error) {
+    if (holder.isConnected) {
+      delete holder.dataset.run;
+      put(holder, h("p", { class: "notice error" }, `无法读取录像：${error.message}`));
+    }
+  }
+}
+
+function showTimeline() {
+  const picker = $("rvSource");
+  if (picker?.value) {
+    picker.value = "";
+    picker.onchange();
+  }
+}
+
 function closeReplay() {
   if (typeof pause === "function" && DP.tr) { pause(); DP.tr = null; DP.cache.clear(); }
   document.removeEventListener("keydown", directKeys);
@@ -87,9 +135,16 @@ async function loadTrace() {
   if (RV.run !== run) return;
   const first = !RV.trace;
   RV.trace = trace;
+  if (run.recording_only && trace.kind !== "direct" && !trace.rounds.length && !trace.frames.length && !trace.calls.length) {
+    renderHead();
+    if (!$("rvRecording")) put($("rvBody"), h("div", { class: "card player" }, h("div", { id: "rvRecording" })));
+    loadRecording(run, trace);
+    return;
+  }
   if (trace.kind === "direct") {
     renderHead();
     renderDirect(first);
+    loadRecording(run, trace);
     clearInterval(RV.timer);
     RV.timer = trace.live || isLive(run) ? setInterval(() => !document.hidden && loadTrace(), 3000) : null;
     return;
@@ -98,6 +153,7 @@ async function loadTrace() {
   if (first || RV.follow) RV.t = endTime();
   renderHead();
   renderBody(first);
+  loadRecording(run, trace);
   clearInterval(RV.timer);
   RV.timer = trace.live || isLive(run) ? setInterval(() => !document.hidden && loadTrace(), 3000) : null;
 }
@@ -144,7 +200,7 @@ function renderHead() {
   const policy = direct ? tr.policy : {};
   const model = policy.model || {};
   const metadata = [
-    ["类型", run.simulated === false ? "真机" : "仿真"], ["评测集", runBenchmark(run)],
+    ["类型", run.simulated === false ? "真机" : "仿真"], ["运行目标", runTarget(run)],
     ["套件", run.benchmark && suiteLabel(run.benchmark)], ["本体", run.embodiment],
     ["API 提供商", model.provider || run.provider], ["推理强度", effortLabel(model.reasoning_effort || run.reasoning_effort)],
     ["动作表示", ({ abs_eef: "末端绝对位姿", delta_eef: "末端位姿增量" })[policy.representation] || policy.representation_label], ["动作块长度", policy.horizon?.join("–")],
@@ -167,9 +223,9 @@ function renderHead() {
       h("button", { class: "back", title: "返回", onclick: () => (history.length > 1 ? history.back() : (location.hash = "#history")) }, "←"),
       h("span", { class: "mono muted" }, runTitle(run)), pill(run.status),
       isLive(run) && run.launch_id ? h("button", { class: "btn small danger", onclick: (e) => stopRun(run, e.currentTarget) }, "停止") : null),
-    h("h1", {}, tr?.instruction || runTask(run)),
-    h("div", { class: "run-facts" }, h("b", {}, context), facts.map(([k, v]) => h("span", {}, k, " ", h("strong", {}, v)))),
-    h("div", { class: "run-disclosures" }, h("details", { id: "rvConfig", open: $("rvConfig")?.open }, h("summary", {}, "运行配置与用量"),
+    h("h1", {}, run.instruction || tr?.instruction || (run.recording_only ? "归档录像" : runTask(run))),
+    !run.recording_only && h("div", { class: "run-facts" }, h("b", {}, context), facts.map(([k, v]) => h("span", {}, k, " ", h("strong", {}, v)))),
+    !run.recording_only && h("div", { class: "run-disclosures" }, h("details", { id: "rvConfig", open: $("rvConfig")?.open }, h("summary", {}, "运行配置与用量"),
       h("dl", { class: "run-meta" }, metadata.filter(([, v]) => v != null && v !== false && v !== "").map(([k, v]) =>
         h("div", {}, h("dt", {}, k), h("dd", {}, v))))),
     endingDetails(run, tr))));
@@ -201,6 +257,7 @@ function renderBody(first) {
     body = h("div", { class: "rv-grid" },
       h("div", { class: "rv-left" },
         h("div", { class: "card player" },
+          h("div", { id: "rvRecording" }),
           h("div", { class: "cams", id: "rvCams" }),
           h("div", { class: "transport" },
             h("button", { class: "btn small", id: "rvPlay", onclick: togglePlay }, "▶ 播放"),
@@ -389,6 +446,7 @@ function highlight(scroll) {
 function select(id, pin) {
   const moment = RV.moments.find((m) => m.id === id);
   if (!moment) return;
+  showTimeline();
   if (pin) { RV.follow = false; stopPlay(); updateFollow(); }
   RV.selected = null;
   RV.open.add(id);
@@ -524,7 +582,7 @@ function drawFlow() {
     nodes.push(h("div", { class: "flow-group" }, "结束"));
     nodes.push(step("ending", "stage end",
       [h("span", { class: "t mono" }, clock(endTime())), h("b", {}, "结果判定"), originTag("code"), h("span", { class: "spacer" }),
-        pill(tr.ending.task_success ? "success" : "failure")],
+        pill(tr.ending.task_success == null ? "unverified" : tr.ending.task_success ? "success" : "failure")],
       h("ol", { class: "small" }, tr.ending.chain.map((l) => h("li", {}, l))),
       section("环境结果 native_outcome", h("pre", { class: "txt" }, pretty(tr.ending.native_outcome))),
       tr.ending.finish_request && Object.keys(tr.ending.finish_request).length ? section("finish 请求", h("pre", { class: "txt" }, pretty(tr.ending.finish_request))) : null));
@@ -697,5 +755,6 @@ function refreshRun(run) {
   }
   renderHead();
   if (run.id && !RV.trace) loadTrace();
+  else if (RV.trace) loadRecording(run, RV.trace);
   if (!run.id || promoted) renderLaunchLog(run);
 }

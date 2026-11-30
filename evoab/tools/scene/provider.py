@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from evoab.agent.context.prompt import PromptContribution
 from evoab.runtime.scheduler import ToolExecutionPolicy
-from evoab.envs.protocol.contracts import LIVE_ROBOT_STATE, CaptureRequest
+from evoab.envs.protocol.contracts import LIVE_ROBOT_STATE, CaptureRequest, EnvironmentDescription
 from evoab.tools.presentation import round_physical, state_for_model
 from evoab.tools.scene.perception import locate, snapshot_images, snapshot_metadata
 from evoab.tools.toolkit import ToolOutput, ToolProvider, ToolSpec, bind_tools, schema
@@ -107,6 +107,14 @@ def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibr
     return specs
 
 
+def camera_tool_specs(environment: EnvironmentDescription, *, segmentation_enabled: bool) -> list[ToolSpec]:
+    cameras = environment.cameras
+    return tool_specs([camera.name for camera in cameras], segmentation_enabled=segmentation_enabled,
+                      depth_cameras=[camera.name for camera in cameras if camera.has_depth],
+                      calibrated_cameras=[camera.name for camera in cameras if camera.has_calibration],
+                      scene_geometry=environment.metadata.get("scene_geometry", False))
+
+
 class SceneTools(ToolProvider):
     provider_id = "scene"
 
@@ -119,10 +127,7 @@ class SceneTools(ToolProvider):
 
     def _specs(self):
         cameras = self.episode.description.environment.cameras
-        specs = tool_specs([camera.name for camera in cameras], segmentation_enabled=self.perception is not None,
-                          depth_cameras=[camera.name for camera in cameras if camera.has_depth],
-                          calibrated_cameras=[camera.name for camera in cameras if camera.has_calibration],
-                          scene_geometry=self.episode.description.environment.metadata.get("scene_geometry", False))
+        specs = camera_tool_specs(self.episode.description.environment, segmentation_enabled=self.perception is not None)
         specs = [spec for spec in specs if spec.name in self.names]
         if ("get_robot_status" in self.names
                 and LIVE_ROBOT_STATE in getattr(self.episode.description, "capabilities", ())):
@@ -134,7 +139,7 @@ class SceneTools(ToolProvider):
                 "and the measurement time in seconds.",
                 schema({}), True,
             ))
-        if "locate" not in self.names:
+        if not any(spec.name == "locate" for spec in specs):
             channels = "RGB, depth and calibration" if any(camera.has_depth for camera in cameras) else (
                 "RGB and calibration" if any(camera.has_calibration for camera in cameras) else "RGB")
             specs = [replace(spec, description=(

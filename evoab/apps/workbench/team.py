@@ -7,7 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from evoab.recipe.schema import Brain, Capability, PromptSpec, Role
 from evoab.envs import load_integration
 from evoab.tools.selection import TOOL_GROUPS
-from evoab.apps.workbench import benchmarks
 
 DIRECT_TOOL = "actor_act"
 
@@ -22,8 +21,6 @@ class AgentCard(BaseModel):
 
 
 def team_catalog(integration: str) -> dict[str, list[str]]:
-    if integration not in {info.integration for info in benchmarks.REGISTRY}:
-        raise ValueError("Unknown benchmark")
     spec = load_integration(integration).get_integration_spec()
     groups = {module.name: [name for name in module.tools if name != "write_skill"]
               for module in spec.tool_modules if module.tools and module.name != "hybrid"}
