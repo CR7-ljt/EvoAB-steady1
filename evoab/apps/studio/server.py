@@ -241,11 +241,13 @@ def create_app(runs_root: Path) -> FastAPI:
         return bench.round(run_id, index)
 
     @app.get("/api/trace/{run_id}/videos")
-    def videos(run_id: str) -> list[str]:
+    def videos(run_id: str, request: Request) -> list[str]:
+        authorize_operator(request)
         return list(recordings.sources(bench.run_dir(run_id), runs_root=bench.runs_root))
 
     @app.get("/api/trace/{run_id}/video")
     async def video(run_id: str, track: str, request: Request) -> FileResponse:
+        authorize_operator(request)
         run_dir = await run_in_threadpool(bench.run_dir, run_id)
         tracks = await run_in_threadpool(recordings.sources, run_dir, runs_root=bench.runs_root)
         source = tracks.get(track)
@@ -254,7 +256,6 @@ def create_app(runs_root: Path) -> FastAPI:
         cache = bench.runs_root / STUDIO_DIR / "video-cache"
         path = await run_in_threadpool(recordings.video_path, source, cache)
         if not isinstance(source, Path) and not path.is_file():
-            authorize_operator(request)
             async with video_encoder:
                 try:
                     await run_in_threadpool(recordings.encode_video, source, path)

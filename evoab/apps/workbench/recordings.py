@@ -52,8 +52,7 @@ def sources(root: Path, *, runs_root: Path) -> dict[str, Path | Frames]:
         policy = trace._read_json(root / "direct" / "policy.json") or {}
         rate = policy.get("control_hz")
         for frame in trace._jsonl(root / "direct" / "frames.jsonl"):
-            add(frame["step"] / rate if rate else frame.get("captured_at"),
-                {k: direct_trace._relative(root, v) for k, v in frame["images"].items()})
+            add(frame["step"] / rate if rate else frame.get("captured_at"), frame["images"])
     if not tracks:
         for frame in trace._frames(root):
             at = frame["steps"] / hz if hz and frame["steps"] is not None else frame["t"]

@@ -438,6 +438,9 @@ class Workbench:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise Conflict(f"Episode {request.episode_id!r} is already in use by another run") from error
+            if ROBOT_BACKENDS[request.integration].physical and os.fstat(lock.fileno()).st_size:
+                raise Conflict("A worker already claimed this hardware episode. Confirm the robot is stopped "
+                               "and prepare a new episode instance before another launch.")
             # The child inherits the open file description and keeps the lock until it exits.
             yield lock.fileno()
 
@@ -482,7 +485,7 @@ class Workbench:
             jobs.interrupt(record)
         except OSError as error:
             raise Conflict(f"could not stop: {error}") from error
-        return {"stopped": launch_id}
+        return {"stop_requested": launch_id}
 
     def log(self, launch_id: str, lines: int = 200) -> str:
         self._launch_record(launch_id)

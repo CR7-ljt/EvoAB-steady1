@@ -334,14 +334,14 @@ def _match_launches(
     root: Path, directories: dict[str, Path], launches: list[dict[str, Any]]
 ) -> tuple[dict[Path, dict[str, Any]], list[dict[str, Any]]]:
     """Match current paths first, then uniquely identifiable paths from a relocated archive."""
-    suffixes = defaultdict(set)
+    relative_paths, basenames = defaultdict(set), defaultdict(set)
     current = {path.resolve() for path in directories.values()}
     for path in directories.values():
         target = path.resolve()
         for spelling in (path, target):
             parts = spelling.relative_to(root).parts
-            for start in range(len(parts)):
-                suffixes[parts[start:]].add(target)
+            relative_paths[parts].add(target)
+            basenames[spelling.name].add(target)
 
     exact, relocated = defaultdict(list), defaultdict(list)
     pending = []
@@ -352,16 +352,23 @@ def _match_launches(
             if path in current:
                 exact[path].append(launch)
                 continue
-            parts = path.parts
-            candidates = set()
-            for start in range(len(parts)):
-                candidates = suffixes.get(parts[start:], set())
-                if candidates:
-                    break
+            if original_root := launch.get("output_root"):
+                old_root = Path(original_root)
+                relative = path.relative_to(old_root).parts if path.is_relative_to(old_root) else ()
+                candidates = relative_paths.get(relative, set())
+            else:
+                # An old root component may also be a directory inside the new archive.
+                # All matching full relative paths are possible until the root is known.
+                parts = path.parts
+                candidates = set().union(*(relative_paths.get(parts[i:], ()) for i in range(len(parts))))
+                if not candidates:
+                    candidates = basenames.get(path.name, set())
             if candidates:
                 if len(candidates) == 1:
                     relocated[next(iter(candidates))].append(launch)
-                # A recorded but ambiguous run must not appear as a failed launch.
+                continue
+            # A log that announced a run is not evidence of a failed launch after archival.
+            if not launch.get("alive"):
                 continue
         pending.append(launch)
     by_directory = {}

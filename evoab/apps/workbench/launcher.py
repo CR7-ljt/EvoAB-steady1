@@ -10,6 +10,7 @@ import sys
 import time
 import json
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -333,6 +334,12 @@ def _narrow_entry_tools(recipe: Recipe, compiled, chosen: set[str]) -> Recipe:
     return recipe.model_copy(update={"roles": {**recipe.roles, recipe.loop.entry: role}})
 
 
+def _mark_hardware_claim(fd: int) -> None:
+    """A released physical worker owns this prepared instance, even after an interruption."""
+    os.write(fd, b"claimed\n")
+    os.fsync(fd)
+
+
 def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: int | None = None) -> str:
     """Start one run in its own process group; return its launch id.
 
@@ -350,14 +357,19 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: i
     target = ROBOT_BACKENDS.get(request.integration)
     env = os.environ.copy()
     env.pop("EVOAB_ENV_URL", None)
+    claim = None
     if episode_fd is not None:
         env["_EVOAB_EPISODE_LOCK_FD"] = str(episode_fd)
+        if target and target.physical:
+            claim = partial(_mark_hardware_claim, episode_fd)
     jobs.start(
         _build_command(request, method, agent, runs_root, recipe_path),
         runs_root / STUDIO_DIR / f"{launch_id}.json",
         env=env,
         pass_fds=(episode_fd,) if episode_fd is not None else (),
+        before_release=claim,
         launch_id=launch_id,
+        output_root=str(runs_root.resolve()),
         integration=request.integration,
         profile=request.profile,
         simulated=not target.physical if target else True,

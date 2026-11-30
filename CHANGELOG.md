@@ -34,6 +34,8 @@
   selected task in a managed Docker container. Studio accepts episode URLs for
   robot probes and robot launches only. Studio tool and team endpoints
   move from `/api/benchmarks/{integration}/` to `/api/targets/{integration}/`.
+  The stop endpoint returns `stop_requested` when it signals the local worker.
+  Hardware operators confirm the physical stop before preparing another instance.
   Existing run archives remain readable. Completed simulations now have a Studio
   single camera area for the event timeline and saved recordings. The R1 Lite
   simulator now uses the SDK pose-control interface, joint and gripper feedback,

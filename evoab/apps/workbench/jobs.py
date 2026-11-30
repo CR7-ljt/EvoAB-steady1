@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -82,7 +83,7 @@ def update_record(path: Path, **fields: Any) -> None:
 
 
 def start(command: list[str], record_path: Path, env: dict[str, str] | None = None, *,
-          pass_fds: tuple[int, ...] = (), **fields: Any) -> int:
+          pass_fds: tuple[int, ...] = (), before_release: Callable[[], None] | None = None, **fields: Any) -> int:
     """Start ``command`` in a new process group and write its record."""
     _ensure_reaper()
     record_path.parent.mkdir(parents=True, exist_ok=True)
@@ -100,6 +101,8 @@ def start(command: list[str], record_path: Path, env: dict[str, str] | None = No
                 record = {"pid": process.pid, "pid_start": _start_ticks(process.pid), "started_at": time.time(),
                           "exit_code": None, **fields}
                 write_json_atomic(record_path, record)
+                if before_release is not None:
+                    before_release()
                 ready.write(b"1")
             except BaseException:
                 ready.close()

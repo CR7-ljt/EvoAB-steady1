@@ -88,9 +88,9 @@ Open a completed simulation under **运行记录**. In the camera player, use
 **回放来源** to switch between the event timeline and a recording, then press
 play. Runs with only a recording open directly in video mode.
 Studio plays MP4 or WebM files in the run directory or its `videos/` folder.
-For runs with recorded camera frames, open Studio on loopback or through an SSH
-tunnel to generate the first seekable MP4. Any Studio reader can play an existing
-or cached recording. The generated movies share a 1 GiB limit under
+Open Studio on loopback or through an authenticated SSH tunnel to list and play
+recordings. For runs with camera frames, the first playback creates a seekable
+MP4. The generated movies share a 1 GiB limit under
 `.studio/video-cache/`. If it fills, stop Studio and clear the generated files
 there to make room. Studio discovers runs and aliases inside the configured runs
 root. To open a separate archive, select it explicitly with `evoab replay PATH`.
@@ -150,6 +150,9 @@ and `http://127.0.0.1:18791`. The CLI and SDK use the URL selected by the
 operator directly. A Studio worker reserves its episode for the local OS user across Studio configurations.
 Use one operator host and user per prepared robot service for the duration of an episode.
 Other hosts and direct SDK clients do not share the Studio reservation.
+On hardware, each released worker claims its prepared episode instance for one
+run. If it exits before remote finalization, confirm the physical robot is
+stopped and prepare a fresh service instance before running another episode.
 
 List targets with `evoab robots list`. Start the selected backend on the robot or simulation host.
 Set `ENV_URL` to its episode service address as reachable from the harness.
