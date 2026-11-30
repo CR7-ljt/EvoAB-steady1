@@ -54,7 +54,7 @@ print('Installed SDK:', evoab.__file__)
     command([python, '-m', 'evoab', '--version'])
     command([python, '-m', 'evoab', 'images', '--help'])
     # Offline method checks: the built-in agent needs no model or credential to validate a recipe.
-    for integration in ('libero', 'libero_pro', 'calvin', 'rmbench'):
+    for integration in ('libero', 'libero_pro', 'calvin'):
         for method in ('tools', 'code', 'action'):
             command([python, '-m', 'evoab', 'methods', 'validate', method, '--benchmark', integration])
     command([python, '-I', '-c', """from pathlib import Path
@@ -109,13 +109,11 @@ pro_policy = SessionConfig(benchmark='libero_pro', env_url='http://127.0.0.1:187
         'scene', {'id': 'hybrid', 'options': {'review': False}}, 'episode']}).resolve()
 assert pro_policy.tool_modules == ('scene', 'hybrid', 'episode')
 assert 'actor_act' in pro_policy.selected_tools and 'move' not in pro_policy.selected_tools
-rmbench = SessionConfig(integration='rmbench', env_url='http://127.0.0.1:18785',
-    recipe='tools', action_model_url='http://127.0.0.1:18769',
-    integration_options={'action_model_checkpoint_sha256': 'a' * 64},
-    recipe_overrides={'roles.main.capabilities': [
-        'scene', {'id': 'hybrid', 'options': {'review': False}}, 'episode']}).resolve()
-assert rmbench.tool_modules == ('scene', 'hybrid', 'episode')
-assert 'actor_act' in rmbench.selected_tools and 'move' not in rmbench.selected_tools
+from evoab.servers.actor.config import resolve_actor
+rmbench_actor = resolve_actor(dict(backend='simplememvla_rmbench', native_root='/runtime',
+                                 checkpoint='/weights', checkpoint_sha256='a' * 64))
+assert rmbench_actor.definition.name == 'simplememvla_rmbench'
+assert find_spec('evoab.envs.rmbench') is None
 assert not any(name in sys.modules for name in ('rmbench_sim', 'mujoco', 'torch', 'scipy'))
 assert {'tools', 'code', 'action'} == {
     m.id for m in __import__('evoab.recipe.methods', fromlist=['x']).list_methods()}
