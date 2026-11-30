@@ -15,6 +15,7 @@ from evoab.config import (
     resolve_config,
 )
 from evoab.envs import apply_benchmark, load_integration, resolve_benchmark
+from evoab.records import default_runs_root
 
 
 WORKBENCH_COMMANDS = {
@@ -121,7 +122,7 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
         help="Path to an external observation enhancement pipeline YAML/JSON (or EVOAB_OBS_PIPELINE)",
     )
     output = common.add_argument_group("Output and diagnostics")
-    output.add_argument("--output-dir")
+    output.add_argument("--output-dir", help="Where the run directory is created (default: $EVOAB_RUNS_ROOT or ~/evoab-runs)")
     output.add_argument(
         "--telemetry", choices=("off", "standard"), default="standard",
         help="Record traces and diagnostics in the run directory (default: standard)")
@@ -188,7 +189,8 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
     service.add_argument("--check", action="store_true",
                          help="Start the service, wait until it is ready, print its identity and stop it")
     service.add_argument("--run-id")
-    service.add_argument("--output-dir", default="runs")
+    service.add_argument("--output-dir", type=Path, default=default_runs_root(),
+                         help="Where the service writes its run directory (default: $EVOAB_RUNS_ROOT or ~/evoab-runs)")
     add_runtime_arguments(service)
     add_launch_arguments(service)
     # Resource commands are dispatched before this parser runs (see main); listed here for --help.

@@ -73,7 +73,7 @@ def _check(args) -> None:
 
 def _rows() -> list[dict]:
     from evoab.apps.workbench.benchmarks import overview
-    from evoab.apps.workbench.service import default_runs_root
+    from evoab.records import default_runs_root
     rows = []
     for item in overview(default_runs_root()):
         for profile in item["profiles"]:

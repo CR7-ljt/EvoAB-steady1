@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import uuid4
 
 from evoab.records.artifacts.run import build_run_result, normalize_run_result
@@ -67,6 +67,7 @@ class SessionAssembly:
     role_tools: dict[str, frozenset[str]] = field(default_factory=dict)
     delegation: "RoleDispatch | None" = None
     obs_proxy: Any | None = None
+    experience_lock: BinaryIO | None = None
     # The action-chunk tool agent roles call when they also act through action.
     chunk_tool: str | None = None
 
@@ -113,7 +114,8 @@ def assemble_session(args) -> SessionAssembly:
     executor = None
     observation_profile = None
     obs_proxy = None
-    output_dir = args.output_dir or "outputs"
+    experience_lock = None
+    output_dir = args.output_dir
     session_id = (
         f"{args.integration}_{args.agent_backend or 'tools'}_{int(time.time())}_{uuid4().hex[:8]}"
     )
@@ -127,6 +129,8 @@ def assemble_session(args) -> SessionAssembly:
     artifacts = ArtifactStore(session_dir)
     try:
         compiled = args.compiled_recipe
+        if getattr(args, "experience_dir", None) and args.recipe.loop.episodes.carry:
+            experience_lock = experience.reserve(Path(args.experience_dir))
         experience.prepare(args, session_dir)
         (session_dir / "recipe.json").write_text(json.dumps(
             {"id": args.recipe_id, "source": getattr(args, "recipe_source", None),
@@ -349,12 +353,13 @@ def assemble_session(args) -> SessionAssembly:
             role_tools=role_tools,
             delegation=dispatch,
             obs_proxy=obs_proxy,
+            experience_lock=experience_lock,
             chunk_tool=next((tool.name for item, provider in zip(assembly.selected, assembly.providers)
                              if item.name == "action" for tool in provider.get_tools()), None),
         )
     except BaseException as exc:
         # Stop producers and finish persistence before publishing even a failed startup.
-        for resource in (executor, observation_profile, session, obs_proxy, telemetry):
+        for resource in (experience_lock, executor, observation_profile, session, obs_proxy, telemetry):
             close_resource(resource)
         artifact_storage = finish_artifacts(artifacts)
         try:
@@ -622,7 +627,7 @@ class Session:
                 self._agent_result, error, self._started, bus=self.events)
             return self.result
         finally:
-            for resource in (self._agent, assembly.integration_session, assembly.obs_proxy, assembly.telemetry):
+            for resource in (assembly.experience_lock, self._agent, assembly.integration_session, assembly.obs_proxy, assembly.telemetry):
                 close_resource(resource)
 
     def close(self) -> None:
@@ -651,7 +656,7 @@ def run(args) -> None:
         if getattr(args, "monitor", False) and not getattr(args, "_monitor_parent", False):
             from evoab.apps.web.runtime import LiveMonitor
             if not getattr(args, "_session_dir", None):
-                args._session_dir = str(Path(args.output_dir or "outputs") / f"{args.integration}_{int(time.time())}_{uuid4().hex[:8]}")
+                args._session_dir = str(Path(args.output_dir) / f"{args.integration}_{int(time.time())}_{uuid4().hex[:8]}")
             monitor = LiveMonitor(args, args._session_dir).start()
             if args.env_url:
                 monitor.attach(args.env_url)

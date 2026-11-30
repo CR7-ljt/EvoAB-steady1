@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from evoab.records import default_runs_root
+
 STATUSES = frozenset({"ok", "warn", "fail", "skip"})
 MINIMUM_PYTHON = (3, 11)
 PACKAGE_NAMES = ("evoab", "evoab-runtime")
@@ -361,14 +363,8 @@ def check_output_dir(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> Check:
-    environment = os.environ if environ is None else environ
-    configured = (
-        os.fspath(output_dir)
-        if output_dir is not None
-        else environment.get("EVOAB_OUTPUT_DIR")
-    )
-    target = Path(configured).expanduser() if configured else Path("outputs")
-    hint = "Pass --output-dir or set EVOAB_OUTPUT_DIR to a writable directory."
+    target = Path(output_dir).expanduser() if output_dir is not None else default_runs_root(environ)
+    hint = "Pass --output-dir or set EVOAB_RUNS_ROOT to a writable directory."
     if target.exists():
         if not target.is_dir():
             return Check("output-dir", "fail", f"{target} exists and is not a directory", hint)
