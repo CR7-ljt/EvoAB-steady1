@@ -48,7 +48,7 @@ def create_app(runs_root: Path) -> FastAPI:
         "EVOAB_STUDIO_ROBOT_URLS", "http://127.0.0.1:18790,http://127.0.0.1:18791"
     ).split(",") if url.strip()}
 
-    def authorize_robot(request: Request, env_url: str) -> None:
+    def authorize_operator(request: Request) -> None:
         peer = request.client.host if request.client else ""
         local_names = {"localhost", "127.0.0.1", "::1"}
         try:
@@ -59,6 +59,9 @@ def create_app(runs_root: Path) -> FastAPI:
         if (not local_peer or request.url.hostname not in local_names
                 or (origin and origin != str(request.base_url).rstrip("/"))):
             raise HTTPException(status_code=403, detail="Use loopback Studio or an authenticated loopback tunnel")
+
+    def authorize_robot(request: Request, env_url: str) -> None:
+        authorize_operator(request)
         if env_url.rstrip("/") not in services:
             raise HTTPException(status_code=403, detail="Register the episode URL in EVOAB_STUDIO_ROBOT_URLS")
 
@@ -217,8 +220,8 @@ def create_app(runs_root: Path) -> FastAPI:
         return bench.launch(payload)
 
     @app.post("/api/runs/{launch_id}/stop")
-    def run_stop(launch_id: str) -> dict[str, Any]:
-        return bench.stop(launch_id)
+    def run_stop(launch_id: str, request: Request) -> dict[str, Any]:
+        return bench.stop(launch_id, authorize_robot=lambda: authorize_operator(request))
 
     @app.get("/api/runs/{launch_id}/log")
     def run_log(launch_id: str) -> dict[str, Any]:

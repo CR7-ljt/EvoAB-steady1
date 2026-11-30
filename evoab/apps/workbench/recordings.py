@@ -1,6 +1,7 @@
 """Playable recordings from one finalized run's videos or recorded camera frames."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 from collections import defaultdict
@@ -80,26 +81,31 @@ def video_file(source: Path | Frames, cache: Path) -> Path:
     output = cache / (digest.hexdigest() + ".mp4")
     if output.is_file():
         return output
-    with NamedTemporaryFile(dir=cache, suffix=".mp4", delete=False) as temporary:
-        temp = Path(temporary.name)
-    try:
-        with av.open(str(temp), "w", options={"movflags": "+faststart"}) as movie:
-            stream = movie.add_stream("libx264", rate=25)
-            stream.pix_fmt = "yuv420p"
-            stream.codec_context.time_base = Fraction(1, 1000)
-            last_pts = -1
-            for index, (at, path) in enumerate(source):
-                with Image.open(path) as image:
-                    if index == 0:
-                        stream.width = max(2, image.width // 2 * 2)
-                        stream.height = max(2, image.height // 2 * 2)
-                    frame = av.VideoFrame.from_image(image.convert("RGB"))
-                frame.pts = max(last_pts + 1, round((at - source[0][0]) * 1000))
-                frame.time_base = Fraction(1, 1000)
-                last_pts = frame.pts
-                movie.mux(stream.encode(frame))
-            movie.mux(stream.encode())
-        os.replace(temp, output)
-    finally:
-        temp.unlink(missing_ok=True)
+    # Concurrent browser requests share one encoder and reuse the completed file.
+    with (cache / ".encoder.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if output.is_file():
+            return output
+        with NamedTemporaryFile(dir=cache, suffix=".mp4", delete=False) as temporary:
+            temp = Path(temporary.name)
+        try:
+            with av.open(str(temp), "w", options={"movflags": "+faststart"}) as movie:
+                stream = movie.add_stream("libx264", rate=25)
+                stream.pix_fmt = "yuv420p"
+                stream.codec_context.time_base = Fraction(1, 1000)
+                last_pts = -1
+                for index, (at, path) in enumerate(source):
+                    with Image.open(path) as image:
+                        if index == 0:
+                            stream.width = max(2, image.width // 2 * 2)
+                            stream.height = max(2, image.height // 2 * 2)
+                        frame = av.VideoFrame.from_image(image.convert("RGB"))
+                    frame.pts = max(last_pts + 1, round((at - source[0][0]) * 1000))
+                    frame.time_base = Fraction(1, 1000)
+                    last_pts = frame.pts
+                    movie.mux(stream.encode(frame))
+                movie.mux(stream.encode())
+            os.replace(temp, output)
+        finally:
+            temp.unlink(missing_ok=True)
     return output

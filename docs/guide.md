@@ -144,7 +144,9 @@ Studio URL, or an authenticated SSH tunnel terminating on the Studio host.
 Set `EVOAB_STUDIO_ROBOT_URLS` to the comma-separated base URLs of prepared
 services before starting Studio. The defaults are `http://127.0.0.1:18790`
 and `http://127.0.0.1:18791`. The CLI and SDK use the URL selected by the
-operator directly.
+operator directly. A Studio worker reserves its episode for the local OS user across Studio configurations.
+Use one operator host and user per prepared robot service for the duration of an episode.
+Other hosts and direct SDK clients do not share the Studio reservation.
 
 List targets with `evoab robots list`. Start the selected backend on the robot or simulation host.
 Set `ENV_URL` to its episode service address as reachable from the harness.
@@ -235,7 +237,11 @@ separate service and connect to it as an R1 Lite robot target.
 MUJOCO_GL=osmesa python -m evoab.embody.r1_lite.mujoco_sim \
   --native-root ../GalaxeaManipSim --task kinematics_check \
   --run-id r1-lite-ik --output-dir /tmp/r1-lite-ik --port 18791
+```
 
+Leave the service running and start the client in a second terminal.
+
+```bash
 evoab run --robot r1_lite --backend mujoco --env-url http://127.0.0.1:18791 \
   --run-id r1-lite-ik --task kinematics_check --recipe tools --model MODEL_PRESET
 ```
@@ -324,7 +330,11 @@ area, an operator can start a supervised episode.
 ```bash
 python -m evoab.embody.r1_lite.server --hardware-config r1-lite.toml --enable-motion \
   --instruction "Your tabletop task" --run-id r1-episode-1 --output-dir runs/r1-episode-1
+```
 
+Leave the service running and start the client in a second terminal.
+
+```bash
 evoab run --robot r1_lite --backend hardware --env-url http://127.0.0.1:18790 \
   --run-id r1-episode-1 --recipe tools --model MODEL_PRESET
 ```

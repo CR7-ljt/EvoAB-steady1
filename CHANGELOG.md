@@ -12,9 +12,6 @@
   the current revision and retire the EvoAB merge App workflow. The package
   build and four installation checks remain required.
 
-- Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
-  an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
-
 - R1 Lite hardware `check_move_feasibility` now uses NumPy and the calibrated
   URDF. Existing `[kinematics]` settings continue to work. Hardware setup
   can drop the separate MuJoCo installation step. The R1 Lite simulator
@@ -42,8 +39,8 @@
   Use `--pose-path-ik` to match hardware that enables the optional read-only IK check.
   Studio history and
   `evoab runs list` now include nested experiment directories under the runs root.
-  The Studio benchmark command preview pins managed Docker with `--deploy local`,
-  which takes precedence over an inherited `EVOAB_ENV_URL`. Concurrent Studio
+  The Studio benchmark command preview uses
+  `env -u EVOAB_ENV_URL evoab run` to select managed Docker. Concurrent Studio
   launches of the same robot service instance now return a conflict across
   URL aliases. Studio API clients pass the probe's `episode_instance_id` alongside
   `episode_id` when submitting a robot launch. A worker starts after Studio

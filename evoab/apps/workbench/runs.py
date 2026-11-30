@@ -144,7 +144,7 @@ def load_launches(root: Path) -> list[dict[str, Any]]:
         except OSError:
             text = ""
         match = _RUN_DIR_LINE.search(text)
-        record["run_dir"] = Path(match.group(1)).name if match else None
+        record["run_dir"] = str(Path(match.group(1).strip()).expanduser().resolve()) if match else None
         record["log_tail"] = "\n".join(text.strip().splitlines()[-6:])
         record["alive"] = jobs.is_running(record)
         launches.append(record)
@@ -340,7 +340,7 @@ def scan_runs(root: Path, directories: dict[str, Path] | None = None) -> list[di
     runs = []
     for run_id, path in directories.items():
         relative = path.relative_to(root).as_posix()
-        summary = summarize_run(path, now, by_dir.get(relative))
+        summary = summarize_run(path, now, by_dir.get(str(path.resolve())))
         if summary is not None:
             summary.update(id=run_id, directory=relative)
             runs.append(summary)

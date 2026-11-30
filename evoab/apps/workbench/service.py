@@ -13,7 +13,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
@@ -431,7 +431,7 @@ class Workbench:
         if (info["episode_id"] != request.episode_id or info["episode_instance_id"] != request.episode_instance_id
                 or info["lifecycle"] != "active"):
             raise Conflict("The inspected robot episode changed or ended; probe the service again")
-        directory = self.settings_path().parent / "episode-locks"
+        directory = Path.home() / ".cache" / "evoab" / "episode-locks"
         directory.mkdir(parents=True, exist_ok=True)
         with (directory / info["episode_instance_id"]).open("a") as lock:
             try:
@@ -472,8 +472,10 @@ class Workbench:
             raise NotFound(f"unknown launch {launch_id!r}")
         return record
 
-    def stop(self, launch_id: str) -> dict[str, Any]:
+    def stop(self, launch_id: str, *, authorize_robot: Callable[[], None] | None = None) -> dict[str, Any]:
         record = self._launch_record(launch_id)
+        if record.get("integration") in ROBOT_BACKENDS and authorize_robot is not None:
+            authorize_robot()
         if not jobs.is_running(record):
             raise Conflict("run is not running")
         try:
