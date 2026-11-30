@@ -101,3 +101,25 @@ documentation is four files: `README.md`, `docs/guide.md` (using EvoAB),
 `docs/architecture.md` (how it is built and extended) and `docs/benchmarks.md`
 (preparing environments). Update the one that owns a changed contract; do not
 add new documentation files.
+
+### Reviewing pull requests for main
+
+CodeRabbit runs the repository's routine-fix check on its hosted service when
+a PR is opened or updated. Its check explains whether the change restores
+established behavior and which regression evidence supports the conclusion.
+The merge workflow reads the authenticated GitHub Check Run on the current
+PR head. It checks both sides of renamed paths, current reviews and package
+CI before asking the EvoAB GitHub App to merge that exact SHA. CodeRabbit's
+ordinary review summary is separate from the routine-fix decision.
+
+Product, permission, release, robot-safety and unclear changes go to the
+maintainers through the existing two-approval process. Apply `do-not-merge`
+to hold either route. A missing, stale, skipped, neutral or inconclusive
+routine-fix check leaves the PR for the maintainers.
+
+Pin the check name issued by the CodeRabbit App for the root routine-fix
+definition in the repository variable `EVOAB_ROUTINE_CHECK_NAME`. Update the
+head against current main to refresh the cloud verdict after main advances.
+After this workflow lands under the existing two-approval rule, enable the
+EvoAB merge App's pull-request-only exception on that rule. Keep the separate
+required package checks and designated-merger rules in force.
