@@ -4,7 +4,7 @@ import math
 
 from evoab.envs.protocol.contracts import (
     ActionCommand, ArmCommand, ArmControlCapabilities, ArmDescription, CameraDescription,
-    EnvironmentDescription, HoldTarget, Pose, PoseCommand, RequestRejected,
+    EnvironmentDescription, EnvironmentState, HoldTarget, Pose, PoseCommand, RequestRejected,
 )
 
 ARMS = ("left", "right")
@@ -21,6 +21,16 @@ def within_pose_step(measured: Pose, target: Pose, max_step_m: float, max_step_r
     dot = abs(sum(x * y for x, y in zip(measured.quaternion, target.quaternion)))
     return (math.dist(measured.position, target.position) <= max_step_m
             and 2 * math.acos(min(1.0, dot)) <= max_step_rad)
+
+
+def validate_path_start(start: EnvironmentState, measured: EnvironmentState) -> None:
+    if start.arms.keys() != measured.arms.keys() or any(len(arm.joints) != 6 for arm in start.arms.values()):
+        raise RequestRejected("The pose path start must include measured poses and joints for both arms")
+    for side, arm in measured.arms.items():
+        before = start.arms[side]
+        if (not within_pose_step(before.control_pose, arm.control_pose, 0.001, 0.01)
+                or any(abs(x - y) > 0.01 for x, y in zip(before.joints, arm.joints))):
+            raise RequestRejected(f"The {side} arm moved since the pose path start was measured")
 
 
 def robot_description(*, frame: str, period_s: float, max_steps: int, max_step_m: float,

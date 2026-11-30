@@ -144,8 +144,10 @@ check stopping conditions; the service exposes one primitive step per request.
 - **Pose path IK** is an optional adapter operation advertised as `pose_path_ik`.
   The shared gripper tool generates nominal waypoints with the same interpolation,
   profile and tolerances as stepwise `move`. `POST /pose-path-checks` binds those
-  waypoints to the measured start version and solves them under the execution
+  waypoints to the measured start state and solves them under the execution
   lock without advancing the environment or allocating an action receipt.
+  The service checks the start version, and the hardware adapter re-reads
+  the SDK to detect pose or joint drift between measurement and solving.
 - **Pose holds** use an explicit per-arm intent on the pose-step protocol.
   The service resolves it from measured state, and the R1 Lite hardware
   adapter resolves it from the same feedback used to check motion bounds

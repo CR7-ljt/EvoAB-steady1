@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import io
 import math
-from typing import Literal, Protocol
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import numpy as np
 from PIL import Image
@@ -21,6 +23,8 @@ from evoab.envs.protocol.contracts import (
     NativeCommand,
     Pose,
     PoseCommand,
+    PosePathCheckRequest,
+    PosePathFailure,
     RequestRejected,
     StateMeasurement,
     StepReceipt,
@@ -28,9 +32,12 @@ from evoab.envs.protocol.contracts import (
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 
+if TYPE_CHECKING:
+    from .kinematics import PosePathIK
+
 from .interface import (
     ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, robot_description, validate_pose_commands,
-    within_pose_step,
+    validate_path_start, within_pose_step,
 )
 
 
@@ -50,6 +57,20 @@ class Workspace(BaseModel):
         return all(lo <= value <= hi for lo, value, hi in zip(self.lower_m, position, self.upper_m))
 
 
+class KinematicsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    urdf: Path
+    base_link: str = Field(min_length=1)
+    tip_links: dict[Literal["left", "right"], str]
+
+    @model_validator(mode="after")
+    def check_links(self):
+        if set(self.tip_links) != set(ARMS) or len({self.base_link, *self.tip_links.values()}) != 3:
+            raise ValueError("Configure a distinct SDK tip link for each arm and a common base link")
+        return self
+
+
 class HardwareConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -59,6 +80,7 @@ class HardwareConfig(BaseModel):
     feedback_frame_id: str | None = None
     scene_topic: str = "/hdas/camera_head/left_raw/image_raw_color/compressed"
     workspace: dict[Literal["left", "right"], Workspace]
+    kinematics: KinematicsConfig | None = None
     control_period_s: float = Field(default=CONTROL_PERIOD_S, ge=0.05, le=1, allow_inf_nan=False)
     feedback_timeout_s: float = Field(default=2.0, ge=0.5, le=15, allow_inf_nan=False)
     feedback_max_age_s: float = Field(default=0.3, gt=0, le=1, allow_inf_nan=False)
@@ -104,6 +126,8 @@ class DispatchRefused(RuntimeError):
 
 
 class R1LiteHardware:
+    check_pose_path: Callable[[PosePathCheckRequest], PosePathFailure | None]
+
     def __init__(self, transport: Transport, config: HardwareConfig, *, episode_id: str, task: str, instruction: str):
         self.transport = transport
         self.config = config
@@ -119,6 +143,16 @@ class R1LiteHardware:
             frame=config.frame_id, period_s=config.control_period_s, max_steps=config.max_episode_steps,
             max_step_m=config.max_step_m, max_step_rad=config.max_step_rad, physical_hardware=True,
         )
+        if config.kinematics is not None:
+            from .kinematics import load_hardware_kinematics
+
+            model = config.kinematics
+            self._ik: PosePathIK = load_hardware_kinematics(
+                model.urdf, model.base_link, model.tip_links,
+                {arm.name: arm.joint_names for arm in self.description.arms},
+            )
+            self._kinematics_seed(self.feedback)
+            self.check_pose_path = self._check_pose_path
 
     @property
     def ended(self) -> bool:
@@ -136,8 +170,8 @@ class R1LiteHardware:
             raise ValueError("SDK feedback is missing an arm or uses an unexpected frame")
         return feedback
 
-    def _read(self, *, image: bool = False) -> Feedback:
-        return self._decode(self.transport.request("read", image=image))
+    def _read(self, *, image: bool = False, fresh: bool = False) -> Feedback:
+        return self._decode(self.transport.request("read", image=image, fresh=fresh))
 
     def _state(self, feedback: Feedback | None = None) -> EnvironmentState:
         return EnvironmentState(
@@ -165,6 +199,22 @@ class R1LiteHardware:
     def measure_state(self) -> StateMeasurement:
         feedback = self._read()
         return StateMeasurement(state=self._state(feedback), measured_at=feedback.captured_at)
+
+    def _kinematics_seed(self, feedback: Feedback) -> np.ndarray:
+        seed = self._ik.seed_from_joints({side: arm.joints for side, arm in feedback.arms.items()})
+        for side, pose in self._ik.poses(seed).items():
+            measured = feedback.arms[side].pose
+            if not within_pose_step(pose, measured, 0.005, 0.05):
+                raise RequestRejected(f"The {side} URDF tip does not match live SDK pose feedback")
+        return seed
+
+    def _check_pose_path(self, request: PosePathCheckRequest) -> PosePathFailure | None:
+        try:
+            feedback = self._read(fresh=True)
+        except (RuntimeError, ValueError, OSError) as error:
+            raise RequestRejected(f"Fresh robot state is unavailable: {error}") from error
+        validate_path_start(request.start.state, self._state(feedback))
+        return self._ik.check_path(request.waypoints, self._kinematics_seed(feedback))
 
     def validate_commands(self, commands: list[ActionCommand], mode: str) -> None:
         for command in validate_pose_commands(commands, mode):

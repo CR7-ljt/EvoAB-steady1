@@ -13,9 +13,16 @@
   single camera area for the event timeline and saved recordings. The R1 Lite
   simulator now uses the SDK pose-control interface, joint and gripper feedback,
   and head RGB. Use pose commands in the declared control frame for both backends.
-  To use the simulator-only path IK diagnostic, start it with `--pose-path-ik`.
+  Use `--pose-path-ik` to match hardware that enables the optional read-only IK check.
   Studio history and
   `evoab runs list` now include nested experiment directories under the runs root.
+
+- R1 Lite simulation and configured hardware sessions expose the read-only
+  `check_move_feasibility` tool. To enable it on hardware, add the calibrated
+  URDF and SDK frame links under `[kinematics]` in the hardware TOML and restart
+  the service. The pose path protocol now takes the measured `start` state in
+  place of `expected_state_version`. Upgrade the EvoAB client and the prepared
+  environment service together.
 
 - Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
   The environment has no `pip`; install into it with `uv pip`.

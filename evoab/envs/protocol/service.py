@@ -20,7 +20,6 @@ from evoab.envs.protocol.contracts import (
     HOLD_CURRENT_POSE,
     LIVE_ROBOT_STATE,
     POSE_PATH_IK,
-    Pose,
     PosePathCheckReply,
     PosePathCheckRequest,
     PosePathFailure,
@@ -61,7 +60,7 @@ class EnvironmentService:
         self._measure_state: Callable[[], StateMeasurement] | None = getattr(backend, "measure_state", None)
         if self._measure_state is not None and LIVE_ROBOT_STATE not in self._info.capabilities:
             self._info.capabilities.append(LIVE_ROBOT_STATE)
-        self._check_pose_path: Callable[[list[dict[str, Pose]]], PosePathFailure | None] | None = (
+        self._check_pose_path: Callable[[PosePathCheckRequest], PosePathFailure | None] | None = (
             getattr(backend, "check_pose_path", None)
         )
         if (self._check_pose_path is not None and self._measure_state is not None
@@ -159,11 +158,11 @@ class EnvironmentService:
             if self._closed:
                 raise ServiceError("episode_closed", "The episode is closed")
             state = self.backend.read_state()
-            if state.state_version != request.expected_state_version:
+            if state.state_version != request.start.state.state_version:
                 raise ServiceError("stale_state", "Pose path start state is stale")
             if state.ended:
                 raise ServiceError("episode_closed", "The episode has ended")
-            failure = self._check_pose_path(request.waypoints)
+            failure = self._check_pose_path(request)
             return PosePathCheckReply(
                 state_version=state.state_version,
                 solved_waypoints=len(request.waypoints) if failure is None else failure.waypoint_index,

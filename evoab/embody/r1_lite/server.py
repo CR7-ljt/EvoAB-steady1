@@ -94,6 +94,9 @@ def main():
     if args.enable_motion and not (args.run_id and args.output_dir and args.instruction):
         parser.error("--enable-motion requires --run-id, --output-dir and --instruction")
     config = HardwareConfig.model_validate(tomllib.loads(args.hardware_config.read_text(encoding="utf-8")))
+    if config.kinematics is not None:
+        urdf = args.hardware_config.parent / config.kinematics.urdf.expanduser()
+        config = config.model_copy(update={"kinematics": config.kinematics.model_copy(update={"urdf": urdf})})
 
     def factory():
         transport = RosProcess(args.ros_python, config, motion=args.enable_motion)
