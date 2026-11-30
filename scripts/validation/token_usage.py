@@ -531,6 +531,29 @@ class SessionFinalizeUsageTests(unittest.TestCase):
             self.assertEqual(meta["requests"], 1)
             self.assertEqual(meta["total_tokens"], 322)
 
+            # Strict strategy="vlm" preserves spent usage in pipeline & targets.json while keeping _targets=None for retry.
+            strict_cfg = AutoPromptConfig(
+                enabled=True, strategy="vlm", vlm_base_url="http://127.0.0.1:9999/v1",
+                vlm_model="vlm-test", vlm_api_key_env="TEST_OBS_VLM_KEY", include_first_frame=False,
+            )
+            with tempfile.TemporaryDirectory() as tmp2:
+                strict_dir = Path(tmp2)
+                pipeline = ObservationPipeline(
+                    ObservationPipelineConfig(auto_prompt=strict_cfg, plugins=[]),
+                    archive_dir=strict_dir / "obs_toolpackage",
+                    processors=[],
+                )
+                try:
+                    with self.assertRaises(ValueError):
+                        pipeline.ensure_targets("pick_cup", "Pick up the blue cup")
+                    self.assertFalse(pipeline.status()["targets_resolved"])
+                    self.assertEqual(pipeline.status()["prompt_usage"]["total_tokens"], 322)
+                    totals, _ = collect_run_usage(strict_dir)
+                    self.assertEqual(totals["total_tokens"], 322)
+                    self.assertEqual(totals["requests"], 1)
+                finally:
+                    pipeline.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

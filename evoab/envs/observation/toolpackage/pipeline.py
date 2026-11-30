@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from evoab.records.artifacts.usage import add_usage, empty_usage, normalize_usage
 from evoab.records.telemetry.logging import get_logger
 
 from .config import ObservationPipelineConfig, PluginConfig, TargetConfig
@@ -92,6 +93,28 @@ class ObservationPipeline:
     def plugin_names(self) -> tuple[str, ...]:
         return tuple(cfg.type for cfg, _ in self._plugins)
 
+    def _accumulate_prompt_usage(self, meta: dict[str, Any]) -> dict[str, Any]:
+        counts = normalize_usage(meta, requests=meta.get("requests"))
+        merged_counts = add_usage(
+            normalize_usage(self._prompt_usage, requests=self._prompt_usage.get("requests", 0))
+            if self._prompt_usage
+            else empty_usage(),
+            counts,
+            requests=counts["requests"],
+        )
+        elapsed_prev = float(self._prompt_usage.get("elapsed_s") or 0.0)
+        elapsed_add = float(meta.get("elapsed_s") or 0.0)
+        merged: dict[str, Any] = {
+            "strategy": meta.get("strategy") or self._prompt_usage.get("strategy") or "vlm",
+            **({"model": meta["model"]} if meta.get("model") else (
+                {"model": self._prompt_usage["model"]} if self._prompt_usage.get("model") else {}
+            )),
+            **({"elapsed_s": round(elapsed_prev + elapsed_add, 3)} if (elapsed_prev + elapsed_add) > 0 else {}),
+            **merged_counts,
+        }
+        self._prompt_usage = merged
+        return merged
+
     def ensure_targets(
         self,
         task: str,
@@ -103,18 +126,25 @@ class ObservationPipeline:
         with self._lock:
             if self._targets is not None:
                 return self._targets
-            resolved, prompt_usage = resolve_targets_with_metadata(
-                task=task,
-                instruction=instruction,
-                targets_config=self.config.targets,
-                auto_prompt=self.config.auto_prompt,
-                first_frame_png=first_frame_png,
-            )
-            self._targets = resolved
-            self._prompt_usage = dict(prompt_usage)
             self._target_task = task
             self._target_instruction = instruction
-            self._persist_targets(resolved, task=task, instruction=instruction, prompt_usage=prompt_usage)
+            try:
+                resolved, prompt_usage = resolve_targets_with_metadata(
+                    task=task,
+                    instruction=instruction,
+                    targets_config=self.config.targets,
+                    auto_prompt=self.config.auto_prompt,
+                    first_frame_png=first_frame_png,
+                )
+            except Exception as error:
+                spent_meta = getattr(error, "usage_meta", None)
+                if isinstance(spent_meta, dict):
+                    merged_usage = self._accumulate_prompt_usage(spent_meta)
+                    self._persist_targets((), task=task, instruction=instruction, prompt_usage=merged_usage)
+                raise
+            merged_usage = self._accumulate_prompt_usage(dict(prompt_usage))
+            self._targets = resolved
+            self._persist_targets(resolved, task=task, instruction=instruction, prompt_usage=merged_usage)
             logger.info(
                 "Resolved %d observation targets for task=%r: %s",
                 len(resolved),
