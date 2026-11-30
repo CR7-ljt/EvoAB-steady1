@@ -227,7 +227,7 @@ class PosePathCheckRequest(Contract):
     """An ordered sequence of complete control-frame poses, bound to a measured state."""
 
     waypoints: list[dict[str, Pose]] = Field(min_length=1, max_length=24)
-    expected_state_version: int = Field(ge=0, strict=True)
+    start: StateMeasurement
 
 
 class PosePathFailure(Contract):

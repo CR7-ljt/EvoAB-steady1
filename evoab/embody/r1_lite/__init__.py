@@ -3,7 +3,7 @@
 
 def get_integration_spec():
     from evoab.agent.context.prompt import environment_for_model, get_prompt_builder, register_prompt_builder
-    from evoab.envs.gripper import build_gripper_spec, validate_gripper_cli
+    from evoab.envs.gripper import DIRECT_IK_TOOL_MODULES, build_gripper_spec, validate_gripper_cli
     from evoab.envs.prepared_episode import PreparedEpisodeSession
 
     @register_prompt_builder("r1_lite")
@@ -26,6 +26,7 @@ def get_integration_spec():
         if args.deploy or args.action_model_url:
             raise ValueError("R1 Lite hardware requires a prepared --env-url and local EvoAB control")
 
-    spec = build_gripper_spec(name="r1_lite", create_session=create_session, validate_cli=validate)
+    spec = build_gripper_spec(name="r1_lite", create_session=create_session,
+                              validate_cli=validate, tool_modules=DIRECT_IK_TOOL_MODULES)
     spec.allow_automatic_retry = False
     return spec

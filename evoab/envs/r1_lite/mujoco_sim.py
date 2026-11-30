@@ -12,10 +12,11 @@ import numpy as np
 
 from evoab.envs.protocol.contracts import (
     ActionCommand, ArmControlCapabilities, ArmDescription, ArmState, CameraDescription, EnvironmentDescription,
-    EnvironmentState, JointCommand, JointTarget, Pose, PoseCommand, PosePathFailure, RequestRejected,
+    EnvironmentState, JointCommand, JointTarget, Pose, PoseCommand, PosePathCheckRequest, PosePathFailure, RequestRejected,
     StateMeasurement, StepReceipt,
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
+from evoab.envs.r1_lite.kinematics import KinematicArm, PosePathIK
 from evoab.envs.r1_lite_mujoco import BENCHMARK_NAME
 from evoab.envs.simulation import serve_episode, server_parser, source_root
 
@@ -104,23 +105,18 @@ def build_model(asset_dir: Path, seed: int) -> mujoco.MjModel:
 
 
 @dataclass(frozen=True)
-class Arm:
-    site: int
-    qpos: np.ndarray
-    dofs: np.ndarray
+class Arm(KinematicArm):
     drives: np.ndarray
-    limits: np.ndarray
     finger_qpos: np.ndarray
     finger_drives: np.ndarray
 
     @classmethod
     def from_model(cls, model: mujoco.MjModel, side: str) -> Arm:
         names = arm_joints(side)
-        joints = [model.joint(name).id for name in names]
+        arm = KinematicArm.from_joints(model, f"{side}_grasp", names)
         fingers = [model.joint(name).id for name in finger_joints(side)]
-        return cls(model.site(f"{side}_grasp").id, model.jnt_qposadr[joints],
-                   model.jnt_dofadr[joints], np.array([model.actuator(name).id for name in names]),
-                   model.jnt_range[joints], model.jnt_qposadr[fingers],
+        return cls(arm.site, arm.qpos, arm.dofs, arm.limits, np.array([model.actuator(name).id for name in names]),
+                   model.jnt_qposadr[fingers],
                    np.array([model.actuator(name).id for name in finger_joints(side)]))
 
 
@@ -128,8 +124,8 @@ class R1Lite:
     def __init__(self, asset_dir: Path, episode_id: str, seed: int, max_steps: int):
         self.model = build_model(asset_dir, seed)
         self.data = mujoco.MjData(self.model)
-        self.ik_data = mujoco.MjData(self.model)
         self.arms = {side: Arm.from_model(self.model, side) for side in SIDES}
+        self.ik = PosePathIK(self.model, self.arms)
         self.episode_id = episode_id
         self.seed = seed
         self.max_steps = max_steps
@@ -195,48 +191,8 @@ class R1Lite:
                     if q.shape != (len(limits),) or np.any(q < limits[:, 0]) or np.any(q > limits[:, 1]):
                         raise RequestRejected(f"{side} joint target exceeds the model limits")
 
-    def _solve_pose(self, arm: Arm, pose: Pose, *, seed: np.ndarray | None = None) -> np.ndarray | None:
-        data = self.ik_data
-        data.qpos[:] = self.data.qpos if seed is None else seed
-        pos_jac = np.empty((3, self.model.nv))
-        rot_jac = np.empty_like(pos_jac)
-        current = np.empty(4)
-        inverse = np.empty(4)
-        delta = np.empty(4)
-        rotation = np.empty(3)
-        for _ in range(100):
-            mujoco.mj_kinematics(self.model, data)
-            mujoco.mj_comPos(self.model, data)
-            translation = pose.position - data.site_xpos[arm.site]
-            mujoco.mju_mat2Quat(current, data.site_xmat[arm.site])
-            mujoco.mju_negQuat(inverse, current)
-            mujoco.mju_mulQuat(delta, np.asarray(pose.quaternion), inverse)
-            mujoco.mju_quat2Vel(rotation, delta if delta[0] >= 0 else -delta, 1.0)
-            if np.linalg.norm(translation) < 0.001 and np.linalg.norm(rotation) < 0.01:
-                return data.qpos[arm.qpos].copy()
-            mujoco.mj_jacSite(self.model, data, pos_jac, rot_jac, arm.site)
-            jac = np.vstack((pos_jac[:, arm.dofs], 0.2 * rot_jac[:, arm.dofs]))
-            error = np.r_[translation, 0.2 * rotation]
-            step = jac.T @ np.linalg.solve(jac @ jac.T + 0.0001 * np.eye(6), error)
-            data.qpos[arm.qpos] = np.clip(data.qpos[arm.qpos] + np.clip(step, -0.15, 0.15),
-                                         arm.limits[:, 0], arm.limits[:, 1])
-        return None
-
-    def check_pose_path(self, waypoints: list[dict[str, Pose]]) -> PosePathFailure | None:
-        seed = self.data.qpos.copy()
-        for index, waypoint in enumerate(waypoints):
-            if waypoint.keys() != self.arms.keys():
-                raise RequestRejected("Each pose waypoint must include both arms")
-            next_seed = seed.copy()
-            for side, arm in self.arms.items():
-                joints = self._solve_pose(arm, waypoint[side], seed=seed)
-                if joints is None:
-                    return PosePathFailure(arm=side, waypoint_index=index, reason="ik_no_solution")
-                if np.any(joints < arm.limits[:, 0]) or np.any(joints > arm.limits[:, 1]):
-                    return PosePathFailure(arm=side, waypoint_index=index, reason="joint_limits")
-                next_seed[arm.qpos] = joints
-            seed = next_seed
-        return None
+    def check_pose_path(self, request: PosePathCheckRequest) -> PosePathFailure | None:
+        return self.ik.check_path(request.waypoints, self.data.qpos.copy())
 
     def step_pose(self, command: PoseCommand) -> StepReceipt:
         if self.ended:
@@ -247,7 +203,7 @@ class R1Lite:
             if isinstance(target, JointTarget):
                 targets[side] = target
                 continue
-            q = self._solve_pose(self.arms[side], target.pose)
+            q = self.ik.solve(self.arms[side], target.pose, seed=self.data.qpos)
             if q is None:
                 return StepReceipt(accepted=False, state=self.read_state(), execution_outcome="none",
                                    diagnostics={"reason": f"{side} grasp pose is unreachable"})

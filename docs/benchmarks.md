@@ -274,6 +274,34 @@ for that **same** frame, including an empty label when the frame has been
 verified separately. Override `scene_topic` if the compressed head RGB
 topic differs on the installed SDK. Run a read-only probe first.
 
+To expose `check_move_feasibility` during a hardware episode, install MuJoCo in
+the EvoAB environment with `uv pip install mujoco==3.3.7` and add the
+installed robot's calibrated, expanded URDF to the hardware configuration.
+The path is relative to the TOML file unless absolute.
+
+```toml
+[kinematics]
+urdf = "r1-installed.urdf"
+base_link = "sdk_reference_link"
+tip_links = { left = "left_sdk_tip", right = "right_sdk_tip" }
+```
+
+Use the URDF link aligned with `frame_id` and the two links at the origins
+reported by the SDK's end-effector pose topics. Each chain from that base
+must contain the six SDK arm joints in feedback order, named
+`left_arm_joint1` through `left_arm_joint6` and their right-arm counterparts,
+with calibrated joint limits. Model shared mounts as fixed at their measured
+deployment pose. The hardware probe checks that forward kinematics agrees with
+measured SDK poses to within 5 mm and 0.05 rad. The service repeats that
+comparison before each check and rejects a start that drifts by more than
+1 mm or 0.01 rad in pose, or 0.01 rad in any arm joint.
+
+The hardware tool accepts the same `move` arguments and reports the first
+waypoint where the modeled joints cannot reach the requested pose. It reads
+feedback without publishing commands and checks kinematics only. Configured
+workspaces, collisions, dynamics, and SDK execution are outside its scope.
+The tool is available when the service starts with a verified model.
+
 ```bash
 python -m evoab.embody.r1_lite.server --hardware-config r1-lite.toml --probe
 ```

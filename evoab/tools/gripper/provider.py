@@ -320,10 +320,9 @@ class GripperTools(ToolProvider):
     def check_move_feasibility(self, **arguments) -> ToolOutput:
         request, _ = self._motion_request(**arguments)
         self.episode.require_active()
-        state = self.episode.env.measure_state().state
-        waypoints, reaches_goal = nominal_pose_path(self.episode.description.environment, state, request)
-        result = self.episode.env.check_pose_path(
-            PosePathCheckRequest(waypoints=waypoints, expected_state_version=state.state_version))
+        start = self.episode.env.measure_state()
+        waypoints, reaches_goal = nominal_pose_path(self.episode.description.environment, start.state, request)
+        result = self.episode.env.check_pose_path(PosePathCheckRequest(waypoints=waypoints, start=start))
         evidence = {
             "kinematically_feasible": result.failure is None and reaches_goal,
             "state_version": result.state_version,
