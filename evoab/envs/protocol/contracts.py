@@ -14,6 +14,7 @@ Vector3 = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 Quaternion = tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
 LIVE_ROBOT_STATE = "live_robot_state"
 HOLD_CURRENT_POSE = "hold_current_pose"
+POSE_PATH_IK = "pose_path_ik"
 
 
 class Contract(BaseModel):
@@ -220,6 +221,25 @@ class StepRequest(Contract):
 class PreviewRequest(Contract):
     commands: list[JointCommand] = Field(min_length=1, max_length=50)
     expected_state_version: int = Field(ge=0, strict=True)
+
+
+class PosePathCheckRequest(Contract):
+    """An ordered sequence of complete control-frame poses, bound to a measured state."""
+
+    waypoints: list[dict[str, Pose]] = Field(min_length=1, max_length=24)
+    start: StateMeasurement
+
+
+class PosePathFailure(Contract):
+    arm: str
+    waypoint_index: int = Field(ge=0, strict=True)
+    reason: Literal["ik_no_solution", "joint_limits"]
+
+
+class PosePathCheckReply(Contract):
+    state_version: int = Field(ge=0, strict=True)
+    solved_waypoints: int = Field(ge=0, strict=True)
+    failure: PosePathFailure | None = None
 
 
 class GoalRegionRequest(Contract):

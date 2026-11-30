@@ -66,7 +66,7 @@ evoab benchmarks tasks libero                         # 5 suites, 130 tasks: wha
 evoab benchmarks tasks libero --suite libero_spatial  # its 10 task IDs (SUITE/TASK)
 evoab run --benchmark libero --recipe tools --model my-model \
   --task libero_spatial/pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate
-evoab replay ~/evoab-runs                              # step through what the agent saw, did and spent
+evoab replay "${EVOAB_RUNS_ROOT:-$HOME/evoab-runs}"                              # step through what the agent saw, did and spent
 ```
 
 Or paste this into a coding agent on the target machine:

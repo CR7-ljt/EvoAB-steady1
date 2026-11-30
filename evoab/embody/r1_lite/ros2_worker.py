@@ -117,7 +117,8 @@ class SDK:
         dispatched = False
         try:
             if request["operation"] == "read":
-                data = self.read(image=request["image"])
+                after = self.node.get_clock().now().nanoseconds if request.get("fresh") else 0
+                data = self.read(image=request["image"], after=after)
             elif request["operation"] == "step":
                 stamp = self.node.get_clock().now()
                 messages = self.prepare(request["targets"], request["frame_id"], stamp)

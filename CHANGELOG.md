@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- Move review and merge automation for all changes to CodeRabbit Automatic
+  Approvals and Triage. Replace the two-approval rule with one approval for
+  the current revision and retire the EvoAB merge App workflow. The package
+  build and four installation checks remain required.
+
+- Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
+  an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
+
+- Automatic per-run token usage accounting: runs now record normalized `usage`
+  (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
+  `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
+  `trajectory.jsonl` (`run_summary`) and `RunResult.usage`, covering built-in
+  agent rounds, Direct action inferences, delegated roles, VLA chunk reviews,
+  and Observation ToolPackage VLM auto-prompting. Model-backed session
+  verification records its batch token usage in `verification_completed`.
+  `evoab runs list|show`, `evoab usage`, and Studio now report native agent
+  and mixed-mode runs accurately instead of zero.
+
+- R1 Lite hardware workspace bounds are optional per arm. Keep a configured
+  arm's section to enforce its existing XYZ limits. Remove its entire
+  `[workspace.left]` or `[workspace.right]` section to omit that limit.
+
+- R1 Lite simulation and configured hardware sessions expose the read-only
+  `check_move_feasibility` tool. To enable it on hardware, add the calibrated
+  URDF and SDK frame links under `[kinematics]` in the hardware TOML and restart
+  the service. The pose path protocol now takes the measured `start` state in
+  place of `expected_state_version`. Upgrade the EvoAB client and the prepared
+  environment service together.
+
 ### One runs directory
 
 `evoab run`, `evoab deploy env`, the verifier stub, `evoab doctor`, Studio and
@@ -9,8 +38,8 @@
 Before, `run` wrote to `./outputs` and `deploy env` to `./runs`, relative to the
 current directory, where Studio did not see them. `EVOAB_OUTPUT_DIR` is removed;
 set `EVOAB_RUNS_ROOT` instead. The SDK's `DeploymentConfig.output_dir` defaults
-to the same root. Move old `./outputs` or `./runs` directories into
-`~/evoab-runs` to see them in Studio. `--output-dir` still picks another root
+to the same root. Move existing runs from `./outputs` or `./runs` into
+the configured root (`$EVOAB_RUNS_ROOT` or `~/evoab-runs`) to see them in Studio. `--output-dir` still picks another root
 for one run.
 
 - Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
