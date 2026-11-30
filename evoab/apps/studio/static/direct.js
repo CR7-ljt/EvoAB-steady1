@@ -62,6 +62,7 @@ function renderDirect(first) {
   if (!root) {
     root = h("div", { class: "dp" },
       h("div", { class: "dp-player" },
+        h("div", { id: "rvRecording" }),
         h("div", { class: "dp-cams", id: "dpCams" }),
         h("div", { class: "dp-track" }, h("div", { class: "dp-segments", id: "dpSegments" }),
           h("input", { type: "range", class: "dp-seek", id: "dpSeek", "aria-label": "回放进度", min: 0, max: 1000, value: 0,
@@ -98,7 +99,7 @@ function renderDirect(first) {
 }
 
 function directKeys(e) {
-  if (!DP.tr || !document.querySelector(".dp") || e.target.closest("input,select,textarea,button,summary,a,[contenteditable=true]")) return;
+  if (!DP.tr || !document.querySelector(".dp") || $("rvSource")?.value || e.target.closest("input,select,textarea,button,summary,a,[contenteditable=true]")) return;
   if (e.key === " ") { e.preventDefault(); DP.playing ? pause() : play(); }
   else if (e.key === "ArrowLeft") jumpCall(-1);
   else if (e.key === "ArrowRight") jumpCall(1);
@@ -147,7 +148,7 @@ function drawStatic() {
   const t = tr.totals;
   $("dpTotals").textContent = `${t.calls} 次 · ${t.steps} 步 · API ${secs(t.api_s)} · ${fmtTokens(t.total_tokens)} 词元`
     + (t.repairs ? ` · 重试 ${t.repairs}` : "") + (t.safe_holds ? ` · 保持 ${t.safe_holds}` : "");
-  put($("dpCalls"), tr.calls.map((c, i) => h("button", { class: "dp-call", "data-call": i, onclick: () => { pause(); DP.follow = false; DP.pos = posOfCall(i) + (DP.wait ? 0 : 1e-6); drawDirect(); } },
+  put($("dpCalls"), tr.calls.map((c, i) => h("button", { class: "dp-call", "data-call": i, onclick: () => { showTimeline(); pause(); DP.follow = false; DP.pos = posOfCall(i) + (DP.wait ? 0 : 1e-6); drawDirect(); } },
     h("span", { class: "mono dp-call-n" }, pad2(c.index)),
     h("span", { class: "dp-call-main" },
       h("span", { class: "dp-call-line" }, h("b", { class: "mono" }, `${c.start_step}→${c.end_step}`), ` · ${c.horizon} 步 · ${secs(c.api_latency_s)} · ${fmtTokens(c.usage.total_tokens)}`,
@@ -317,6 +318,7 @@ function drawChart() {
   add("text", { x: w - padR, y: height - 4, class: "lbl faint", "text-anchor": "end" }, `${maxStep} 步`);
   add("line", { x1: 0, x2: 0, y1: padT, y2: height - padB, class: "cursor", id: "dpCursor" });
   svg.addEventListener("click", (e) => {
+    showTimeline();
     const box = svg.getBoundingClientRect();
     const step = Math.round(((e.clientX - box.left) / box.width * w - padL) / (w - padL - padR) * maxStep);
     pause(); DP.follow = false; DP.pos = posOfStep(Math.max(0, step)); drawDirect();

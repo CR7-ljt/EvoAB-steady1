@@ -13,12 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from evoab.envs.protocol.contracts import (
     ActionCommand,
-    ArmCommand,
-    ArmControlCapabilities,
-    ArmDescription,
     ArmState,
-    CameraDescription,
-    EnvironmentDescription,
     EnvironmentState,
     FiniteFloat,
     HoldTarget,
@@ -33,7 +28,10 @@ from evoab.envs.protocol.contracts import (
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 
-ARMS = ("left", "right")
+from .interface import (
+    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, robot_description, validate_pose_commands,
+    within_pose_step,
+)
 
 
 class Workspace(BaseModel):
@@ -61,11 +59,11 @@ class HardwareConfig(BaseModel):
     feedback_frame_id: str | None = None
     scene_topic: str = "/hdas/camera_head/left_raw/image_raw_color/compressed"
     workspace: dict[Literal["left", "right"], Workspace]
-    control_period_s: float = Field(default=0.1, ge=0.05, le=1, allow_inf_nan=False)
+    control_period_s: float = Field(default=CONTROL_PERIOD_S, ge=0.05, le=1, allow_inf_nan=False)
     feedback_timeout_s: float = Field(default=2.0, ge=0.5, le=15, allow_inf_nan=False)
     feedback_max_age_s: float = Field(default=0.3, gt=0, le=1, allow_inf_nan=False)
-    max_step_m: float = Field(default=0.025, gt=0, le=0.05, allow_inf_nan=False)
-    max_step_rad: float = Field(default=0.15, gt=0, le=0.35, allow_inf_nan=False)
+    max_step_m: float = Field(default=MAX_STEP_M, gt=0, le=0.05, allow_inf_nan=False)
+    max_step_rad: float = Field(default=MAX_STEP_RAD, gt=0, le=0.35, allow_inf_nan=False)
     max_episode_steps: int = Field(default=500, gt=0)
 
     @model_validator(mode="after")
@@ -105,11 +103,6 @@ class DispatchRefused(RuntimeError):
     """The worker confirmed that it published none of the command."""
 
 
-def angular_distance(a: Pose, b: Pose) -> float:
-    dot = abs(sum(x * y for x, y in zip(a.quaternion, b.quaternion)))
-    return 2 * math.acos(min(1.0, dot))
-
-
 class R1LiteHardware:
     def __init__(self, transport: Transport, config: HardwareConfig, *, episode_id: str, task: str, instruction: str):
         self.transport = transport
@@ -122,40 +115,9 @@ class R1LiteHardware:
         self.feedback = self._read()
         self.gripper_targets = {side: arm.gripper_mm / 100 for side, arm in self.feedback.arms.items()}
         self._sent_grippers: set[str] = set()
-        # The planner uses the same bounds as the hardware adapter for individual waypoints.
-        radius = max(0.1, config.max_step_m / config.max_step_rad)
-        self.description = EnvironmentDescription(
-            arms=[
-                ArmDescription(
-                    name=side,
-                    control_frame=config.frame_id,
-                    grasp_site_description="Galaxea SDK end-effector pose origin.",
-                    rotation_radius_m=radius,
-                    joint_names=[f"{side}_arm_joint{i}" for i in range(1, 7)],
-                    control=ArmControlCapabilities(commands=["pose"]),
-                )
-                for side in ARMS
-            ],
-            cameras=[CameraDescription(name="scene", has_depth=False, has_calibration=False)],
-            control_frequency_hz=1 / config.control_period_s,
-            max_episode_steps=config.max_episode_steps,
-            metadata={
-                "physical_hardware": True,
-                "normalized_opening_tolerance": 0.05,
-                "finish_statuses": ["success", "failure", "give_up"],
-                "motion_profiles": {
-                    profile: {
-                        "max_step_m": min(config.max_step_m * 0.8, increment),
-                        "position_tolerance_m": position_tolerance,
-                        "orientation_tolerance_rad": orientation_tolerance,
-                    }
-                    for profile, increment, position_tolerance, orientation_tolerance in (
-                        ("standard", 0.025, 0.02, 0.10),
-                        ("approach", 0.018, 0.015, 0.08),
-                        ("precision", 0.006, 0.005, 0.05),
-                    )
-                },
-            },
+        self.description = robot_description(
+            frame=config.frame_id, period_s=config.control_period_s, max_steps=config.max_episode_steps,
+            max_step_m=config.max_step_m, max_step_rad=config.max_step_rad, physical_hardware=True,
         )
 
     @property
@@ -205,18 +167,9 @@ class R1LiteHardware:
         return StateMeasurement(state=self._state(feedback), measured_at=feedback.captured_at)
 
     def validate_commands(self, commands: list[ActionCommand], mode: str) -> None:
-        if mode != "pose":
-            raise RequestRejected("The Galaxea SDK bridge accepts native pose control")
-        for command in commands:
-            if (not isinstance(command, PoseCommand) or command.solver != "native"
-                    or set(command.arms) != set(ARMS)):
-                raise RequestRejected("Supply exactly one native pose target per arm")
+        for command in validate_pose_commands(commands, mode):
             for side, target in command.arms.items():
-                if isinstance(target, HoldTarget):
-                    continue
-                if not isinstance(target, ArmCommand):
-                    raise RequestRejected("Joint targets are unavailable in SDK pose control mode")
-                if not self.config.workspace[side].contains(target.pose.position):
+                if not isinstance(target, HoldTarget) and not self.config.workspace[side].contains(target.pose.position):
                     raise RequestRejected(f"{side} target is outside its configured workspace")
 
     def step_pose(self, command: PoseCommand) -> StepReceipt:
@@ -239,8 +192,7 @@ class R1LiteHardware:
                 pose, gripper = target.pose, target.gripper
                 first_gripper_request = False
             if (not self.config.workspace[side].contains(measured.position)
-                    or math.dist(pose.position, measured.position) > self.config.max_step_m
-                    or angular_distance(measured, pose) > self.config.max_step_rad):
+                    or not within_pose_step(measured, pose, self.config.max_step_m, self.config.max_step_rad)):
                 raise RequestRejected(f"{side} measured or requested pose exceeds the control limits")
             payload[side] = {
                 "pose": pose.model_dump(mode="json"),

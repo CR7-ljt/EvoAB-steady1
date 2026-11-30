@@ -10,7 +10,11 @@
   Studio offers both backends under **连接机器人**. Studio tool and team endpoints
   move from `/api/benchmarks/{integration}/` to `/api/targets/{integration}/`.
   Existing run archives remain readable. Completed simulations now have a Studio
-  video player for saved recordings and camera frames. Studio history and
+  single camera area for the event timeline and saved recordings. The R1 Lite
+  simulator now uses the SDK pose-control interface, joint and gripper feedback,
+  and head RGB. Use pose commands in the declared control frame for both backends.
+  To use the simulator-only path IK diagnostic, start it with `--pose-path-ik`.
+  Studio history and
   `evoab runs list` now include nested experiment directories under the runs root.
 
 - Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.

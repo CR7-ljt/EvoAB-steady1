@@ -311,7 +311,9 @@ async function stepMethod(body) {
       body.append(h("p", { class: "muted" }, selectedMethod().summary));
       return;
     }
-    const groups = teamCatalogs.get(integration);
+    const unavailable = new Set(w.bench.info?.unavailable_tools || []);
+    const groups = Object.fromEntries(Object.entries(teamCatalogs.get(integration)).map(([id, tools]) =>
+      [id, tools.filter((name) => !unavailable.has(name))]));
     if (!w.team) w.team = [newAgentCard("planner", groups)];
     const method = selectedMethod();
     if (!method) throw new Error("当前环境没有可用的方法");

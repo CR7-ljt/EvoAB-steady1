@@ -76,7 +76,9 @@ Studio and `evoab runs list` read runs throughout the configured runs root,
 including sessions inside experiment folders. Search **运行记录** by task, run ID,
 or relative directory. The CLI accepts that directory as a run reference even
 when several experiments use the same run folder name.
-Open a completed simulation under **运行记录** and press play in **仿真视频**.
+Open a completed simulation under **运行记录**. In the camera player, use
+**回放来源** to switch between the event timeline and a recording, then press
+play. Runs with only a recording open directly in video mode.
 Studio plays MP4 or WebM files in the run directory or its `videos/` folder.
 For runs with recorded camera frames, it builds a seekable MP4 for the selected
 view on first playback. Runs without recorded footage show an empty state.
@@ -144,12 +146,22 @@ Its task outcome is unverified unless a matching evaluation is available.
 
 The [R1 Lite MuJoCo adapter](../evoab/embody/r1_lite/mujoco_sim.py) serves a
 prepared episode for the robot’s `mujoco` backend. It uses Galaxea's R1 Lite
-URDF and meshes, fixes the base and torso, and exposes both six-joint arms,
-both grippers, and one RGB scene camera. `stack_blocks` is an EvoAB tabletop
-task. Its native outcome requires the red block to rest on the blue block
-after release.
+URDF and meshes and fixes the base and torso. Both backends publish a single
+left-head RGB view, each arm’s six joint angles, end-effector pose in its
+declared control frame, and measured gripper opening. The simulator mounts its
+camera on the URDF’s left optical link and uses the nominal platform camera
+field of view ([Galaxea hardware specifications](https://docs.galaxea-ai.com/Guide/R1Lite/R1Lite_Hardware_Introduction/)).
+It models the end-effector at each gripper link. Real pose coordinates come
+from the SDK in the frame verified for that installation. Both accept native
+pose, hold and gripper commands. Neither publishes depth, camera calibration
+or object poses. For `stack_blocks`, the native evaluator checks that the red
+block rests on the blue block after release.
 
-The simulation exposes `check_move_feasibility` when the connected service supports native pose path IK. It takes the same targets as `move` and checks the nominal waypoints in sequence, without moving either arm. The response includes the checked state version and identifies the first failed waypoint or a step budget that ends before the goal. This check covers kinematics. Use measured feedback during execution to assess collisions, gripper travel and tracking. Restart an older simulator service to enable the check.
+The hardware bridge has no read-only IK service. Normal robot sessions run
+with the same tool set in simulation and on hardware. For a dedicated
+simulation diagnostic, start MuJoCo with `--pose-path-ik` to expose
+`check_move_feasibility`. It tests the nominal `move` waypoints without
+advancing the episode and reports the first IK failure or a short step budget.
 
 On the remote Linux simulation runner, install Python 3.11 or newer and an
 offscreen OpenGL provider. For example, use `libosmesa6` on Debian or Ubuntu.

@@ -51,11 +51,14 @@ def probe_episode(integration: str, env_url: str, manifest: str | None = None) -
     from httpx import RequestError
     from evoab.envs.protocol.client import EnvironmentClient
 
+    from evoab.envs.episode_tools import unavailable_sensor_and_motion_tools
+
     client = EnvironmentClient(env_url, timeout_s=5)
     try:
         info = client.connect()
         check_episode_identity(info, integration, manifest)
         return {"integration": integration, "episode_id": info.episode_id, "lifecycle": info.lifecycle,
+                "unavailable_tools": unavailable_sensor_and_motion_tools(info),
                 "instruction": info.metadata.get("instruction", info.task), "task": info.metadata.get("task_id"),
                 "suite": info.metadata.get("suite"), "cameras": [cam.name for cam in info.environment.cameras]}
     except RequestError as error:
