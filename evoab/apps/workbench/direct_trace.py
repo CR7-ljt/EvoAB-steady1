@@ -29,6 +29,11 @@ def _attempt_usage(run_dir: Path) -> dict[tuple[int, int], list[dict]]:
     return groups
 
 
+def _attempts(record: dict, usage_groups: dict) -> list[dict]:
+    return [{**attempt, "usage": sum_usages(usage_groups.get((record["index"], attempt["attempt"]), ()))}
+            for attempt in record.get("attempts", [])]
+
+
 def _ending(result: dict | None, native: dict, calls: list[dict], policy: dict, steps: int) -> dict | None:
     if result is None:
         return None
@@ -65,11 +70,7 @@ def build(run_dir: Path) -> dict[str, Any]:
     calls = []
     groups = _attempt_usage(run_dir)
     for record in base._jsonl(root / "calls.jsonl"):
-        attempts = [{key: a.get(key) for key in ("attempt", "started_at", "latency_s", "finish_reason",
-                                                  "error", "reasoning", "content")}
-                    for a in record.get("attempts", [])]
-        for attempt in attempts:
-            attempt["usage"] = sum_usages(groups.get((record["index"], attempt["attempt"]), ()))
+        attempts = _attempts(record, groups)
         executed = record.get("executed", [])
         last = attempts[-1] if attempts else {}
         calls.append({
@@ -118,7 +119,7 @@ def call_detail(run_dir: Path, index: int) -> dict[str, Any]:
         messages.append({"role": message.get("role"), "content": content})
     return {"index": index, "messages": messages, "tools": request.get("tools"),
             "tool_choice": request.get("tool_choice"), "model": request.get("model"),
-            "attempts": record.get("attempts"), "arguments": record.get("arguments"),
+            "attempts": _attempts(record, _attempt_usage(run_dir)), "arguments": record.get("arguments"),
             "targets": record.get("targets"), "executed": record.get("executed"),
             "request_file": record.get("request")}
 

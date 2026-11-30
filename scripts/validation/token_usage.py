@@ -409,7 +409,8 @@ class PerStepTimingAndHookTests(unittest.TestCase):
                         input_tokens=200, output_tokens=30, total_tokens=245,
                         cache_read_tokens=50, cache_write_tokens=20, estimated_tokens=0,
                     ),
-                    tool_calls=[SimpleNamespace(id="tc1", name="slow_move", arguments={})],
+                    tool_calls=[SimpleNamespace(id="rejected", name="slow_move", arguments={"invalid": True}),
+                                SimpleNamespace(id="tc1", name="slow_move", arguments={})],
                     tool_events=[{"name": "slow_move", "status": "ok"}],
                     stop_reason=None,
                     error=None,
@@ -421,6 +422,7 @@ class PerStepTimingAndHookTests(unittest.TestCase):
                 # Inject synthetic 10ms queue wait before started.
                 bus.emit(ToolExecution(timestamp_unix_s=100.00, execution_id="q1", tool_name="slow_move", phase="queued", role="main"))
                 bus.emit(ToolExecution(timestamp_unix_s=100.01, execution_id="q1", tool_name="slow_move", phase="started", role="main"))
+                await hook.before_execute_tool(ctx, ctx.tool_calls[1], tool, {})
                 await tool.execute()
                 await hook.after_iteration(ctx)
 
@@ -432,7 +434,8 @@ class PerStepTimingAndHookTests(unittest.TestCase):
             self.assertGreaterEqual(row["timing"]["tool_s"], 0.015)
             self.assertGreaterEqual(row["timing"]["queue_wait_s"], 0.009)
             self.assertNotIn("usage", row)
-            self.assertGreaterEqual(row["tool_calls"][0]["duration_s"], 0.015)
+            self.assertNotIn("duration_s", row["tool_calls"][0])
+            self.assertGreaterEqual(row["tool_calls"][1]["duration_s"], 0.015)
 
 
 class PerRunAggregationTests(unittest.TestCase):
@@ -983,6 +986,46 @@ class AccountingReviewTests(unittest.TestCase):
             self.assertEqual(calls[0]["nested"], [])
             self.assertEqual(calls[1]["nested"][0]["transport_id"], "nested")
             self.assertEqual((calls[2]["queue_wait_s"], calls[2]["duration_s"]), (4, 2))
+
+    def test_replay_details_agree_with_ledger_and_direct_intervals(self):
+        from evoab.apps.workbench import direct_trace
+        from evoab.apps.workbench.trace import round_detail
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_jsonl(root / "agent/rounds.jsonl", [
+                {"started_at": 7, "finished_at": 10}, {"started_at": 10, "finished_at": 12}])
+            _record(root, "main", "agent", {"total_tokens": 7}, start=8)
+            _record(root, "main", "agent", {"total_tokens": 9}, start=10.02)
+            self.assertEqual(round_detail(root, 0)["meta"]["usage"]["total_tokens"], 7)
+            self.assertEqual(round_detail(root, 1)["meta"]["usage"]["total_tokens"], 9)
+            (root / "request.json").write_text("{}", encoding="utf-8")
+            _write_jsonl(root / "direct/calls.jsonl", [{"index": 1, "request": "request.json",
+                         "attempts": [{"attempt": 1}], "execution_started_at": 3, "execution_finished_at": 9}])
+            with (root / LLM_CALLS_FILE).open("a") as ledger:
+                ledger.write(json.dumps({"phase": "direct", "role": "main", "inference": 1, "attempt": 1,
+                                         "usage": {"requests": 1, "total_tokens": 13}}) + "\n")
+            detail = direct_trace.call_detail(root, 1)
+            self.assertEqual(detail["attempts"][0]["usage"]["total_tokens"], 13)
+            sub = root / "roles/002_worker"
+            _write_jsonl(sub / "direct/calls.jsonl", [{"execution_started_at": 7, "execution_finished_at": 13}])
+            _write_jsonl(root / TRAJECTORY, [{"type": "ToolExecution", "execution_id": "nested", "tool_name": "chunk",
+                    "phase": phase, "timestamp": stamp} for phase, stamp in (("started", 4), ("finished", 8))])
+            timing = collect_run_timing(root, started_at=100, agent_started_at=102, finalize_started_at=108, finished_at=103)
+            self.assertEqual(timing["tools_s"], 10)
+            self.assertEqual(timing["total_s"], timing["startup_s"] + timing["agent_s"] + timing["finalize_s"])
+            self.assertEqual(collect_run_timing(sub, call_directory=root, role_run=sub.name)["tools_s"], 6)
+
+    def test_sequence_returns_child_status_when_unique_directory_is_unwritable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".sequences").write_text("occupied", encoding="utf-8")
+            args = SimpleNamespace(output_dir=root, recipe_id="one", experience_dir=None,
+                                   recipe=SimpleNamespace(loop=SimpleNamespace(
+                                       episodes=SimpleNamespace(repeat=1, stop_on_success=False))))
+            with patch("evoab.recipe.episodes.subprocess.call", return_value=75):
+                self.assertEqual(run_sequence([], args), 75)
+            self.assertEqual(json.loads((root / SEQUENCE_SUMMARY).read_text())["episodes"][0]["exit_code"], 75)
 
     def test_role_invocation_and_unscheduled_repeated_tools(self):
         with tempfile.TemporaryDirectory() as directory:

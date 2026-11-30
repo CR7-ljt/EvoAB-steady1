@@ -23,6 +23,7 @@
   `llm_calls.jsonl`. CLI, Studio, and the SDK aggregate that ledger by model,
   phase, source and role. Readers of `run_summary.usage` or
   `verification_completed.usage` should use `RunResult.usage`.
+  Runs without this ledger report zero usage in the CLI, Studio, and SDK.
   For archived runs with sealed usage totals or Q0 attempts, run
   `python -m scripts.migrate_run_usage RUN_DIRECTORY` from a source checkout.
   Imported records preserve available totals and leave unknown identities

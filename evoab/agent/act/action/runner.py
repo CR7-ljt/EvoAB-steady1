@@ -341,6 +341,7 @@ class DirectPolicy:
 
     def _execute(self, targets, record: dict) -> None:
         """Run a decoded chunk one row per control step; stop at the first failure."""
+        record["execution_started_at"] = time.time()
         execution_started = time.perf_counter()
         for row, target in enumerate(targets):
             if self.cancelled.is_set() or self.episode.state.ended:
@@ -354,7 +355,9 @@ class DirectPolicy:
             record["executed"].append({"row": row, "step": frame["step"], "at": frame["captured_at"],
                                        "measured": frame["proprio"]})
         record["horizon"] = len(record["executed"])
-        record["execution_s"] = round(time.perf_counter() - execution_started, 3) if targets else 0.0
+        elapsed = time.perf_counter() - execution_started if targets else 0.0
+        record["execution_s"] = round(elapsed, 3)
+        record["execution_finished_at"] = record["execution_started_at"] + elapsed
 
     # -- agent sessions ---------------------------------------------------------
 

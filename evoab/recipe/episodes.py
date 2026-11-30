@@ -168,7 +168,10 @@ def run_sequence(argv: list[str], args) -> int:
                 finished_at=time.time(),
                 episode_records=episode_records,
             )
-            write_json_atomic(summary_dir / SEQUENCE_SUMMARY, summary, trailing_newline=True)
+            try:
+                write_json_atomic(summary_dir / SEQUENCE_SUMMARY, summary, trailing_newline=True)
+            except OSError as error:
+                print(f"[evoab] Could not write sequence summary in {summary_dir}: {error}", file=sys.stderr)
             _persist_sequence_summary(
                 summary,
                 output_dir=output_dir,

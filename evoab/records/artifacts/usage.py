@@ -375,6 +375,14 @@ def collect_run_timing(
     t_finalize = finalize_started_at if finalize_started_at is not None else ev_agent_done
     t_end = finished_at if finished_at is not None else (ev_closed or t_finalize or t_work_start or t_start)
 
+    # A wall-clock correction cannot move a later lifecycle phase before an earlier one.
+    if t_start is not None and t_work_start is not None:
+        t_work_start = max(t_start, t_work_start)
+    if t_work_start is not None and t_finalize is not None:
+        t_finalize = max(t_work_start, t_finalize)
+    if t_end is not None:
+        t_end = max(t for t in (t_start, t_work_start, t_finalize, t_end) if t is not None)
+
     startup_s = max(0.0, (t_work_start - t_start)) if (t_start is not None and t_work_start is not None) else 0.0
     if t_work_start is not None and t_finalize is not None and t_finalize >= t_work_start:
         agent_s = max(0.0, t_finalize - t_work_start)
@@ -479,6 +487,16 @@ def collect_run_timing(
                     entry["duration_s"] += c_dur
                     if not cname.startswith("delegate_") and c_start is not None and c_end is not None and c_end > c_start:
                         tool_intervals.append((c_start, c_end))
+
+    direct_paths = [run_dir / "direct" / "calls.jsonl"]
+    if roles_dir.is_dir():
+        direct_paths.extend(sorted(roles_dir.glob("*/direct/calls.jsonl")))
+    for path in direct_paths:
+        for row in _read_jsonl(path):
+            begin = _first_float(row.get("execution_started_at"))
+            end = _first_float(row.get("execution_finished_at"))
+            if begin is not None and end is not None and end > begin:
+                tool_intervals.append((begin, end))
 
     tools_s = _merge_intervals(tool_intervals) if tool_intervals else round_tool_fallback_s
 

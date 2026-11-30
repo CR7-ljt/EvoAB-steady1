@@ -475,16 +475,24 @@ def _native_items(row: dict, *, full: bool = False) -> tuple[list[dict], list[di
     return incoming, [describe_item(item, full) for item in output]
 
 
-def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: list[dict]) -> tuple[list[dict], list[dict]]:
-    rows = _jsonl(run_dir / "agent/rounds.jsonl")
-    llm_calls = [
+def _native_model_calls(run_dir: Path) -> list[dict]:
+    return [
         c for c in _jsonl(run_dir / LLM_CALLS_FILE)
         if c.get("started_at") is not None and not c.get("role_run") and c.get("phase") in (None, "agent", "compaction")
     ]
+
+
+def _round_calls(calls: list[dict], prior_end: float | None, end: float) -> list[dict]:
+    return [c for c in calls if (prior_end is None or prior_end < c["started_at"]) and c["started_at"] <= end]
+
+
+def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: list[dict]) -> tuple[list[dict], list[dict]]:
+    rows = _jsonl(run_dir / "agent/rounds.jsonl")
+    llm_calls = _native_model_calls(run_dir)
     registered = {tool["name"] for tool in (_read_json(run_dir / "tools.json") or [])}
     pending = dict(executions)
     rounds, calls = [], []
-    prev_end = 0.0
+    prev_end = None
     for index, row in enumerate(rows):
         start, end = row["started_at"], row["finished_at"]
         incoming, output = _native_items(row)
@@ -525,10 +533,7 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
                           "robot": _robot_summary(result) if result else None, "nested": [],
                           "service_calls": _service_calls(spans, began, finished), "used_in_round": None})
 
-        round_llm = [
-            c for c in llm_calls
-            if (index == 0 or prev_end < (c.get("started_at") or 0.0)) and (c.get("started_at") or 0.0) <= end
-        ]
+        round_llm = _round_calls(llm_calls, prev_end, end)
         attempts = [
             {
                 "attempt": i + 1,
@@ -873,10 +878,13 @@ def round_detail(run_dir: Path, index: int) -> dict[str, Any]:
             raise IndexError(index)
         row = rows[index]
         incoming, output = _native_items(row, full=True)
+        previous = rows[index - 1].get("finished_at") if index else None
+        physical = _round_calls(_native_model_calls(run_dir), previous, row["finished_at"])
         return {"kind": "native", "index": index, "input": incoming, "output": output,
                 "tools": _read_json(run_dir / "tools.json") or [],
-                "meta": {k: row.get(k) for k in ("iteration", "started_at", "finished_at", "timing", "usage",
-                                                  "finish_reason", "stop_reason", "error", "tool_events")}}
+                "meta": {"usage": sum_usages(c["usage"] for c in physical),
+                         **{k: row.get(k) for k in ("iteration", "started_at", "finished_at", "timing",
+                                                  "finish_reason", "stop_reason", "error", "tool_events")}}}
     directories = sorted((run_dir / EXCHANGES).glob("exchange_*"))
     if not 0 <= index < len(directories):
         raise IndexError(index)

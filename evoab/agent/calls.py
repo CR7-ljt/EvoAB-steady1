@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import json
 import threading
 import time
@@ -69,8 +70,6 @@ class RobotTool(Tool):
             duration_s = round(max(0.0, time.perf_counter() - clock), 4)
             if self._hook is not None:
                 self._hook.record_tool_timing(
-                    name=self.name,
-                    arguments=kwargs,
                     started_at=started_at,
                     finished_at=finished_at,
                     duration_s=duration_s,
@@ -112,7 +111,8 @@ class RecordingHook(AgentHook):
         self._model_clock: float | None = None
         self._tools_clock: float | None = None
         self._lock = threading.Lock()
-        self._tool_timings: list[dict[str, Any]] = []
+        self._call_id: ContextVar[str | None] = ContextVar("agent_tool_call_id", default=None)
+        self._tool_timings: dict[str, dict[str, Any]] = {}
         self._queued_exec: dict[str, float] = {}
         self._round_queue_wait_s = 0.0
 
@@ -134,23 +134,19 @@ class RecordingHook(AgentHook):
             elif phase == "started" and eid in self._queued_exec:
                 self._round_queue_wait_s += max(0.0, float(ts) - self._queued_exec.pop(eid))
 
-    def record_tool_timing(
-        self,
-        *,
-        name: str,
-        arguments: dict[str, Any],
-        started_at: float,
-        finished_at: float,
-        duration_s: float,
-        background_job: str | None = None,
-    ) -> None:
+    async def before_execute_tool(self, context, tool_call, tool, params) -> None:
+        # nanobot invokes this in the task which executes this validated call.
+        self._call_id.set(tool_call.id)
+
+    def record_tool_timing(self, *, started_at: float, finished_at: float,
+                           duration_s: float, background_job: str | None = None) -> None:
+        call_id = self._call_id.get()
+        if call_id is None:
+            return
+        self._call_id.set(None)
         with self._lock:
-            self._tool_timings.append({
-                "name": name,
-                "arguments": arguments,
-                **({"execution_id": background_job} if background_job else {
-                    "started_at": started_at, "finished_at": finished_at, "duration_s": duration_s,
-                }),
+            self._tool_timings[call_id] = ({"execution_id": background_job} if background_job else {
+                "started_at": started_at, "finished_at": finished_at, "duration_s": duration_s,
             })
 
     async def before_iteration(self, context) -> None:
@@ -160,7 +156,7 @@ class RecordingHook(AgentHook):
         self._model_clock = None
         self._tools_clock = None
         with self._lock:
-            self._tool_timings = []
+            self._tool_timings = {}
             self._round_queue_wait_s = 0.0
 
     async def before_model_request(self) -> None:
@@ -183,22 +179,13 @@ class RecordingHook(AgentHook):
             llm_s = round(max(0.0, end_clock - model_start), 4)
             tool_s = 0.0
         with self._lock:
-            pending_timings = list(self._tool_timings)
+            pending_timings = dict(self._tool_timings)
             queue_wait_s = round(self._round_queue_wait_s, 4)
 
         tool_calls: list[dict[str, Any]] = []
         for c in context.tool_calls:
             entry: dict[str, Any] = {"id": c.id, "name": c.name, "arguments": c.arguments}
-            idx = next(
-                (i for i, t in enumerate(pending_timings)
-                 if t["name"] == c.name and (t["arguments"] == c.arguments or isinstance(c.arguments, str))),
-                None,
-            )
-            if idx is None:
-                idx = next((i for i, t in enumerate(pending_timings) if t["name"] == c.name), None)
-            if idx is not None:
-                matched = pending_timings.pop(idx)
-                entry.update({k: v for k, v in matched.items() if k not in ("name", "arguments")})
+            entry.update(pending_timings.get(c.id, {}))
             tool_calls.append(entry)
 
         response = context.response
