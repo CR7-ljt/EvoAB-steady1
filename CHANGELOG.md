@@ -12,6 +12,10 @@
   `evoab runs list|show`, `evoab usage`, and Studio now report native agent
   and mixed-mode runs accurately instead of zero.
 
+- R1 Lite hardware workspace bounds are optional per arm. Keep a configured
+  arm's section to enforce its existing XYZ limits. Remove its entire
+  `[workspace.left]` or `[workspace.right]` section to omit that limit.
+
 - R1 Lite simulation and configured hardware sessions expose the read-only
   `check_move_feasibility` tool. To enable it on hardware, add the calibrated
   URDF and SDK frame links under `[kinematics]` in the hardware TOML and restart
