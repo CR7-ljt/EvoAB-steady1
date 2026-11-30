@@ -75,7 +75,7 @@ async function loadRecording(run, trace) {
     const tracks = await api(`${base}/videos`);
     if (!holder.isConnected || !tracks.length) return;
     const picker = h("select", { class: "select", id: "rvSource", "aria-label": "回放来源" },
-      !run.recording_only && h("option", { value: "" }, "运行时间线"),
+      (!run.recording_only || trace.frames.length > 0) && h("option", { value: "" }, "运行时间线"),
       tracks.map((name) => h("option", { value: name }, `录像 · ${name}`)));
     const media = h("div", {});
     const player = h("video", { controls: true, playsinline: true, preload: "metadata", "aria-label": "仿真视频" });
@@ -93,7 +93,7 @@ async function loadRecording(run, trace) {
       put(media, track ? [player, error] : []);
     };
     put(holder, h("label", { class: "replay-source" }, "回放来源", picker), media);
-    if (!trace.frames.length) {
+    if (run.recording_only || !trace.frames.length) {
       picker.value = tracks[0];
       picker.onchange();
     }

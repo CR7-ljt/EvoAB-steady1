@@ -104,7 +104,7 @@ function cards() {
     shown
       .map(
         (r) =>
-          `<a class="run-card ${esc(r.status)}" href="#run/${r.id}" aria-label="Open ${esc(r.task)}"><div class="card-image">${r.frame ? `<img src="${esc(r.frame.url)}" loading="lazy" alt="${esc(r.task)} last observation">` : '<span class="subtle">NO RECORDED FRAME</span>'}${statusHTML(r.status)}</div><div class="card-body"><h3>${esc(r.task)}</h3><p>${esc(r.integration || "Environment not recorded")} / ${esc(r.model || "Model not recorded")}</p><p title="${esc(r.directory)}">${esc(r.name)}</p><div class="card-stats"><span>${clock(elapsed(r))}</span><span>${r.steps ?? "—"} steps</span><span>Open console ↗</span></div></div></a>`,
+          `<a class="run-card ${esc(r.status)}" href="#run/${r.id}" aria-label="Open ${esc(r.task)}"><div class="card-image">${r.frame ? `<img src="${esc(r.frame.url)}?width=320" loading="lazy" alt="${esc(r.task)} last observation">` : '<span class="subtle">NO RECORDED FRAME</span>'}${statusHTML(r.status)}</div><div class="card-body"><h3>${esc(r.task)}</h3><p>${esc(r.integration || "Environment not recorded")} / ${esc(r.model || "Model not recorded")}</p><p title="${esc(r.directory)}">${esc(r.name)}</p><div class="card-stats"><span>${clock(elapsed(r))}</span><span>${r.steps ?? "—"} steps</span><span>Open console ↗</span></div></div></a>`,
       )
       .join("") || '<div class="empty"><strong>No matching runs</strong></div>';
 }

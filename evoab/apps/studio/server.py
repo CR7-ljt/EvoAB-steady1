@@ -60,7 +60,7 @@ def create_app(runs_root: Path) -> FastAPI:
             local_peer = False
         origin = request.headers.get("origin")
         if (not local_peer or request.url.hostname not in local_names
-                or (origin and origin != str(request.base_url).rstrip("/"))):
+                or (origin and origin != f"{request.url.scheme}://{request.url.netloc}")):
             raise HTTPException(status_code=403, detail="Use loopback Studio or an authenticated loopback tunnel")
 
     def authorize_robot(request: Request, env_url: str) -> None:
@@ -69,7 +69,7 @@ def create_app(runs_root: Path) -> FastAPI:
             raise HTTPException(status_code=403, detail="Register the episode URL in EVOAB_STUDIO_ROBOT_URLS")
 
     collection = RescanningCollection(bench.runs_root)
-    app.mount("/replay", create_monitor_app(collection))
+    app.mount("/replay", create_monitor_app(collection, authorize_original=authorize_operator))
     app.mount("/static", StaticFiles(directory=STATIC), name="studio-static")
 
     @app.exception_handler(WorkbenchError)

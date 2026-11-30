@@ -64,7 +64,7 @@ class Collection:
         return entries
 
 
-def create_monitor_app(collection):
+def create_monitor_app(collection, *, authorize_original=None):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get('/api/runs')
@@ -97,7 +97,9 @@ def create_monitor_app(collection):
             headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
     @app.get('/api/runs/{run_id}/media/{relative:path}')
-    def media(run_id: str, relative: str, width: int | None = None):
+    def media(run_id: str, relative: str, request: Request, width: int | None = None):
+        if width is None and authorize_original is not None:
+            authorize_original(request)
         reader = collection.reader(run_id)
         allowed = {f['path'] for f in reader.refresh()['frames']}
         if relative not in allowed:

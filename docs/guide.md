@@ -95,7 +95,10 @@ MP4. The generated movies share a 1 GiB limit under
 there to make room. Studio discovers runs and aliases inside the configured runs
 root. To open a separate archive, select it explicitly with `evoab replay PATH`.
 An archive with only an MP4 or WebM is playable and has an unverified outcome.
-Studio also requires the local operator connection to download raw run files.
+Studio requires the local operator connection for original camera images and raw
+run files, including originals in its replay monitor. Viewers with access to
+Studio can read run summaries, structured traces and resized replay previews
+from the selected runs root and its discovered subdirectories.
 Runs without recorded footage show an empty state.
 **运行记录** also replays the agent timeline with token costs. **设置** manages models and benchmark runtimes. Every Studio action is also
 a command (`evoab runs launch|list|trace|stop`, `evoab benchmarks list|tasks`,

@@ -37,6 +37,30 @@ class ArchiveTests(unittest.TestCase):
             with av.open(str(track)) as video:
                 self.assertEqual(len(list(video.decode(video=0))), 2)
 
+    def test_monitor_applies_its_studio_policy_to_originals(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from fastapi.testclient import TestClient
+        from evoab.apps.web.server import create_monitor_app
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "camera.png"
+            Image.new("RGB", (640, 400), (20, 50, 80)).save(path)
+            reader = SimpleNamespace(root=root, refresh=lambda: {"frames": [{"path": path.name}]},
+                                     preview_image=lambda _: None, archive=SimpleNamespace(path=lambda _: None))
+            collection = SimpleNamespace(reader=lambda _: reader)
+            policy = Mock()
+            route = "/api/runs/r/media/camera.png"
+            with TestClient(create_monitor_app(collection, authorize_original=policy)) as client:
+                preview = client.get(route, params={"width": 320})
+                self.assertEqual((preview.status_code, preview.headers["content-type"]), (200, "image/jpeg"))
+                policy.assert_not_called()
+                self.assertEqual(client.get(route).content, path.read_bytes())
+                policy.assert_called_once()
+            with TestClient(create_monitor_app(collection)) as standalone:
+                self.assertEqual(standalone.get(route).content, path.read_bytes())
+
     def test_a_root_name_can_also_be_a_nested_run_directory(self):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
