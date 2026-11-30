@@ -8,6 +8,7 @@ import os
 import threading
 from collections import deque
 import logging
+import math
 import time
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -279,26 +280,48 @@ def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, An
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
-    if path.name == LLM_CALLS_FILE:
-        flush_run_calls(path.parent)
     try:
-        with path.open(encoding="utf-8", errors="replace") as handle:
-            if path.name == LLM_CALLS_FILE:
-                fcntl.flock(handle, fcntl.LOCK_SH)
-            lines = handle.read().splitlines()
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return []
-    records: list[dict[str, Any]] = []
+    records = []
     for line in lines:
-        if not line.strip():
-            continue
         try:
-            item = json.loads(line)
+            row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(item, dict):
-            records.append(item)
+        if isinstance(row, dict):
+            records.append(row)
     return records
+
+
+def read_run_calls(run_dir: Path) -> tuple[list[dict[str, Any]], bool]:
+    """Read usable call records and indicate whether every stored row was usable."""
+    flush_run_calls(run_dir)
+    try:
+        ledger = (run_dir / LLM_CALLS_FILE).open(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return [], True
+    records = []
+    complete = True
+    with ledger:
+        fcntl.flock(ledger, fcntl.LOCK_SH)
+        for line in ledger:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                row = None
+            if (not isinstance(row, dict) or not isinstance(row.get("usage"), dict)
+                    or not all(isinstance(row.get(key), str) for key in ("role", "phase"))
+                    or (row.get("model") is not None and not isinstance(row["model"], str))
+                    or (row.get("started_at") is not None and
+                        (not isinstance(row["started_at"], (float, int)) or not math.isfinite(row["started_at"])))
+                    or (("inference" in row or "attempt" in row) and
+                        not all(type(row.get(key)) is int for key in ("inference", "attempt")))):
+                complete = False
+                continue
+            records.append(row)
+    return records, complete
 
 
 def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
@@ -308,7 +331,8 @@ def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
     by_phase: dict[str, dict[str, int]] = {}
     by_model: dict[str, dict[str, int]] = {}
     by_source: dict[str, dict[str, int]] = {}
-    for call in _read_jsonl(Path(run_dir) / LLM_CALLS_FILE):
+    calls, complete = read_run_calls(Path(run_dir))
+    for call in calls:
         role, phase = call["role"], call["phase"]
         source = "roles" if call.get("role_run") else ("agent" if phase == "compaction" else phase)
         usage = call.get("usage")
@@ -317,7 +341,8 @@ def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
             add_usage(by_model.setdefault(model, empty_usage()), usage)
         for groups, key in ((by_role, role), (by_phase, phase), (by_source, source)):
             add_usage(groups.setdefault(key, empty_usage()), usage)
-    return {"usage": total, "usage_by_source": by_source,
+    return {"usage": total, "usage_by_source": by_source, "usage_complete": complete,
+            "usage_recorded": (Path(run_dir) / LLM_CALLS_FILE).is_file(),
             "usage_by_role": by_role, "usage_by_phase": by_phase, "usage_by_model": by_model}
 
 
@@ -412,7 +437,8 @@ def collect_run_timing(
         else:
             llm_unanchored_s += dur
 
-    for row in _read_jsonl((call_directory or run_dir) / LLM_CALLS_FILE):
+    calls, _ = read_run_calls(call_directory or run_dir)
+    for row in calls:
         if row.get("phase") == "verifier" or (role_run is not None and row.get("role_run") != role_run):
             continue
         _add_llm(row["role"], row["phase"], _first_float(row.get("latency_s")), _first_float(row.get("started_at")))

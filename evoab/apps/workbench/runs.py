@@ -94,6 +94,12 @@ def summarize_run(
     elapsed = (result or {}).get("elapsed_s")
     if elapsed is None:
         elapsed = (now if status == "running" else _last_change(run_dir)) - started
+    try:
+        accounting = collect_run_accounting(run_dir)
+    except OSError:
+        accounting = {"usage": empty_usage(), "usage_complete": False}
+    if LLM_CALLS_FILE in ((result or {}).get("storage_errors") or {}):
+        accounting["usage_complete"] = False
     return {
         "id": run_dir.name,
         # Same id as the replay monitor's ``#run/<id>`` route.
@@ -130,8 +136,7 @@ def summarize_run(
         "error": (result or {}).get("error") or (
             supervisor.get("error") if supervisor.get("state") == "evaluator_failed" else None
         ) or launch.get("error"),
-        **collect_run_accounting(run_dir),
-        "usage_complete": LLM_CALLS_FILE not in ((result or {}).get("storage_errors") or {}),
+        **accounting,
         "timing": (result or {}).get("timing"),
     }
 

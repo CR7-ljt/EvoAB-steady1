@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from evoab.records.artifacts.trajectory import read_run_records
-from evoab.records.artifacts.usage import LLM_CALLS_FILE, normalize_usage, sum_usages
+from evoab.records.artifacts.usage import normalize_usage, read_run_calls, sum_usages
 
 EXCHANGES = "codex_responses"
 #: Tool namespace under which EvoAB registers its robot tools with Codex.
@@ -476,8 +476,9 @@ def _native_items(row: dict, *, full: bool = False) -> tuple[list[dict], list[di
 
 
 def _native_model_calls(run_dir: Path) -> list[dict]:
+    calls, _ = read_run_calls(run_dir)
     return [
-        c for c in _jsonl(run_dir / LLM_CALLS_FILE)
+        c for c in calls
         if c.get("started_at") is not None and not c.get("role_run") and c.get("phase") in (None, "agent", "compaction")
     ]
 

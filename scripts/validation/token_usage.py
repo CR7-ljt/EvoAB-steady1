@@ -949,6 +949,17 @@ class AccountingReviewTests(unittest.TestCase):
             self.assertEqual([v["total_tokens"] for v in accounting["usage_by_model"].values()], [4, 9])
             self.assertEqual(len((run_dir / LLM_CALLS_FILE).read_text().splitlines()), 2)
 
+    def test_damaged_accounting_rows_mark_only_that_run_incomplete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _record(root, "planner", "agent", {"total_tokens": 8}, start=1)
+            with (root / LLM_CALLS_FILE).open("a") as ledger:
+                ledger.write('{"phase": "agent"}\n{broken JSON\n')
+            accounting = collect_run_accounting(root)
+            self.assertFalse(accounting["usage_complete"])
+            self.assertEqual(accounting["usage"]["total_tokens"], 8)
+            self.assertFalse(collect_run_accounting(root / "older")["usage_recorded"])
+
     def test_import_archived_attempts_beside_a_verifier_only_ledger(self):
         from scripts.migrate_run_usage import migrate
 

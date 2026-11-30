@@ -14,7 +14,7 @@ from typing import Any
 
 from evoab.apps.workbench import trace as base
 from evoab.records.artifacts.trajectory import read_run_records
-from evoab.records.artifacts.usage import LLM_CALLS_FILE, sum_usages
+from evoab.records.artifacts.usage import read_run_calls, sum_usages
 
 
 def is_direct(run_dir: Path) -> bool:
@@ -23,7 +23,8 @@ def is_direct(run_dir: Path) -> bool:
 
 def _attempt_usage(run_dir: Path) -> dict[tuple[int, int], list[dict]]:
     groups = defaultdict(list)
-    for row in base._jsonl(run_dir / LLM_CALLS_FILE):
+    calls, _ = read_run_calls(run_dir)
+    for row in calls:
         if row.get("phase") == "direct" and not row.get("role_run") and "inference" in row:
             groups[row["inference"], row["attempt"]].append(row["usage"])
     return groups

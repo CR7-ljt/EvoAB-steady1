@@ -80,7 +80,9 @@ def _runs_show(bench, args) -> None:
           f"({', '.join(cache_bits)}), {_tokens(usage.get('output_tokens'))} out"
           f"{reasoning}, {_tokens(usage.get('total_tokens'))} total{estimated}")
     if run.get("usage_complete") is False:
-        print("Provider usage is incomplete after a ledger write error.")
+        print("Provider usage is incomplete because some ledger data could not be recorded or read.")
+    elif run.get("usage_recorded") is False:
+        print("No provider call ledger was recorded for this run.")
     by_phase = run.get("usage_by_phase") or {}
     if len(by_phase) > 1 or "compaction" in by_phase:
         parts = [f"{k}={_tokens(v.get('total_tokens'))} ({v.get('requests', 0)} req)" for k, v in by_phase.items()]

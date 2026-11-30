@@ -207,8 +207,10 @@ class ModelClient:
         self._provider = make_provider(config, preset_name=preset)
 
         def _observe_llm_call(call) -> None:
-            record_llm_call(call)
-            record_run_llm_call(call, preset=preset)
+            try:
+                record_llm_call(call)
+            finally:
+                record_run_llm_call(call, preset=preset)
 
         self._provider.set_llm_call_observer(_observe_llm_call)  # global store + active run ledger
         self._loop = asyncio.new_event_loop()

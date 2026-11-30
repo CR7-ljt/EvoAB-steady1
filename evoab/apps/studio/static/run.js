@@ -148,7 +148,8 @@ function renderHead() {
     ["历史窗口", policy.history_length && `${policy.history_length} 步 · 间隔 ${policy.history_stride} 步`],
     ["控制频率", policy.control_hz && `${policy.control_hz} Hz`], ["开始", fmtTime(run.started_at)],
     ["同任务同模型", run.attempt && `第 ${run.attempt} 次`],
-    ...(run.usage_complete === false ? [["用量记录", "写入失败，统计不完整"]] : []),
+    ...(run.usage_complete === false ? [["用量记录", "记录不完整"]] :
+      run.usage_recorded === false ? [["用量记录", "未记录"]] : []),
     ...Object.entries(run.usage_by_model || {}).map(([name, usage]) => [name, fmtTokens(usage.total_tokens)]),
     ["输入词元", fmtTokens(u.input_tokens)], ["输出词元", fmtTokens(u.output_tokens)],
     ["缓存命中", u.cached_input_tokens && fmtInt(u.cached_input_tokens)],
