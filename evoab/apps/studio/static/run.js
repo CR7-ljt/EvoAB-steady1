@@ -144,7 +144,7 @@ function renderHead() {
   const policy = direct ? tr.policy : {};
   const model = policy.model || {};
   const metadata = [
-    ["类型", run.simulated === false ? "真机" : "仿真"], ["评测集", runBenchmark(run)],
+    ["类型", run.simulated === false ? "真机" : "仿真"], ["运行目标", runTarget(run)],
     ["套件", run.benchmark && suiteLabel(run.benchmark)], ["本体", run.embodiment],
     ["API 提供商", model.provider || run.provider], ["推理强度", effortLabel(model.reasoning_effort || run.reasoning_effort)],
     ["动作表示", ({ abs_eef: "末端绝对位姿", delta_eef: "末端位姿增量" })[policy.representation] || policy.representation_label], ["动作块长度", policy.horizon?.join("–")],

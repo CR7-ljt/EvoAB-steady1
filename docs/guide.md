@@ -67,8 +67,12 @@ tmux new-session -d -s evoab-studio "evoab studio --runs-root ~/evoab-runs --por
 
 Open `http://<host>:8770`. The header shows the commit Studio runs and turns
 amber when that build has local changes or was updated while the page was open.
-**发起任务** offers **运行评测集** for managed benchmarks and **连接机器人** for a robot episode; **运行记录** replays runs step by step with token
-cost; **设置** manages models and benchmark runtimes. Every Studio action is also
+Under **发起任务**, choose **运行评测集** to select a task from a managed Docker
+benchmark, or **连接机器人** to connect a simulation or hardware backend.
+For a prepared episode, enter its service URL and choose **只读检测连接**.
+Review the active episode ID and cameras before continuing. Editing the
+target or address requires a new probe. The final confirmation starts the run.
+**运行记录** replays runs with token costs. **设置** manages models and benchmark runtimes. Every Studio action is also
 a command (`evoab runs launch|list|trace|stop`, `evoab benchmarks list|tasks`,
 add `--json`); the HTTP API is at `/openapi.json`. Studio is frozen while new
 capabilities land in the CLI, recipes and SDK first.

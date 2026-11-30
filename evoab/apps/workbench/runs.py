@@ -271,7 +271,7 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "backend": target.backend if target else None,
         "benchmark": launch.get("benchmark"),
         "embodiment": launch.get("embodiment"),
-        "simulated": launch.get("simulated", True),
+        "simulated": not target.physical if target else launch.get("simulated", True),
         "provider_id": launch.get("provider_id"),
         "provider": launch.get("provider_label"),
         "model": launch.get("model"),
