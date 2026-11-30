@@ -74,7 +74,9 @@
   reconstruct new run totals from their sealed summaries after a downgrade.
 
 - Run records and replay show iteration, model, execution, and queue-wait
-  timing. Background tools use scheduler events. Each repeated recipe writes
+  timing. A missing scheduler timestamp leaves the affected named-tool interval
+  unknown. Overall timing covers the observed intervals. Background tools use
+  scheduler events. Each repeated recipe writes
   a separate sequence summary and updates the latest summary.
 
 - R1 Lite hardware workspace bounds are optional per arm. Keep a configured

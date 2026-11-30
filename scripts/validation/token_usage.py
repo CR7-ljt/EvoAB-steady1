@@ -1201,6 +1201,61 @@ class ArchiveAndProviderTests(unittest.TestCase):
                 usage = _OpenAIProvider._extract_usage({"usage": {**counters, **extra}})
                 self.assertEqual(getattr(usage, "reasoning_tokens", None), expected)
 
+    def test_named_fallback_preserves_global_estimates_and_run_measurements(self):
+        import httpx
+        from nanobot.config.schema import Config
+        from nanobot.providers.openai_compat_provider import OpenAICompatProvider
+        from openai import AsyncOpenAI
+        from evoab.agent.models.catalog import ModelClient
+        from evoab.records.artifacts.usage import read_run_calls
+        wire = {"api_key": "fixture", "api_base": "http://fixture.invalid/v1",
+                "api": {"supported_apis": ["chat_completions"]}}
+        cfg = Config.model_validate({"agents": {"defaults": {"fallback_models": ["backup"]}},
+            "providers": {"entry-wire": wire, "backup-wire": wire}, "model_presets": {
+                "primary": {"model": "entry-model", "provider": "entry-wire"},
+                "backup": {"model": "backup-model", "provider": "backup-wire"}}})
+        measured = iter(({}, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}))
+
+        async def reply(request):
+            model = json.loads(request.content)["model"]
+            if model == "entry-model":
+                return httpx.Response(401, json={"error": {"code": "invalid_api_key", "message": "fixture"}})
+            return httpx.Response(200, json={"model": model, "id": "test", "created": 1, "object": "chat.completion",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
+                "usage": next(measured)})
+
+        sdk = AsyncOpenAI(api_key="fixture", base_url="http://fixture.invalid/v1", max_retries=0,
+                          http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)))
+        async def fixture_client(provider):
+            return sdk
+
+        with tempfile.TemporaryDirectory() as directory, patch("evoab.agent.models.catalog.load_config", return_value=cfg), \
+                patch.object(OpenAICompatProvider, "_ensure_client", fixture_client), \
+                patch("nanobot.utils.helpers.estimate_prompt_tokens_chain", return_value=(11, "fixture")), \
+                patch("nanobot.utils.helpers.estimate_message_tokens", return_value=4), \
+                patch("nanobot.llm_usage.service.record_llm_call") as global_store:
+            root = Path(directory)
+            client = ModelClient("primary")
+            try:
+                with llm_call_scope(root):
+                    for expected in (15, 0):
+                        completion = client.complete([{"role": "user", "content": "fixture"}])
+                        self.assertEqual((completion.content, completion.usage["total_tokens"]), ("ok", expected))
+            finally:
+                client._loop.run_until_complete(sdk.close())
+                client.close()
+            global_success = [entry.args[0] for entry in global_store.call_args_list if entry.args[0].finish_reason == "stop"]
+            self.assertEqual([c.usage.estimated_tokens for c in global_success], [15, 15])
+            rows, _ = read_run_calls(root)
+            successes = [r for r in rows if r["finish_reason"] == "stop"]
+            self.assertEqual([(r["usage"]["total_tokens"], r["estimated"], r.get("accounting_complete", True))
+                              for r in successes], [(15, True, False), (0, False, True)])
+            self.assertEqual([(r["preset"], r["provider"], r["model"]) for r in successes],
+                             [("primary", "backup-wire", "backup-model")] * 2)
+            info = collect_run_accounting(root)
+            self.assertEqual(info["usage_by_role_preset"]["main"]["primary"]["requests"], 4)
+            self.assertEqual(info["usage_by_model"]["backup-model"]["total_tokens"], 15)
+
     def test_partial_native_rounds_and_unknown_ledger_counts(self):
         from evoab.apps.workbench.trace import round_detail
         from evoab.records.artifacts.usage import read_run_calls
@@ -1245,8 +1300,55 @@ class ArchiveAndProviderTests(unittest.TestCase):
                 for phase, at in stamps])
             timing = collect_run_timing(root)
             self.assertEqual(timing["tools_by_name"]["inspect"], {"calls": 1, "queue_wait_s": 1, "duration_s": 2})
-            self.assertEqual(timing["tools_by_name"]["capture"]["duration_s"], 0)
+            self.assertIsNone(timing["tools_by_name"]["capture"]["duration_s"])
             self.assertEqual(timing["tools_s"], 8)
+
+    def test_missing_scheduler_start_cannot_be_reconstructed_from_submission(self):
+        from evoab.apps.workbench.trace import _native_timeline
+        from evoab.recipe.episodes import build_sequence_summary
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_jsonl(root / "agent/rounds.jsonl", [{
+                "started_at": 99, "finished_at": 107, "tool_calls": [
+                    {"name": "inspect", "id": "tool1", "started_at": 100, "finished_at": 106}]}])
+            _write_jsonl(root / TRAJECTORY, [
+                {"type": "ToolExecution", "execution_id": "job", "call_id": "tool1", "tool_name": "inspect",
+                 "phase": phase, "timestamp": at} for phase, at in (("queued", 101), ("finished", 106))])
+            timing = collect_run_timing(root)
+            self.assertEqual(timing["tools_by_name"]["inspect"], {"calls": 1, "duration_s": None, "queue_wait_s": None})
+            self.assertEqual((timing["tools_s"], timing["tool_timing_complete"]), (0, False))
+            seq = build_sequence_summary(recipe_id="fixture", repeat_budget=1, stop_on_success=False,
+                started_at=99, finished_at=107, episode_records=[{"timing": timing}])
+            self.assertEqual(seq["timing"]["tools_by_name"], timing["tools_by_name"])
+            self.assertFalse(seq["timing"]["tool_timing_complete"])
+            _, calls = _native_timeline(root, "fixture", {"job": {"name": "inspect", "queued_at": 101,
+                                                                 "finished_at": 106}}, [])
+            self.assertEqual([calls[0][key] for key in ("started_at", "duration_s", "queue_wait_s")], [None, None, None])
+
+    def test_verifier_only_archive_does_not_certify_native_rounds(self):
+        from evoab.apps.workbench.trace import round_detail
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_jsonl(root / "agent/rounds.jsonl", [{"started_at": 1, "finished_at": 4, "usage": {"total_tokens": 20}}])
+            _record(root, "verifier", "verifier", {"total_tokens": 5}, start=6)
+            self.assertFalse(build_trace(root)["rounds"][0]["usage_complete"])
+            self.assertFalse(round_detail(root, 0)["meta"]["usage_complete"])
+            _record(root, "main", "agent", {"total_tokens": 0}, start=2)
+            self.assertTrue(round_detail(root, 0)["meta"]["usage_complete"])
+
+    def test_migration_retains_partial_sealed_measurements(self):
+        from scripts.migrate_run_usage import migrate
+        for existing in (False, True):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "result.json").write_text(json.dumps({"usage_by_source": {"agent": {
+                    "requests": 1, "input_tokens": 10, "output_tokens": 7, "total_tokens": "unknown"}}}))
+                if existing:
+                    _record(root, "main", "agent", {"input_tokens": 10, "output_tokens": 7})
+                self.assertEqual((migrate(root), migrate(root)), (1, 0))
+                info = collect_run_accounting(root)
+                self.assertEqual((info["usage"]["requests"], info["usage"]["total_tokens"], info["usage_complete"]),
+                                 (1, 17, False))
 
     def test_old_action_blocks_and_unmeasured_direct_requests(self):
         from contextlib import redirect_stderr
@@ -1426,17 +1528,26 @@ class ArchiveAndProviderTests(unittest.TestCase):
         sent = []
         raw = {"prompt_tokens": 100, "completion_tokens": "unavailable", "prompt_tokens_details": {
             "cached_tokens": 80, "cache_write_tokens": 5}}
+        class ErrorBody(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                await asyncio.sleep(.025)
+                yield b'{"error":{"code":"unsupported_parameter","param":"max_output_tokens","message":"unsupported parameter"}}'
+
+        async def wait_before_next_send(request):
+            if request.url.path.endswith("/chat/completions"):
+                await asyncio.sleep(.025)
+
         async def reply(request):
             sent.append(request.url.path)
             await asyncio.sleep(.012)
             if request.url.path.endswith("/responses"):
-                return httpx.Response(400, json={"error": {"code": "unsupported_parameter",
-                                                         "param": "max_output_tokens", "message": "unsupported parameter"}})
+                return httpx.Response(400, headers={"content-type": "application/json"}, stream=ErrorBody())
             return httpx.Response(200, json={"id": "test", "created": 1, "object": "chat.completion", "model": "fixture",
                 "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "ok"}}],
                 "usage": raw})
         sdk = AsyncOpenAI(api_key="fixture", base_url="http://fixture.invalid/v1",
-                          http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)))
+                          http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply),
+                                                       event_hooks={"request": [wait_before_next_send]}))
         with tempfile.TemporaryDirectory() as name, patch("evoab.agent.models.catalog.load_config", return_value=cfg), \
                 patch("nanobot.llm_usage.service.record_llm_call") as global_store:
             root = Path(name)
@@ -1455,7 +1566,8 @@ class ArchiveAndProviderTests(unittest.TestCase):
                 self.assertEqual([r["finish_reason"] for r in rows], ["error","stop"])
                 self.assertEqual(rows[0]["error_status_code"], 400)
                 self.assertTrue(all(r["latency_s"] >= .01 for r in rows))
-                self.assertGreaterEqual(logical.duration_ms + 1, sum(r["latency_s"] * 1000 for r in rows))
+                self.assertGreaterEqual(rows[0]["latency_s"], .035)
+                self.assertGreaterEqual(logical.duration_ms - sum(r["latency_s"] * 1000 for r in rows), 20)
                 self.assertGreater(rows[1]["started_at"], rows[0]["started_at"])
                 self.assertEqual([rows[1]["usage"][k] for k in ("input_tokens","cached_input_tokens","cache_write_tokens","uncached_input_tokens")],
                                  [100, 80, 5, 15])

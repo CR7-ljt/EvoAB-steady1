@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field, replace
 import time
 from types import SimpleNamespace
 
+from httpx import AsyncByteStream
 from nanobot.llm_usage.types import LLMUsage
 from nanobot.providers import factory
 from nanobot.providers.fallback_provider import FallbackProvider
@@ -52,7 +53,7 @@ def _wire_usage(usage, raw):
 class _WireAttempt:
     started_at_ms: int
     start_ns: int
-    headers_ns: int | None = None
+    finished_ns: int | None = None
     status: int | None = None
 
 
@@ -61,6 +62,7 @@ class _RequestTrace:
     attempts: list[_WireAttempt] = field(default_factory=list)
     started_ns: int = 0
     finished_ns: int = 0
+    run_usage: LLMUsage | None = None
 
 
 _wire_trace: ContextVar[_RequestTrace | None] = ContextVar("evoab_model_requests", default=None)
@@ -83,11 +85,39 @@ async def _request_started(request):
         request.extensions["evoab_model_attempt"] = attempt
 
 
+class _TimedResponseStream(AsyncByteStream):
+    """Time consumption or closure of the existing body without changing its reads."""
+    def __init__(self, stream, attempt):
+        self.stream = stream
+        self.attempt = attempt
+
+    async def __aiter__(self):
+        try:
+            async for chunk in self.stream:
+                yield chunk
+        finally:
+            self._finish()
+
+    async def aclose(self):
+        try:
+            await self.stream.aclose()
+        finally:
+            self._finish()
+
+    def _finish(self):
+        if self.attempt.finished_ns is None:
+            self.attempt.finished_ns = time.monotonic_ns()
+
+
 async def _response_headers(response):
     attempt = response.request.extensions.get("evoab_model_attempt")
-    if attempt is not None:
-        attempt.headers_ns = time.monotonic_ns()
-        attempt.status = response.status_code
+    if attempt is None:
+        return
+    attempt.status = response.status_code
+    if response.is_closed:
+        attempt.finished_ns = time.monotonic_ns()
+    else:
+        response.stream = _TimedResponseStream(response.stream, attempt)
 
 
 def physical_run_calls(final):
@@ -102,12 +132,12 @@ def physical_run_calls(final):
         return
     for prior, following in zip(trace.attempts, trace.attempts[1:]):
         rejected = prior.status is not None and prior.status >= 400
-        end = prior.headers_ns if rejected else following.start_ns
+        end = prior.finished_ns if prior.finished_ns is not None else following.start_ns
         yield replace(final, started_at_ms=prior.started_at_ms, duration_ms=max(0, (end - prior.start_ns) // 1_000_000),
                       finish_reason="error", usage=None, error_kind="endpoint_fallback",
                       error_status_code=prior.status if rejected else None)
     last = trace.attempts[-1]
-    usage = final.usage
+    usage = trace.run_usage
     if usage is not None and usage.timed_requests:
         offset_ms = (last.start_ns - trace.started_ns) // 1_000_000
         usage = replace(usage, ttft_ms=max(0, usage.ttft_ms - offset_ms))
@@ -159,12 +189,6 @@ class _OpenAIProvider(OpenAICompatProvider):
             usage = None
         return _wire_usage(usage, raw)
 
-    def _usage_for_call(self, response, kwargs):
-        usage = response.usage
-        if isinstance(usage, _DetailedUsage) and usage.total_tokens == 0:
-            return usage.with_timing(generation_ms=response.generation_ms, ttft_ms=response.ttft_ms)
-        return super()._usage_for_call(response, kwargs)
-
     async def _safe_chat(self, **kwargs):
         with _track_requests():
             return await super()._safe_chat(**kwargs)
@@ -182,11 +206,23 @@ class _OpenAIProvider(OpenAICompatProvider):
         return sdk
 
     def _record_llm_call(self, response, kwargs, *, observer, usage, started_at_ms, started_at_ns, finished_at_ns, stream):
+        reported = response.usage
+        run_usage = usage
+        if isinstance(reported, _DetailedUsage) and reported.total_tokens == 0:
+            if not reported.accounting_complete and usage is not None and usage.estimated_tokens:
+                run_usage = _DetailedUsage(**asdict(usage), reasoning_tokens=reported.reasoning_tokens,
+                                           accounting_complete=False)
+            else:
+                run_usage = reported.with_timing(generation_ms=response.generation_ms, ttft_ms=response.ttft_ms)
         trace = _wire_trace.get()
         if trace is not None:
             trace.started_ns, trace.finished_ns = started_at_ns, finished_at_ns
-        return super()._record_llm_call(response, kwargs, observer=observer, usage=usage, stream=stream,
-                                        started_at_ms=started_at_ms, started_at_ns=started_at_ns, finished_at_ns=finished_at_ns)
+            trace.run_usage = run_usage
+        result = super()._record_llm_call(response, kwargs, observer=observer, usage=usage, stream=stream,
+                                          started_at_ms=started_at_ms, started_at_ns=started_at_ns, finished_at_ns=finished_at_ns)
+        if run_usage is not usage:
+            result.usage = run_usage
+        return result
 
 
 def make_provider(config, preset):

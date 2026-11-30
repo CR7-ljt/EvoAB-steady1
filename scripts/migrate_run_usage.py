@@ -110,13 +110,19 @@ def archived_usage(directory):
             yield _damaged(directory, path, error)
 
 
-def _balance(phase, original, covered):
+def _balance(phase, sources, covered):
     """Fill only a compatible difference. A partial, contradictory archive stays visible."""
     known = sum_usages(row["usage"] for row in covered)
+    original = sum_usages(row["usage"] for row in sources)
+    incomplete = any(row.get("accounting_complete") is False for row in sources)
+    row = {"phase": phase, "role": "unattributed", "origin": "archived"}
+    if incomplete:
+        row["accounting_complete"] = False
     delta = {key: value - known[key] for key, value in original.items()}
     if all(value <= 0 for value in delta.values()):
+        if incomplete and not any(item.get("accounting_complete") is False for item in covered):
+            return [{**row, "usage": empty_usage()}]
         return []
-    row = {"phase": phase, "role": "unattributed", "origin": "archived"}
     if delta["requests"] > 0 and all(value >= 0 for value in delta.values()) and normalize_usage(delta) == delta:
         return [{**row, "usage": delta}]
     if any(item.get("accounting_complete") is False for item in covered):
@@ -146,7 +152,7 @@ def _restore_attempts(phase, attempts, covered, *, aggregate_exists=False):
             continue
         new.append({**row, "origin": "archived"})
     if not aggregate_exists:
-        missing = _balance(phase, sum_usages(r["usage"] for r in attempts), covered + new)
+        missing = _balance(phase, attempts, covered + new)
         for row in missing:
             row["role_run"] = attempts[0].get("role_run")
         new.extend(missing)
@@ -194,7 +200,7 @@ def migrate(directory: Path) -> int:
             rows.extend(restored)
             aggregate = sealed or (attempts if role_total else [])
             if aggregate and not whole_run:
-                rows.extend(_balance(phase, sum_usages(r["usage"] for r in aggregate), covered + restored))
+                rows.extend(_balance(phase, aggregate, covered + restored))
         append_call_lines(ledger, b"".join((json.dumps(row) + "\n").encode() for row in rows))
         return len(rows)
 

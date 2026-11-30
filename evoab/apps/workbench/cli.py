@@ -112,8 +112,10 @@ def _runs_show(bench, args) -> None:
             print(f"{'model_timing':18} {', '.join(durations)}")
         tools_by_name = timing.get("tools_by_name") or {}
         if tools_by_name:
-            top = [f"{k} {v['duration_s']:.1f}s ({v['calls']}x)" for k, v in list(tools_by_name.items())[:5]]
+            top = [f"{k} {_tool_time(v)} ({v['calls']}x)" for k, v in list(tools_by_name.items())[:5]]
             print(f"{'tools_timing':18} {', '.join(top)}")
+            if timing.get("tool_timing_complete") is False:
+                print("Tool and queue totals include only the measured intervals.")
 
 
 def _runs_trace(bench, args) -> None:

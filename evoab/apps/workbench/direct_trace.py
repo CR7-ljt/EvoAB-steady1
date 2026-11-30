@@ -36,7 +36,7 @@ def _attempt_usage(run_dir: Path) -> dict[tuple[int, int], list[dict]]:
             continue
         key = row["inference"], row["attempt"]
         if "attempt_usage" in row:
-            archived[key] = [row["attempt_usage"]]
+            archived[key] = [row["attempt_usage"] if row.get("accounting_complete") is not False else None]
         else:
             groups[key].append(row["usage"] if row.get("accounting_complete") is not False else None)
     return {**archived, **groups}

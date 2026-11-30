@@ -498,6 +498,29 @@ def interval_duration(intervals: Iterable[tuple[float, float]]) -> float:
     return sum(end - start for start, end in merged)
 
 
+def add_tool_timing(tools: dict, name: str, calls: int, duration_s: float | None, queue_wait_s: float | None) -> None:
+    """Aggregate observed timings, preserving unknown intervals for each named tool."""
+    entry = tools.setdefault(name, {"calls": 0, "duration_s": 0.0, "queue_wait_s": 0.0})
+    entry["calls"] += calls
+    for key, value in (("duration_s", duration_s), ("queue_wait_s", queue_wait_s)):
+        if entry[key] is not None:
+            entry[key] = entry[key] + value if value is not None else None
+
+
+def tool_timing_summary(tools: dict) -> dict:
+    ordered = sorted(tools.items(), key=lambda kv: (kv[1]["duration_s"] is None, -(kv[1]["duration_s"] or 0), kv[0]))
+    by_name = {}
+    complete = True
+    for name, entry in ordered:
+        by_name[name] = rounded = dict(entry)
+        for key in ("duration_s", "queue_wait_s"):
+            if entry[key] is None:
+                complete = False
+            else:
+                rounded[key] = round(entry[key], 3)
+    return {"tools_by_name": by_name, "tool_timing_complete": complete}
+
+
 def collect_run_timing(
     run_dir: Path,
     *,
@@ -632,14 +655,11 @@ def collect_run_timing(
                                and start - .001 <= rec["started_at"] <= rec["finished_at"] <= end + .001]
                 if len(matches) == 1:
                     execution = peers.pop(matches[0])
-                    # Synchronous calls record the execution interval. Background
-                    # receipts carry only an ID and cannot supply an end time.
-                    if start is not None and end is not None and end >= start:
-                        began = execution.get("started_at", start)
-                        finished = execution.get("finished_at", end)
-                        if start - .001 <= began <= finished <= end + .001:
-                            execution.setdefault("started_at", start)
-                            execution.setdefault("finished_at", end)
+                    # The synchronous wrapper starts before submission. Its return
+                    # can supply an end only when the scheduler observed the start.
+                    began = execution.get("started_at")
+                    if began is not None and end is not None and end >= began and (start is None or start <= began + .001):
+                        execution.setdefault("finished_at", end)
                     continue
                 if eid in exec_records:
                     continue
@@ -648,9 +668,7 @@ def collect_run_timing(
                     duration = max(0.0, end - start)
                 if duration is None:
                     continue
-                entry = tools_by_name.setdefault(name, {"calls": 0, "duration_s": 0.0, "queue_wait_s": 0.0})
-                entry["calls"] += 1
-                entry["duration_s"] += duration
+                add_tool_timing(tools_by_name, name, 1, duration, 0.0)
                 if not name.startswith("delegate_"):
                     if start is None or end is None:
                         unanchored_tool_s += duration
@@ -662,13 +680,10 @@ def collect_run_timing(
         if not name:
             continue
         q_at, s_at, f_at = rec.get("queued_at"), rec.get("started_at"), rec.get("finished_at")
-        q_wait = max(0.0, s_at - q_at) if q_at is not None and s_at is not None else 0.0
-        duration = max(0.0, f_at - s_at) if s_at is not None and f_at is not None else 0.0
-        queue_wait_s += q_wait
-        entry = tools_by_name.setdefault(name, {"calls": 0, "duration_s": 0.0, "queue_wait_s": 0.0})
-        entry["calls"] += 1
-        entry["duration_s"] += duration
-        entry["queue_wait_s"] += q_wait
+        q_wait = max(0.0, s_at - q_at) if q_at is not None and s_at is not None else None
+        duration = max(0.0, f_at - s_at) if s_at is not None and f_at is not None else None
+        queue_wait_s += q_wait or 0.0
+        add_tool_timing(tools_by_name, name, 1, duration, q_wait)
         if duration and not name.startswith("delegate_"):
             tool_intervals.append((s_at, f_at))
 
@@ -684,15 +699,6 @@ def collect_run_timing(
 
     tools_s = interval_duration(tool_intervals) + unanchored_tool_s
 
-    rounded_tools = {
-        name: {
-            "calls": item["calls"],
-            "duration_s": round(item["duration_s"], 3),
-            "queue_wait_s": round(item["queue_wait_s"], 3),
-        }
-        for name, item in sorted(tools_by_name.items(), key=lambda kv: (-kv[1]["duration_s"], kv[0]))
-    }
-
     result: dict[str, Any] = {
         "startup_s": round(startup_s, 3),
         "agent_s": round(agent_s, 3),
@@ -704,7 +710,7 @@ def collect_run_timing(
         "llm_by_model": {k: round(v, 3) for k, v in llm_by_model.items() if v > 0},
         "tools_s": round(tools_s, 3),
         "queue_wait_s": round(queue_wait_s, 3),
-        "tools_by_name": rounded_tools,
+        **tool_timing_summary(tools_by_name),
     }
 
     # 3. Optional telemetry span breakdown (--telemetry standard) without requiring telemetry on.

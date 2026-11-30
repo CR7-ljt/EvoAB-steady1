@@ -21,11 +21,13 @@ from evoab.records.artifacts.run import write_json_atomic
 from evoab.records.artifacts.trajectory import read_run_records
 from evoab.records.artifacts.usage import (
     LLM_CALLS_FILE,
+    add_tool_timing,
     add_usage,
     collect_run_accounting,
     collect_run_timing,
     empty_usage,
     normalize_usage,
+    tool_timing_summary,
 )
 
 SEQUENCE_SUMMARY = "sequence_summary.json"
@@ -81,19 +83,8 @@ def build_sequence_summary(
         for tname, tinfo in (ep_timing.get("tools_by_name") or {}).items():
             if not isinstance(tinfo, dict):
                 continue
-            bucket = tools_by_name.setdefault(tname, {"calls": 0, "duration_s": 0.0, "queue_wait_s": 0.0})
-            bucket["calls"] += int(tinfo.get("calls") or 0)
-            bucket["duration_s"] += float(tinfo.get("duration_s") or 0.0)
-            bucket["queue_wait_s"] += float(tinfo.get("queue_wait_s") or 0.0)
-
-    rounded_tools = {
-        name: {
-            "calls": item["calls"],
-            "duration_s": round(item["duration_s"], 3),
-            "queue_wait_s": round(item["queue_wait_s"], 3),
-        }
-        for name, item in sorted(tools_by_name.items(), key=lambda kv: (-kv[1]["duration_s"], kv[0]))
-    }
+            add_tool_timing(tools_by_name, tname, int(tinfo.get("calls") or 0),
+                            tinfo.get("duration_s"), tinfo.get("queue_wait_s"))
     successes = sum(1 for ep in episode_records if ep.get("task_success") is True)
     return {
         "recipe": recipe_id,
@@ -112,7 +103,7 @@ def build_sequence_summary(
             **{key: round(val, 3) for key, val in timing_totals.items()},
             **{key: {label: round(duration, 3) for label, duration in totals.items()}
                for key, totals in llm_groups.items() if totals},
-            "tools_by_name": rounded_tools,
+            **tool_timing_summary(tools_by_name),
         },
         "episodes": episode_records,
     }

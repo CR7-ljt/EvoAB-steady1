@@ -486,7 +486,7 @@ def _native_model_calls(run_dir: Path) -> tuple[list[dict], bool]:
 def _round_calls(ledger: tuple[list[dict], bool], prior_end: float | None, end: float) -> tuple[list[dict], bool]:
     calls, intact = ledger
     selected = [c for c in calls if (prior_end is None or prior_end < c["started_at"]) and c["started_at"] <= end]
-    return selected, intact and all(c.get("accounting_complete") is not False for c in selected)
+    return selected, intact and bool(selected) and all(c.get("accounting_complete") is not False for c in selected)
 
 
 def _elapsed(start: float | None, end: float | None) -> float | None:
@@ -521,10 +521,10 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
             event = next((e for e in events if e.get("name") == name), {})
             if event:
                 events.remove(event)
-            began = execution.get("started_at", tool.get("started_at"))
+            began = execution.get("started_at") if execution else tool.get("started_at")
             finished = execution.get("finished_at", tool.get("finished_at"))
             duration = _elapsed(began, finished)
-            if duration is None:
+            if duration is None and not execution:
                 duration = tool.get("duration_s")
             queued_at = execution.get("queued_at")
             queue_wait = _elapsed(queued_at, began)

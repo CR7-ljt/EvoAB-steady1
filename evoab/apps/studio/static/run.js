@@ -221,7 +221,7 @@ function renderHead() {
     ["缓存写入", u.cache_write_tokens && fmtInt(u.cache_write_tokens)],
     ["推理词元", u.reasoning_tokens && fmtInt(u.reasoning_tokens)],
     ["模型总耗时", tm.llm_s != null && secs(tm.llm_s)],
-    ["工具总耗时", tm.tools_s != null && secs(tm.tools_s)],
+    ["工具总耗时", tm.tools_s != null && (secs(tm.tools_s) + (tm.tool_timing_complete === false ? "（仅已记录区间）" : ""))],
     ["机器人动作", !direct && robotCalls != null ? String(robotCalls) : null],
   ];
   const method = methodLabel(run.method);
