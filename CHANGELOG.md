@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- R1 Lite simulation and hardware feasibility checks now clamp each arm joint's
+  IK seed angle to its model limits before testing for convergence.
+
 - Automatic per-run token usage accounting: runs now record normalized `usage`
   (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
   `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
