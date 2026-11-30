@@ -64,6 +64,8 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
                              f"in method {args.recipe_id!r})")
     if getattr(args, "robot", None) and not args.env_url:
         raise ValueError("Robot runs require an explicit --env-url")
+    if getattr(args, "episode_instance_id", None) and not getattr(args, "robot", None):
+        raise ValueError("--episode-instance-id requires a robot target")
     # Read environment variables at the entry point; business modules receive resolved values.
     local = getattr(args, "deploy", None) == "local"
     if args.env_url is None and not local:
@@ -226,6 +228,7 @@ class SessionConfig(BaseModel):
     robot: str | None = Field(default=None, min_length=1)
     backend: str | None = Field(default=None, min_length=1)
     env_url: str | None = None
+    episode_instance_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     verifier_url: str | None = None
     verifier_timeout_s: float = Field(default=30, gt=0, allow_inf_nan=False)
     agent: AgentConfig | None = None

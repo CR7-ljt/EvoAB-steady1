@@ -697,7 +697,8 @@ function commandPreview() {
   const parts = [
     "evoab run",
     ...(w.bench.robot ? [`--robot ${shellQuote(w.bench.robot)}`, `--backend ${shellQuote(w.bench.backend)}`,
-      `--instruction ${shellQuote(w.task.instruction)}`, `--env-url ${shellQuote(w.bench.url)}`, `--run-id ${shellQuote(w.bench.info.episode_id)}`]
+      `--instruction ${shellQuote(w.task.instruction)}`, `--env-url ${shellQuote(w.bench.url)}`, `--run-id ${shellQuote(w.bench.info.episode_id)}`,
+      `--episode-instance-id ${shellQuote(w.bench.info.episode_instance_id)}`]
       : [`--benchmark ${shellQuote(benchmark)}`, `--task ${shellQuote(w.task.task)}`, "--deploy local"]),
     method.external_evaluator ? `--recipe ${shellQuote(method.id)}` : "--recipe team.recipe.json",
     ...(agent.id !== method.agent ? [`--agent ${agent.id}`] : []),
@@ -753,7 +754,8 @@ async function launchRun(event) {
     await api("/api/runs", {
       method: "POST",
       json: { integration: w.bench.integration, profile: w.bench.profile, task: w.task.task,
-              ...(w.bench.robot ? { env_url: w.bench.url, episode_id: w.bench.info.episode_id, instruction: w.task.instruction } : {}),
+              ...(w.bench.robot ? { env_url: w.bench.url, episode_id: w.bench.info.episode_id,
+                episode_instance_id: w.bench.info.episode_instance_id, instruction: w.task.instruction } : {}),
               ...(w.task.seeds ? { seed: w.seed, layout_id: w.layoutId } : {}),
               model: w.model, reasoning_effort: selectedMethod().fixed_effort || w.effort, method: w.method,
               ...(agent.id !== selectedMethod().agent ? { agent: agent.id } : {}),

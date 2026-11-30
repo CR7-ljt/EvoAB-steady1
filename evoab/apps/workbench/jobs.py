@@ -11,14 +11,27 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+from evoab.records.artifacts.run import write_json_atomic
+
 _lock = threading.Lock()
 _children: dict[int, tuple[subprocess.Popen, Path]] = {}
 _reaper_started = False
+
+# A job must have a durable launch record before its command can run.
+_WAIT_FOR_RECORD = """
+import os
+import sys
+with os.fdopen(int(sys.argv[1]), "rb") as gate:
+    if not gate.read(1):
+        sys.exit(1)
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
 
 
 def _reap_forever() -> None:
@@ -65,7 +78,7 @@ def read_record(path: Path) -> dict[str, Any] | None:
 def update_record(path: Path, **fields: Any) -> None:
     record = read_record(path) or {}
     record.update(fields)
-    path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_json_atomic(path, record)
 
 
 def start(command: list[str], record_path: Path, env: dict[str, str] | None = None, *,
@@ -75,17 +88,23 @@ def start(command: list[str], record_path: Path, env: dict[str, str] | None = No
     record_path.parent.mkdir(parents=True, exist_ok=True)
     log_path = record_path.with_suffix(".log")
     with log_path.open("w", encoding="utf-8") as log:
-        process = subprocess.Popen(
-            command,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            env=env,
-            pass_fds=pass_fds,
-            start_new_session=True,
-        )
-    record = {"pid": process.pid, "pid_start": _start_ticks(process.pid), "started_at": time.time(),
-              "exit_code": None, **fields}
-    record_path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as gate, os.fdopen(writer, "wb", buffering=0) as ready:
+            process = subprocess.Popen(
+                [sys.executable, "-IS", "-c", _WAIT_FOR_RECORD, str(reader), *command],
+                stdout=log, stderr=subprocess.STDOUT, env=env,
+                pass_fds=(*pass_fds, reader), start_new_session=True,
+            )
+            gate.close()
+            try:
+                record = {"pid": process.pid, "pid_start": _start_ticks(process.pid), "started_at": time.time(),
+                          "exit_code": None, **fields}
+                write_json_atomic(record_path, record)
+                ready.write(b"1")
+            except BaseException:
+                ready.close()
+                process.wait()
+                raise
     with _lock:
         _children[process.pid] = (process, record_path)
     return process.pid

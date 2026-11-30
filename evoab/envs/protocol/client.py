@@ -79,7 +79,8 @@ class EnvironmentClient:
         # Refreshing the sequence must not race a write's acknowledgement.
         with self._write_lock:
             result = EpisodeInfo.model_validate(self._get("info"))
-            if self.info is not None and self.info.episode_id != result.episode_id:
+            if self.info is not None and (self.info.episode_id, self.info.episode_instance_id) != (
+                    result.episode_id, result.episode_instance_id):
                 raise ExecutionUncertain("The episode URL was rebound to another episode")
             self.info = result
             self._next_sequence = result.next_sequence
@@ -238,6 +239,8 @@ class EnvironmentClient:
         headers = {"Content-Type": "application/json"}
         if self.info is not None:
             headers["X-Episode-ID"] = self.info.episode_id
+            if self.info.episode_instance_id is not None:
+                headers["X-Episode-Instance-ID"] = self.info.episode_instance_id
         try:
             return self._transport.request(method, path, content=body, headers=headers,
                                            timeout_s=self.timeout_s).content

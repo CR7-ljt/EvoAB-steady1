@@ -215,6 +215,9 @@ class PreparedEpisodeSession:
         try:
             info = env.connect()
             check_episode_identity(info, args.integration, getattr(args, "runtime_profile", None))
+            expected_instance = getattr(args, "episode_instance_id", None)
+            if expected_instance is not None and info.episode_instance_id != expected_instance:
+                raise ValueError("The inspected robot episode was replaced; probe the service again")
             if info.lifecycle != "active":
                 raise ValueError(f"Prepared episode is {info.lifecycle}; start a fresh episode")
             if args.tool_style == "compact" and any(camera.has_depth for camera in info.environment.cameras):

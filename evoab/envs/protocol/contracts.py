@@ -5,6 +5,7 @@ registered grasp site; native controller conversion belongs to the integration.
 """
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -15,6 +16,7 @@ Quaternion = tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
 LIVE_ROBOT_STATE = "live_robot_state"
 HOLD_CURRENT_POSE = "hold_current_pose"
 POSE_PATH_IK = "pose_path_ik"
+INSTRUCTION_AWARE_FINISH = "instruction_aware_finish"
 
 
 class Contract(BaseModel):
@@ -104,6 +106,11 @@ class EpisodeInfo(Contract):
     metadata: dict[str, Any] = Field(default_factory=dict)
     lifecycle: Literal["active", "finishing", "finished", "failed"] = "active"
     next_sequence: int = 1
+
+    @property
+    def episode_instance_id(self) -> str | None:
+        value = self.metadata.get("episode_instance_id")
+        return value if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) else None
 
 
 class ArmState(Contract):

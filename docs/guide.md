@@ -73,9 +73,9 @@ If the catalog is empty, deploy a benchmark under **设置 → 评测集**.
 For robot simulation or hardware, choose **连接机器人**, select the backend,
 enter its service URL and choose **只读检测连接**. Review the active episode ID
 and cameras before continuing. Editing the target or address requires a new probe.
-Studio and `evoab runs launch` reserve the service URL and episode ID until
-the run process exits. Launchers sharing the same Studio configuration reject
-a second launch of that episode with HTTP 409 or a CLI conflict.
+Studio reserves the service-generated episode instance ID until the run exits.
+Launchers sharing the same Studio configuration reject a duplicate with HTTP 409
+across all addresses of that service. Independent services can reuse a run ID.
 Studio trusts its callers to choose services reachable from the Studio host.
 Use its default loopback binding and an authenticated tunnel for remote operators.
 Studio's stop action interrupts the local run process. Use the robot's hardware
@@ -142,6 +142,10 @@ decides success and the agent never sees the verdict.
 List targets with `evoab robots list`. Start the selected backend on the robot or simulation host.
 Set `ENV_URL` to its episode service address as reachable from the harness.
 Inspect the identity and cameras before starting the agent. A prepared service hosts one episode.
+The probe returns an `episode_instance_id` specific to that service instance.
+Studio pins it automatically. Pass `--episode-instance-id` to pin it in a CLI
+run or set `SessionConfig.episode_instance_id` in the SDK. A replacement service
+requires a fresh probe, even when it uses the same address and run ID.
 
 ```bash
 evoab robots probe --robot "$ROBOT" --backend "$BACKEND" --env-url "$ENV_URL"

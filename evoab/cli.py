@@ -164,6 +164,7 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
         from evoab.embody import ROBOT_BACKENDS
         if integration_spec and integration_spec.name in ROBOT_BACKENDS:
             command.add_argument("--seed", type=int, help="Optional expected episode seed")
+            command.add_argument("--episode-instance-id", help="Pin the service instance returned by the robot probe")
         else:
             add_runtime_arguments(command)
             add_launch_arguments(command, managed=True)

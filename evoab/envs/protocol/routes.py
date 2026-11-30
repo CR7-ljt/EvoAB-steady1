@@ -84,8 +84,12 @@ def build_router(service: EnvironmentService | None = None, *,
         selected_service = service if service is not None else resolve_service(request)
         request.state.environment_service = selected_service
         episode_id = request.headers.get("X-Episode-ID")
-        if episode_id is not None and episode_id != selected_service.info().episode_id:
-            raise ServiceError("episode_mismatch", "The episode handle is no longer valid")
+        instance_id = request.headers.get("X-Episode-Instance-ID")
+        if episode_id is not None or instance_id is not None:
+            info = selected_service.info()
+            if ((episode_id is not None and episode_id != info.episode_id)
+                    or (instance_id is not None and instance_id != info.episode_instance_id)):
+                raise ServiceError("episode_mismatch", "The episode handle is no longer valid")
         return selected_service
 
     Current = Annotated[EnvironmentService, Depends(selected)]

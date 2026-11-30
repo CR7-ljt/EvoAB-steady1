@@ -9,6 +9,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
+from uuid import uuid4
 
 from evoab.envs.protocol.contracts import (
     GoalRegionRequest,
@@ -18,6 +19,7 @@ from evoab.envs.protocol.contracts import (
     EpisodeInfo,
     FinishRequest,
     HOLD_CURRENT_POSE,
+    INSTRUCTION_AWARE_FINISH,
     LIVE_ROBOT_STATE,
     POSE_PATH_IK,
     PosePathCheckReply,
@@ -55,6 +57,9 @@ class EnvironmentService:
     def __init__(self, backend: EnvironmentBackend, info: EpisodeInfo, artifacts, snapshots=None):
         self.backend, self.artifacts = backend, artifacts
         self._info = info.model_copy(deep=True)
+        self._info.metadata["episode_instance_id"] = uuid4().hex
+        if INSTRUCTION_AWARE_FINISH not in self._info.capabilities:
+            self._info.capabilities.append(INSTRUCTION_AWARE_FINISH)
         if "pose" in self._info.capabilities and HOLD_CURRENT_POSE not in self._info.capabilities:
             self._info.capabilities.append(HOLD_CURRENT_POSE)
         self._measure_state: Callable[[], StateMeasurement] | None = getattr(backend, "measure_state", None)

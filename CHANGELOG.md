@@ -23,9 +23,13 @@
   `evoab runs list` now include nested experiment directories under the runs root.
   The Studio benchmark command preview pins managed Docker with `--deploy local`,
   which takes precedence over an inherited `EVOAB_ENV_URL`. Concurrent Studio
-  launches of the same robot service and episode now return a conflict.
+  launches of the same robot service instance now return a conflict across
+  URL aliases. Studio API clients pass the probe's `episode_instance_id` alongside
+  `episode_id` when submitting a robot launch. A worker starts after Studio
+  persists its launch record.
   Restart prepared robot services with this version to accept the run instruction
-  at finish. MuJoCo scores the final stack at finish and allows further motion
+  at finish. Clients check this capability before starting a robot run.
+  MuJoCo scores the final stack at finish and allows further motion
   after a stable stack. A custom instruction keeps the native scene verdict as
   evidence in both the service archive and the run record.
 

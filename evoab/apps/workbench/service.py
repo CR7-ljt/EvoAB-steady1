@@ -8,18 +8,16 @@ front end maps to its own form (HTTP status, exit code).
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import json
+import logging
 import os
 import re
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
-
-import httpx
 
 from evoab.agent.loop import agent_launch
 from evoab.agent.models.contracts import PresetCompatibilityError
@@ -427,17 +425,19 @@ class Workbench:
         if request.integration not in ROBOT_BACKENDS:
             yield None
             return
+        from evoab.envs import probe_episode
         try:
-            url = httpx.URL(request.env_url)
-        except (TypeError, httpx.InvalidURL) as error:
-            raise Invalid("Invalid episode service URL") from error
-        if url.scheme not in {"http", "https"} or not url.host or url.query or url.fragment:
-            raise Invalid("Expected an absolute HTTP(S) episode URL without a query or fragment")
-        endpoint = str(url.copy_with(username=None, password=None)).rstrip("/")
-        key = hashlib.sha256(json.dumps([endpoint, request.episode_id]).encode()).hexdigest()
+            info = probe_episode(request.integration, request.env_url)
+        except (TypeError, ValueError) as error:
+            raise Invalid(str(error)) from error
+        except (OSError, RuntimeError) as error:
+            raise Unavailable(str(error)) from error
+        if (info["episode_id"] != request.episode_id or info["episode_instance_id"] != request.episode_instance_id
+                or info["lifecycle"] != "active"):
+            raise Conflict("The inspected robot episode changed or ended; probe the service again")
         directory = self.settings_path().parent / "episode-locks"
         directory.mkdir(parents=True, exist_ok=True)
-        with (directory / key).open("a") as lock:
+        with (directory / info["episode_instance_id"]).open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
@@ -446,9 +446,14 @@ class Workbench:
             yield lock.fileno()
 
     def launch(self, payload: dict[str, Any]) -> dict[str, Any]:
-        with _admission:
+        try:
+            request = LaunchRequest(**payload)
+            # Robot probes and launches use their own instance lock and need no Docker image lock.
+            admission = nullcontext() if request.integration in ROBOT_BACKENDS else _admission
+        except TypeError as error:
+            raise Invalid(str(error)) from error
+        with admission:
             try:
-                request = LaunchRequest(**payload)
                 request, _, _ = resolve_selection(request)
                 task = validate(request)
             except (TypeError, ValueError) as error:
@@ -457,8 +462,12 @@ class Workbench:
                 raise Unavailable(str(error)) from error
             with self._claim_episode(request) as episode_fd:
                 launch_id = launch(request, task, self.runs_root, episode_fd=episode_fd)
-            self.update_settings({"default_model": request.model, "default_effort": request.reasoning_effort,
-                                  "default_method": request.method, "default_agent": request.agent})
+        with _admission:
+            try:
+                self.update_settings({"default_model": request.model, "default_effort": request.reasoning_effort,
+                                      "default_method": request.method, "default_agent": request.agent})
+            except OSError as error:
+                logging.getLogger(__name__).warning("Run %s started; could not save Studio defaults: %s", launch_id, error)
         return {"launch_id": launch_id, "short_id": launch_id.rsplit("_", 1)[-1], "request": asdict(request)}
 
     def _launch_record(self, launch_id: str) -> dict[str, Any]:

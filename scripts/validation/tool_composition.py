@@ -388,6 +388,7 @@ class CompositionChecks(unittest.TestCase):
                 artifacts = Mock()
                 artifacts.put_json.return_value = {"id": "fixture-outcome"}
                 service = EnvironmentService(adapter, env.info, artifacts)
+                env.info = service.info()
                 identity = RequestIdentity(episode_id=env.info.episode_id, request_id="finish", sequence=1)
                 with patch("evoab.envs.prepared_episode.EnvironmentClient", return_value=env), patch.object(
                         env, "finish", create=True, side_effect=lambda request: service.finish(identity, request)):

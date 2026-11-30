@@ -58,6 +58,7 @@ def probe_episode(integration: str, env_url: str, manifest: str | None = None) -
         info = client.connect()
         check_episode_identity(info, integration, manifest)
         return {"integration": integration, "episode_id": info.episode_id, "lifecycle": info.lifecycle,
+                "episode_instance_id": info.episode_instance_id,
                 "unavailable_tools": unavailable_sensor_and_motion_tools(info),
                 "instruction": info.metadata.get("instruction", info.task), "task": info.metadata.get("task_id"),
                 "suite": info.metadata.get("suite"), "cameras": [cam.name for cam in info.environment.cameras]}

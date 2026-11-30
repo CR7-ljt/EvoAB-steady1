@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import socket
 import sys
@@ -43,6 +44,7 @@ class LaunchRequest:
     seed: int | None = None
     env_url: str | None = None
     episode_id: str | None = None
+    episode_instance_id: str | None = None
     instruction: str | None = None
 
 
@@ -201,7 +203,8 @@ def _build_command(request: LaunchRequest, method: dict, agent: AgentLaunch, out
     target = ROBOT_BACKENDS.get(request.integration)
     if target:
         flags = ["--robot", target.robot, "--backend", target.backend, "--instruction", request.instruction,
-                 "--env-url", request.env_url, "--run-id", request.episode_id]
+                 "--env-url", request.env_url, "--run-id", request.episode_id,
+                 "--episode-instance-id", request.episode_instance_id]
     else:
         benchmark = request.profile if request.integration == "custom" else request.integration
         flags = ["--benchmark", benchmark, "--task", request.task, "--deploy", "local", "--env-port", str(free_port())]
@@ -239,13 +242,14 @@ def validate(request: LaunchRequest) -> dict:
     request, method, agent = resolve_selection(request)
     target = ROBOT_BACKENDS.get(request.integration)
     if target:
-        if not request.env_url or not request.episode_id:
+        if (not request.env_url or not request.episode_id or not isinstance(request.episode_instance_id, str)
+                or not re.fullmatch(r"[0-9a-f]{32}", request.episode_instance_id)):
             raise ValueError("Inspect the prepared episode before launching")
         if request.profile != target.backend or not request.instruction:
             raise ValueError("Select a robot backend and enter an instruction")
         task = {"suite": None, "embodiment": target.robot, "instruction": request.instruction}
     else:
-        if request.env_url or request.episode_id or request.instruction:
+        if request.env_url or request.episode_id or request.episode_instance_id or request.instruction:
             raise ValueError("Studio launches benchmark tasks in managed Docker containers. Select a catalog task.")
         benchmarks.launch_target(request.integration, request.profile, request.task)
         task = benchmarks.task_info(request.integration, request.profile, request.task)
