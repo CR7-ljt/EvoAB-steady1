@@ -15,7 +15,7 @@ import tempfile
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from evoab import SessionConfig
 from evoab.envs import load_integration
@@ -360,6 +360,8 @@ class CompositionChecks(unittest.TestCase):
     def test_robot_backend_identity_and_scene_verdict(self):
         from evoab import Session
         from evoab.envs import resolve_benchmark
+        from evoab.envs.protocol.contracts import RequestIdentity
+        from evoab.envs.protocol.service import EnvironmentService
         from evoab.records.artifacts.trajectory import read_run_records
 
         for backend, integration, physical in (("hardware", "r1_lite", True),
@@ -381,14 +383,21 @@ class CompositionChecks(unittest.TestCase):
                 env = Environment(integration)
                 env.info.environment.metadata["physical_hardware"] = physical
                 outcome = {"task_success": False, "reason": "session_finished"}
+                adapter = Mock(spec=["finish", "close"])
+                adapter.finish.return_value = outcome
+                artifacts = Mock()
+                artifacts.put_json.return_value = {"id": "fixture-outcome"}
+                service = EnvironmentService(adapter, env.info, artifacts)
+                identity = RequestIdentity(episode_id=env.info.episode_id, request_id="finish", sequence=1)
                 with patch("evoab.envs.prepared_episode.EnvironmentClient", return_value=env), patch.object(
-                        env, "finish", create=True, return_value={"outcome": outcome}):
+                        env, "finish", create=True, side_effect=lambda request: service.finish(identity, request)):
                     with Session(cfg) as session:
                         self.assertIn("move", {item["name"] for item in session.tools.list()})
                 self.assertEqual(session.result.exit_code, 0)
                 self.assertIsNone(session.result.task_success)
                 records = read_run_records(session.result.session_dir)
                 self.assertEqual(records.native_outcome["scene_outcome"], outcome)
+                artifacts.put_json.assert_called_with(records.native_outcome)
                 self.assertEqual(records.result["config"]["backend"], backend)
 
     def test_benchmark_selection(self):

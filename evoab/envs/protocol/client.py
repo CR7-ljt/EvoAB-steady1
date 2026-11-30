@@ -139,7 +139,7 @@ class EnvironmentClient:
         return self._request("GET", "artifacts/" + quote(artifact_id, safe=""))
 
     def finish(self, request: FinishRequest) -> dict:
-        return self._post("finish", request)
+        return self._post("finish", request, exclude_none=True)
 
     def outcome(self) -> dict:
         return self._get("outcome")
@@ -182,7 +182,7 @@ class EnvironmentClient:
         self._closed = True
         self._transport.close()
 
-    def _post(self, path: str, payload, *, reply_type=None):
+    def _post(self, path: str, payload, *, reply_type=None, exclude_none=False):
         from evoab.runtime import current_execution_id
 
         with self._write_lock:
@@ -196,7 +196,8 @@ class EnvironmentClient:
                 episode_id=self.info.episode_id, request_id=uuid4().hex,
                 sequence=self._next_sequence, execution_id=current_execution_id(),
             )
-            body = RequestEnvelope(identity=identity, payload=payload.model_dump(mode="json")).model_dump_json().encode()
+            fields = payload.model_dump(mode="json", exclude_none=exclude_none)
+            body = RequestEnvelope(identity=identity, payload=fields).model_dump_json().encode()
             self._pending_identity = identity
             try:
                 result = json.loads(self._request("POST", path, body))

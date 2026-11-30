@@ -73,6 +73,13 @@ If the catalog is empty, deploy a benchmark under **设置 → 评测集**.
 For robot simulation or hardware, choose **连接机器人**, select the backend,
 enter its service URL and choose **只读检测连接**. Review the active episode ID
 and cameras before continuing. Editing the target or address requires a new probe.
+Studio and `evoab runs launch` reserve the service URL and episode ID until
+the run process exits. Launchers sharing the same Studio configuration reject
+a second launch of that episode with HTTP 409 or a CLI conflict.
+Studio trusts its callers to choose services reachable from the Studio host.
+Use its default loopback binding and an authenticated tunnel for remote operators.
+Studio's stop action interrupts the local run process. Use the robot's hardware
+controls to stop physical motion and confirm it has stopped.
 Studio and `evoab runs list` read runs throughout the configured runs root,
 including sessions inside experiment folders. Search **运行记录** by task, run ID,
 or relative directory. The CLI accepts that directory as a run reference even
@@ -82,7 +89,9 @@ Open a completed simulation under **运行记录**. In the camera player, use
 play. Runs with only a recording open directly in video mode.
 Studio plays MP4 or WebM files in the run directory or its `videos/` folder.
 For runs with recorded camera frames, it builds a seekable MP4 for the selected
-view on first playback. Runs without recorded footage show an empty state.
+view on first playback. Shared snapshot archives are read from within the
+configured runs root. A directly linked run can also supply its own video files.
+Runs without recorded footage show an empty state.
 **运行记录** also replays the agent timeline with token costs. **设置** manages models and benchmark runtimes. Every Studio action is also
 a command (`evoab runs launch|list|trace|stop`, `evoab benchmarks list|tasks`,
 add `--json`); the HTTP API is at `/openapi.json`. Studio is frozen while new
@@ -98,8 +107,9 @@ One `evoab run` is one episode. The split is strict:
 - **The command line says which run**: benchmark, task and scene, where the
   environment and services run, which model, and where output goes.
 
-EvoAB starts the benchmark's container for the episode and stops it afterwards;
-pass `--env-url` to attach to an existing benchmark episode instead.
+EvoAB starts the benchmark's container for the episode and stops it afterwards.
+Use `--deploy local` to select Docker when your shell sets `EVOAB_ENV_URL`.
+An explicit `--env-url` selects a prepared benchmark episode.
 
 ```bash
 evoab run --benchmark calvin --task open_drawer \
@@ -157,8 +167,10 @@ angles, end-effector pose in its declared control frame, and measured opening.
 It models the end-effector at each gripper link. Real pose coordinates come
 from the SDK in the frame verified for that installation. Both accept native
 pose, hold and gripper commands. Neither publishes depth, camera calibration
-or object poses. For `stack_blocks`, the native evaluator checks that the red
-block rests on the blue block after release.
+or object poses. The episode runs until explicit finish or its step limit.
+At finish, the `stack_blocks` evaluator checks whether the released red block
+has rested on the blue block for the last ten control steps. A different robot
+instruction keeps that score in `scene_outcome` and leaves `task_success` unverified.
 
 Both backends support the same optional read-only `check_move_feasibility`.
 Enable it in MuJoCo with `--pose-path-ik` when testing a hardware setup with
@@ -189,9 +201,11 @@ evoab run --robot r1_lite --backend mujoco --env-url http://127.0.0.1:18790 \
 ```
 
 For acceptance, restart a fresh episode with the same seed and compare its
-initial joint state and scene image. Send a short joint-position command
-through the environment client and verify measured motion and the step
-receipt. Then complete a stacking episode and verify the service archives
+initial joint state and scene image. Use the environment client to send one
+native pose step from a measured pose, for example a 1 cm translation with the
+same orientation. Hold the other arm. Keep the step within 0.025 m and 0.15 rad,
+check its receipt and compare the measured pose before and after the step.
+Then complete a stacking episode and verify the service archives
 the RGB observations and reports native `task_success: true`.
 
 ### Galaxea R1 Lite hardware

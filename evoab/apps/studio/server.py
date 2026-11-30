@@ -210,11 +210,11 @@ def create_app(runs_root: Path) -> FastAPI:
 
     @app.get("/api/trace/{run_id}/videos")
     def videos(run_id: str) -> list[str]:
-        return list(recordings.sources(bench.run_dir(run_id)))
+        return list(recordings.sources(bench.run_dir(run_id), runs_root=bench.runs_root))
 
     @app.get("/api/trace/{run_id}/video")
     def video(run_id: str, track: str) -> FileResponse:
-        source = recordings.sources(bench.run_dir(run_id)).get(track)
+        source = recordings.sources(bench.run_dir(run_id), runs_root=bench.runs_root).get(track)
         if source is None:
             raise HTTPException(404, "Recording unavailable")
         path = recordings.video_file(source, bench.runs_root / STUDIO_DIR / "video-cache")

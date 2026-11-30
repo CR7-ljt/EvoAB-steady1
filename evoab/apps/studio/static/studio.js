@@ -698,7 +698,7 @@ function commandPreview() {
     "evoab run",
     ...(w.bench.robot ? [`--robot ${shellQuote(w.bench.robot)}`, `--backend ${shellQuote(w.bench.backend)}`,
       `--instruction ${shellQuote(w.task.instruction)}`, `--env-url ${shellQuote(w.bench.url)}`, `--run-id ${shellQuote(w.bench.info.episode_id)}`]
-      : [`--benchmark ${shellQuote(benchmark)}`, `--task ${shellQuote(w.task.task)}`]),
+      : [`--benchmark ${shellQuote(benchmark)}`, `--task ${shellQuote(w.task.task)}`, "--deploy local"]),
     method.external_evaluator ? `--recipe ${shellQuote(method.id)}` : "--recipe team.recipe.json",
     ...(agent.id !== method.agent ? [`--agent ${agent.id}`] : []),
     `--model ${shellQuote(w.model)}`, `--reasoning-effort ${method.fixed_effort || w.effort}`,

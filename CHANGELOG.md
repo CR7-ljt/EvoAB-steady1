@@ -21,6 +21,13 @@
   Use `--pose-path-ik` to match hardware that enables the optional read-only IK check.
   Studio history and
   `evoab runs list` now include nested experiment directories under the runs root.
+  The Studio benchmark command preview pins managed Docker with `--deploy local`,
+  which takes precedence over an inherited `EVOAB_ENV_URL`. Concurrent Studio
+  launches of the same robot service and episode now return a conflict.
+  Restart prepared robot services with this version to accept the run instruction
+  at finish. MuJoCo scores the final stack at finish and allows further motion
+  after a stable stack. A custom instruction keeps the native scene verdict as
+  evidence in both the service archive and the run record.
 
 - Automatic per-run token usage accounting: runs now record normalized `usage`
   (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,

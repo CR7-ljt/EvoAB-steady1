@@ -68,7 +68,8 @@ def update_record(path: Path, **fields: Any) -> None:
     path.write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def start(command: list[str], record_path: Path, env: dict[str, str] | None = None, **fields: Any) -> int:
+def start(command: list[str], record_path: Path, env: dict[str, str] | None = None, *,
+          pass_fds: tuple[int, ...] = (), **fields: Any) -> int:
     """Start ``command`` in a new process group and write its record."""
     _ensure_reaper()
     record_path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,6 +80,7 @@ def start(command: list[str], record_path: Path, env: dict[str, str] | None = No
             stdout=log,
             stderr=subprocess.STDOUT,
             env=env,
+            pass_fds=pass_fds,
             start_new_session=True,
         )
     record = {"pid": process.pid, "pid_start": _start_ticks(process.pid), "started_at": time.time(),

@@ -272,6 +272,7 @@ class CaptureRequest(Contract):
 class FinishRequest(Contract):
     reason: str = Field(min_length=1)
     status: Literal["success", "failure", "give_up"] | None = None
+    instruction: str | None = None
 
 
 class RequestIdentity(Contract):

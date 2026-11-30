@@ -7,13 +7,19 @@ front end maps to its own form (HTTP status, exit code).
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
 import re
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from evoab.agent.loop import agent_launch
 from evoab.agent.models.contracts import PresetCompatibilityError
@@ -416,6 +422,29 @@ class Workbench:
             raise Invalid(f"run reference {ref!r} is ambiguous")
         return matches[0]
 
+    @contextmanager
+    def _claim_episode(self, request: LaunchRequest) -> Iterator[int | None]:
+        if request.integration not in ROBOT_BACKENDS:
+            yield None
+            return
+        try:
+            url = httpx.URL(request.env_url)
+        except (TypeError, httpx.InvalidURL) as error:
+            raise Invalid("Invalid episode service URL") from error
+        if url.scheme not in {"http", "https"} or not url.host or url.query or url.fragment:
+            raise Invalid("Expected an absolute HTTP(S) episode URL without a query or fragment")
+        endpoint = str(url.copy_with(username=None, password=None)).rstrip("/")
+        key = hashlib.sha256(json.dumps([endpoint, request.episode_id]).encode()).hexdigest()
+        directory = self.settings_path().parent / "episode-locks"
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / key).open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise Conflict(f"Episode {request.episode_id!r} is already in use by another run") from error
+            # The child inherits the open file description and keeps the lock until it exits.
+            yield lock.fileno()
+
     def launch(self, payload: dict[str, Any]) -> dict[str, Any]:
         with _admission:
             try:
@@ -426,7 +455,8 @@ class Workbench:
                 raise Invalid(str(error)) from error
             except RuntimeError as error:
                 raise Unavailable(str(error)) from error
-            launch_id = launch(request, task, self.runs_root)
+            with self._claim_episode(request) as episode_fd:
+                launch_id = launch(request, task, self.runs_root, episode_fd=episode_fd)
             self.update_settings({"default_model": request.model, "default_effort": request.reasoning_effort,
                                   "default_method": request.method, "default_agent": request.agent})
         return {"launch_id": launch_id, "short_id": launch_id.rsplit("_", 1)[-1], "request": asdict(request)}

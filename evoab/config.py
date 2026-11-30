@@ -65,8 +65,10 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
     if getattr(args, "robot", None) and not args.env_url:
         raise ValueError("Robot runs require an explicit --env-url")
     # Read environment variables at the entry point; business modules receive resolved values.
+    local = getattr(args, "deploy", None) == "local"
+    if args.env_url is None and not local:
+        args.env_url = runtime_env("ENV_URL")
     for name in (
-        "env_url",
         "action_model_url",
         "sam3_url",
         "output_dir",
@@ -107,14 +109,13 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
                 )
     if args.env_url and urlsplit(args.env_url).scheme not in {"http", "https"}:
         raise ValueError("--env-url must be a prepared episode HTTP(S) URL")
-    local = getattr(args, "deploy", None) == "local"
     if getattr(args, "robot", None):
         if local:
             raise ValueError("Robot runs attach to a prepared service and cannot deploy a container")
         if args.recipe.loop.episodes.repeat > 1:
             raise ValueError("A prepared robot service provides a single episode")
     if local and args.env_url:
-        raise ValueError("--deploy local and --env-url (including environment variables) are mutually exclusive")
+        raise ValueError("--deploy local and --env-url are mutually exclusive")
     if not args.env_url and not local:
         raise ValueError("--env-url or EVOAB_ENV_URL is required (or select --deploy local)")
     if local:

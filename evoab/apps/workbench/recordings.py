@@ -15,7 +15,7 @@ from evoab.records.artifacts.trajectory import read_run_records
 Frames = list[tuple[float, Path]]
 
 
-def sources(root: Path) -> dict[str, Path | Frames]:
+def sources(root: Path, *, runs_root: Path) -> dict[str, Path | Frames]:
     root = root.resolve()
     result = read_run_records(root).result
     if result is None:
@@ -54,7 +54,7 @@ def sources(root: Path) -> dict[str, Path | Frames]:
             add(at, frame["cameras"])
     if not any(len(frames) >= 2 for frames in tracks.values()):
         # Older runs may only have snapshots or tool-published camera images.
-        reader = RunReader(root, archive_scopes=[root.parent])
+        reader = RunReader(root, archive_scopes=[runs_root])
         tracks.clear()
         for item in reader.refresh()["frames"]:
             camera, at, name = item["camera"], item.get("timestamp"), item["path"]

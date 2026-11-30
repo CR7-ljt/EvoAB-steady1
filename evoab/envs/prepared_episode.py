@@ -152,7 +152,8 @@ class Episode:
         if not self.finished:
             if not self.env.uncertain:
                 self.finish_request = {"reason": reason, "status": status, "summary": summary}
-            result = self.env.finish(FinishRequest(reason=reason, status=status))
+            instruction = self.instruction if self.description.integration in ROBOT_BACKENDS else None
+            result = self.env.finish(FinishRequest(reason=reason, status=status, instruction=instruction))
             self._record_finish(result)
         return self.outcome
 
@@ -161,9 +162,6 @@ class Episode:
             return
         # A local write failure cannot undo the service's confirmed outcome.
         self.outcome = result["outcome"]
-        native_instruction = self.description.metadata.get("instruction", self.description.task)
-        if self.description.integration in ROBOT_BACKENDS and self.instruction != native_instruction:
-            self.outcome = {**self.outcome, "scene_outcome": self.outcome, "task_success": None}
         self.finished = True
         self._sync_samples()
         if self._emit_event is not None:

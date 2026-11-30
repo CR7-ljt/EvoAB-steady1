@@ -133,7 +133,6 @@ class R1Lite:
         self.max_steps = max_steps
         self.steps = 0
         self.stack_steps = 0
-        self.success = False
         self.ended = False
         self.outcome: dict | None = None
         self.renderer: mujoco.Renderer | None = None
@@ -204,8 +203,7 @@ class R1Lite:
         mujoco.mj_forward(self.model, self.data)
         self.steps += 1
         self.stack_steps = self.stack_steps + 1 if self._is_stack() else 0
-        self.success = self.stack_steps >= 10
-        self.ended = self.success or self.steps >= self.max_steps
+        self.ended = self.steps >= self.max_steps
         return StepReceipt(accepted=True, state=self.read_state(), diagnostics={"executed_steps": 1})
 
     step_pose_with_hold = step_pose
@@ -247,13 +245,14 @@ class R1Lite:
             frames[name] = CameraFrame(self.renderer.render())
         state = self.read_state()
         return CapturedObservation(self.episode_id, self.steps, time.time(), state.model_dump(mode="json"),
-                                   frames, terminated=self.success,
-                                   truncated=self.steps >= self.max_steps and not self.success)
+                                   frames, terminated=self.outcome is not None and self.steps < self.max_steps,
+                                   truncated=self.steps >= self.max_steps)
 
     def finish(self, reason: str, status: str | None = None) -> dict:
         if self.outcome is None:
             self.ended = True
-            self.outcome = {"task_success": self.success, "native_steps": self.steps, "reason": reason,
+            self.outcome = {"task_success": self.stack_steps >= 10, "stack_steps": self.stack_steps,
+                            "native_steps": self.steps, "reason": reason,
                             "task_id": TASK, "seed": self.seed}
         return dict(self.outcome)
 

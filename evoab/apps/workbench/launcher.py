@@ -329,7 +329,7 @@ def _narrow_entry_tools(recipe: Recipe, compiled, chosen: set[str]) -> Recipe:
     return recipe.model_copy(update={"roles": {**recipe.roles, recipe.loop.entry: role}})
 
 
-def launch(request: LaunchRequest, task: dict, runs_root: Path) -> str:
+def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: int | None = None) -> str:
     """Start one run in its own process group; return its launch id.
 
     The run writes its artifacts to a directory it creates under ``runs_root``;
@@ -346,10 +346,13 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path) -> str:
     target = ROBOT_BACKENDS.get(request.integration)
     env = os.environ.copy()
     env.pop("EVOAB_ENV_URL", None)
+    if episode_fd is not None:
+        env["_EVOAB_EPISODE_LOCK_FD"] = str(episode_fd)
     jobs.start(
         _build_command(request, method, agent, runs_root, recipe_path),
         runs_root / STUDIO_DIR / f"{launch_id}.json",
         env=env,
+        pass_fds=(episode_fd,) if episode_fd is not None else (),
         launch_id=launch_id,
         integration=request.integration,
         profile=request.profile,

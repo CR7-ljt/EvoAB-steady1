@@ -160,8 +160,7 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
         command.add_argument("--instruction", help="Override the environment's task instruction")
         command.add_argument("--episode-timeout-s", type=_nonnegative, default=timeout,
                              help="Episode wall-clock budget; excludes environment startup; 0 disables")
-        # Kept for scripts; without --env-url EvoAB always starts its own environment.
-        command.add_argument("--deploy", choices=("local",), help=argparse.SUPPRESS)
+        command.add_argument("--deploy", choices=("local",), help="Run a benchmark in managed local Docker, ignoring EVOAB_ENV_URL")
         from evoab.embody import ROBOT_BACKENDS
         if integration_spec and integration_spec.name in ROBOT_BACKENDS:
             command.add_argument("--seed", type=int, help="Optional expected episode seed")
@@ -298,6 +297,7 @@ def main(argv=None, *, _supervised=False) -> None:
     if args.command == "run" and args.episode_timeout_s and not _supervised:
         import shutil
 
+        episode_fd = os.environ.pop("_EVOAB_EPISODE_LOCK_FD", None)
         timeout = shutil.which("timeout")
         command = [
             sys.executable,
@@ -313,7 +313,8 @@ def main(argv=None, *, _supervised=False) -> None:
         # macOS images do not ship GNU timeout. Keep the same signal/exit contract
         # with Python's process supervisor instead of rejecting an otherwise valid run.
         import subprocess
-        child = subprocess.Popen(command)
+        # Keep the Studio episode claim with the worker if its supervisor exits.
+        child = subprocess.Popen(command, pass_fds=(int(episode_fd),) if episode_fd is not None else ())
         try:
             raise_code = child.wait(timeout=args.episode_timeout_s)
         except subprocess.TimeoutExpired:

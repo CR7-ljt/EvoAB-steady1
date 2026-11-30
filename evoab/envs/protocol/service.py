@@ -242,6 +242,9 @@ class EnvironmentService:
                 self._lifecycle = "finishing"
             try:
                 outcome = self.backend.finish(request.reason, request.status)
+                native_instruction = self._info.metadata.get("instruction", self._info.task)
+                if request.instruction is not None and request.instruction != native_instruction:
+                    outcome = {**outcome, "scene_outcome": outcome, "task_success": None}
                 artifact, artifact_error = self._archive(outcome)
                 result = {"outcome": outcome, "artifact": artifact, "artifact_error": artifact_error}
                 # Closing the native handle releases only this episode's room.
