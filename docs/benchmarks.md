@@ -213,8 +213,9 @@ after release.
 
 The `gripper` capability also offers `check_move_feasibility` when the service
 advertises pose path IK. It accepts the same arguments as `move` and checks
-nominal arm waypoints in order using the native IK solver. Each waypoint seeds
-the next with its solved joints. The result reports `kinematically_feasible`,
+nominal arm waypoints in order using the native IK solver. At the start of each
+solve, EvoAB clips each seed joint angle to that joint's model limits in radians.
+Each waypoint seeds the next with its solved joints. The result reports `kinematically_feasible`,
 the checked `state_version`, and the arm, zero-based waypoint index and reason
 for a failed IK check. Exhausting `max_steps` before the nominal goal returns
 `step_budget_exhausted`. The check leaves the episode state unchanged and

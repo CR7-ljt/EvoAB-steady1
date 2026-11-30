@@ -50,6 +50,7 @@ class PosePathIK:
     def solve(self, arm: KinematicArm, pose: Pose, *, seed: np.ndarray) -> np.ndarray | None:
         data = self.data
         data.qpos[:] = seed
+        data.qpos[arm.qpos] = np.clip(seed[arm.qpos], arm.limits[:, 0], arm.limits[:, 1])
         pos_jac = np.empty((3, self.model.nv))
         rot_jac = np.empty_like(pos_jac)
         current = np.empty(4)
