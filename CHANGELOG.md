@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The SimpleMemVLA actor can serve the RMBench policy profile. The source
+  checkout includes its pinned reference simulator and baseline recorder in
+  `scripts/validation/` for external policy validation. Managed benchmark
+  discovery continues to use the published simulator catalog.
+
 - Move review and merge automation for all changes to CodeRabbit Automatic
   Approvals and Triage. Replace the two-approval rule with one approval for
   the current revision and retire the EvoAB merge App workflow. The package
