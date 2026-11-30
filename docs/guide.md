@@ -232,15 +232,17 @@ standalone `grasp`, `release`, and `hold` calls with these `move` arguments.
 ## Results
 
 Each run writes a directory under `--output-dir`. The append-only
-`trajectory.jsonl` holds run events, the native outcome, the run summary
-(including fine-grained `usage`, `usage_by_source`, `usage_by_role`,
-`usage_by_phase`, and `timing`), and the verification verdict (with its own
-`usage` and `latency_s` when model-backed verification is enabled). Physical
-provider attempts across agent rounds, transcript compaction, retries, Direct
-inferences and VLA chunk reviews are appended to `llm_calls.jsonl`; each row in
-`agent/rounds.jsonl` also records per-iteration `timing` (`round_s`, `llm_s`,
-`tool_s`, `queue_wait_s`). Multi-episode methods (`loop.episodes.repeat > 1`)
-write `sequence_summary.json` aggregating episode outcomes, usage and timing.
+`trajectory.jsonl` holds run events, the native outcome, execution timing, and the verification verdict.
+Read token counts from the run's `llm_calls.jsonl`. Each provider attempt
+writes one row, including retries, compaction, Direct action inference,
+delegated roles, chunk review, observation prompts and later verifier calls.
+`RunResult.usage`, the CLI and Studio derive current totals from these rows.
+Group by `role` or `phase` to separate execution costs from verification.
+Each `agent/rounds.jsonl` entry records iteration, model, tool and queue
+timings. Repeated recipes write a sequence summary of the outcomes, usage
+and timing observed at completion. Each sequence keeps its own copy under
+`.sequences/` in the runs directory. The root-level `sequence_summary.json`
+contains the most recently completed sequence.
 Each new record begins with a readable
 English `label`, such as `Tool · move · Receipt` or `Verification Result`.
 The `type` field identifies the event schema. For `AgentActivity`, the original

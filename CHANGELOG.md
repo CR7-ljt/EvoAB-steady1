@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Move review and merge automation for all changes to CodeRabbit Automatic
+  Approvals and Triage. Replace the two-approval rule with one approval for
+  the current revision and retire the EvoAB merge App workflow. The package
+  build and four installation checks remain required.
+
+- Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
+  an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
+
 - Fine-grained token accounting and per-step timing breakdown across all run
   modes: `ModelClient` now appends physical provider attempts (including retries
   and transcript compaction) to run-local `llm_calls.jsonl` while preserving
@@ -17,15 +25,14 @@
   `sequence_summary.json`. `evoab runs show|trace` and Studio display the
   fine-grained metrics.
 
-- Automatic per-run token usage accounting: runs now record normalized `usage`
-  (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
-  `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
-  `trajectory.jsonl` (`run_summary`) and `RunResult.usage`, covering built-in
-  agent rounds, Direct action inferences, delegated roles, VLA chunk reviews,
-  and Observation ToolPackage VLM auto-prompting. Model-backed session
-  verification records its batch token usage in `verification_completed`.
-  `evoab runs list|show`, `evoab usage`, and Studio now report native agent
-  and mixed-mode runs accurately instead of zero.
+- Read all per-run token accounting from the run's `llm_calls.jsonl`, including
+  delegated work and verification after the episode seals. Consumers that read
+  `run_summary.usage` or `verification_completed.usage` should read this file
+  or use `RunResult.usage`. Older runs retain the records they originally wrote.
+
+- R1 Lite hardware workspace bounds are optional per arm. Keep a configured
+  arm's section to enforce its existing XYZ limits. Remove its entire
+  `[workspace.left]` or `[workspace.right]` section to omit that limit.
 
 - R1 Lite simulation and configured hardware sessions expose the read-only
   `check_move_feasibility` tool. To enable it on hardware, add the calibrated

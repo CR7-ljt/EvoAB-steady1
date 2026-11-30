@@ -13,7 +13,6 @@ from nanobot.agent.hook import AgentHook
 from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.utils.helpers import build_image_content_blocks
 
-from evoab.records.artifacts.usage import normalize_usage
 from evoab.runtime import ToolExecutor
 
 
@@ -93,14 +92,6 @@ def _scrub(content: Any) -> Any:
         return [{"type": "image", "omitted": True} if isinstance(b, dict) and b.get("type") in ("image_url", "image")
                 else b for b in content]
     return content
-
-
-def _round_usage(usage) -> dict[str, Any] | None:
-    if usage is None:
-        return None
-    normalized = normalize_usage(usage, requests=1)
-    normalized.pop("requests", None)
-    return {**normalized, "estimated": bool(getattr(usage, "estimated_tokens", 0))}
 
 
 class RecordingHook(AgentHook):
@@ -211,7 +202,6 @@ class RecordingHook(AgentHook):
             tool_calls.append(entry)
 
         response = context.response
-        usage = context.usage
         new = context.messages[self.seen:]
         self.seen = len(context.messages)
         record = {
@@ -232,7 +222,6 @@ class RecordingHook(AgentHook):
             "tool_events": context.tool_events,
             "stop_reason": context.stop_reason,
             "error": context.error,
-            "usage": _round_usage(usage),
         }
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")

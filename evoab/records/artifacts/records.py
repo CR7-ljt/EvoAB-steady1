@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from evoab.records.artifacts.trajectory import TRAJECTORY, read_run_records
-from evoab.records.artifacts.usage import empty_usage
+from evoab.records.artifacts.usage import collect_run_accounting
 
 
 @dataclass(frozen=True)
@@ -44,8 +44,7 @@ class RunResult:
 
     @property
     def usage(self) -> dict[str, int]:
-        raw = self.record.get("usage")
-        return dict(raw) if isinstance(raw, dict) else empty_usage()
+        return collect_run_accounting(self.session_dir)["usage"]
 
     @property
     def timing(self) -> dict[str, Any]:

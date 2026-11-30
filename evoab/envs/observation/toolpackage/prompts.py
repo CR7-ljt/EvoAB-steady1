@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from evoab.records.artifacts.usage import empty_usage, normalize_usage
+from evoab.records.artifacts.usage import empty_usage, normalize_usage, record_run_llm_call
 from evoab.records.telemetry.logging import get_logger
 
 from .config import AutoPromptConfig, TargetConfig, TargetsConfig
@@ -144,15 +144,21 @@ def extract_prompts_by_vlm(
         ],
     }
     started = time.monotonic()
-    response = httpx.post(
-        url,
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json=payload,
-        timeout=config.vlm_timeout_s,
-    )
-    response.raise_for_status()
-    body = response.json()
-    raw_usage = body.get("usage") if isinstance(body, dict) else None
+    wall_ms = time.time_ns() // 1_000_000
+    raw_usage = None
+    try:
+        response = httpx.post(
+            url,
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json=payload,
+            timeout=config.vlm_timeout_s,
+        )
+        response.raise_for_status()
+        body = response.json()
+        raw_usage = body.get("usage") if isinstance(body, dict) else None
+    finally:
+        record_run_llm_call({"started_at_ms": wall_ms, "duration_ms": (time.monotonic() - started) * 1000,
+                             "provider": "openai-compatible", "model": config.vlm_model, "usage": raw_usage})
     try:
         usage_counts = normalize_usage(raw_usage, requests=1)
     except Exception:  # noqa: BLE001 - malformed usage fields must not discard extracted targets

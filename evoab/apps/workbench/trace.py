@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from evoab.records.artifacts.trajectory import read_run_records
-from evoab.records.artifacts.usage import LLM_CALLS_FILE, normalize_usage
+from evoab.records.artifacts.usage import LLM_CALLS_FILE, normalize_usage, sum_usages
 
 EXCHANGES = "codex_responses"
 #: Tool namespace under which EvoAB registers its robot tools with Codex.
@@ -479,7 +479,7 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
     rows = _jsonl(run_dir / "agent/rounds.jsonl")
     llm_calls = [
         c for c in _jsonl(run_dir / LLM_CALLS_FILE)
-        if c.get("phase") in (None, "agent", "compaction")
+        if not c.get("role_run") and c.get("phase") in (None, "agent", "compaction")
     ]
     registered = {tool["name"] for tool in (_read_json(run_dir / "tools.json") or [])}
     pending = dict(executions)
@@ -525,7 +525,7 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
 
         round_llm = [
             c for c in llm_calls
-            if (prev_end - 0.05 if index > 0 else 0.0) <= (c.get("started_at") or 0.0) <= (end + 0.05)
+            if (index == 0 or prev_end < (c.get("started_at") or 0.0)) and (c.get("started_at") or 0.0) <= end
         ]
         attempts = [
             {
@@ -550,7 +550,7 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
                        "duration_s": end - start,
                        "timing": row.get("timing") if isinstance(row.get("timing"), dict) else None,
                        "complete": True, "error": row.get("error"),
-                       "usage": _usage(row), "context": {"tools": len(registered)}, "attempts": attempts,
+                       "usage": _usage({"usage": sum_usages(c["usage"] for c in round_llm)}), "context": {"tools": len(registered)}, "attempts": attempts,
                        "retries": max(0, sum(1 for c in round_llm if c.get("phase") != "compaction") - 1),
                        "trigger": trigger,
                        "new_input": incoming, "output": output, "calls": ids})

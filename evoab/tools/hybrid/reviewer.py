@@ -57,7 +57,7 @@ class ChunkReviewer:
                     completion = self._client.complete(messages, tools=tools, tool_choice="required")
                 if completion.error:
                     raise ReviewerError(completion.error)
-                evidence.update(finish_reason=completion.finish_reason, usage=completion.usage,
+                evidence.update(finish_reason=completion.finish_reason,
                                 tool_calls=completion.tool_calls)
                 decision = self.validator(review_arguments(completion.tool_calls), context, actions_per_chunk)
             except (ValueError, TypeError, ValidationError) as error:
@@ -68,7 +68,7 @@ class ChunkReviewer:
                 raise ReviewerError(evidence["error"]["message"]) from error
             else:
                 decision.update(model=self.model, reasoning_effort="medium", review_attempts=attempt + 1,
-                                elapsed_s=round(time.monotonic() - started, 3), usage=completion.usage)
+                                elapsed_s=round(time.monotonic() - started, 3))
                 evidence["decision"] = decision
                 return decision
             finally:

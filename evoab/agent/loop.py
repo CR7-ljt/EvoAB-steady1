@@ -21,9 +21,6 @@ from typing import Any
 from evoab.agent.contracts import AgentLaunch, AgentResult
 from evoab.agent.models.probe import probe_native_preset
 from evoab.records.artifacts.usage import (
-    LLM_CALLS_FILE,
-    collect_rounds_usage,
-    collect_run_usage,
     llm_call_scope,
     normalize_usage,
     sum_usages,
@@ -68,12 +65,13 @@ class NativeAgent:
         return {"reasoning_effort": args.reasoning_effort, "direct": getattr(args, "direct_config", None)}
 
     def __init__(self, *, model: str, timeout_s: float | None = None, reasoning_effort: str | None = None,
-                 direct=None, role: str = "main"):
+                 direct=None, role: str = "main", accounting_dir: Path | None = None):
         self.preset = model
         self.timeout_s = timeout_s
         self.reasoning_effort = reasoning_effort
         self.direct_config = direct
         self.role = role
+        self.accounting_dir = accounting_dir
         self._policy = None
 
     def cancel(self, reason: str) -> None:
@@ -88,6 +86,8 @@ class NativeAgent:
         from evoab.agent.act.action.runner import DirectPolicy
         from evoab.agent.models.catalog import ModelClient
         resolved_role = role or self.role
+        call_dir = self.accounting_dir or session_dir
+        role_run = Path(session_dir).name if self.accounting_dir is not None else None
         started = time.time()
         client = ModelClient(self.preset, reasoning_effort=self.reasoning_effort)
         self._policy = DirectPolicy(episode, client, integration=integration, instruction=instruction,
@@ -95,17 +95,11 @@ class NativeAgent:
         if self.timeout_s:
             self._policy.deadline = time.monotonic() + self.timeout_s
         try:
-            with llm_call_scope(session_dir, role=resolved_role, phase="direct", preset=self.preset):
+            with llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="direct", preset=self.preset):
                 outcome = self._policy.run()
         finally:
             client.close()
         usage = normalize_usage(outcome.usage, requests=outcome.usage.get("requests", 0))
-        if session_dir is not None and (Path(session_dir) / LLM_CALLS_FILE).is_file():
-            collected, by_source = collect_run_usage(Path(session_dir))
-            if "direct" in by_source:
-                usage = by_source["direct"]
-            elif collected["requests"]:
-                usage = collected
         return AgentResult(
             success=outcome.error is None and outcome.stop_reason not in {"timeout", "cancelled"},
             message=f"{outcome.calls} inferences, {outcome.steps} control steps",
@@ -128,6 +122,8 @@ class NativeAgent:
         from evoab.agent.models.catalog import ModelClient
 
         resolved_role = role or self.role
+        call_dir = self.accounting_dir or session_dir
+        role_run = Path(session_dir).name if self.accounting_dir is not None else None
         started = time.time()
         client = ModelClient(self.preset, reasoning_effort=self.reasoning_effort)
         registry = ToolRegistry()
@@ -156,16 +152,16 @@ class NativeAgent:
             consolidate_history=_scoped_compaction(
                 partial(consolidator.summarize_transcript, runtime=runtime, session_key=session_key,
                         tools=definitions, persist=False),
-                session_dir=session_dir, role=resolved_role, preset=self.preset,
+                session_dir=call_dir, role=resolved_role, preset=self.preset,
             ),
             consolidate_provider_compaction=_scoped_compaction(
                 partial(consolidator.summarize_provider_compaction, runtime=runtime, session_key=session_key,
                         tools=definitions, persist=False),
-                session_dir=session_dir, role=resolved_role, preset=self.preset,
+                session_dir=call_dir, role=resolved_role, preset=self.preset,
             ))
 
         async def go():
-            with llm_usage_source("api"), llm_call_scope(session_dir, role=resolved_role, phase="agent", preset=self.preset):
+            with llm_usage_source("api"), llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="agent", preset=self.preset):
                 return await AgentRunner().run(spec)
 
         if event_bus is not None:
@@ -177,11 +173,7 @@ class NativeAgent:
                 event_bus.unsubscribe(hook.observe_event)
             client.close()
         round_usages = getattr(outcome, "round_usages", None) or ()
-        usage = sum_usages(round_usages, requests_per_item=1) if round_usages else collect_rounds_usage(hook.path)
-        if session_dir is not None and (Path(session_dir) / LLM_CALLS_FILE).is_file():
-            _, by_source = collect_run_usage(Path(session_dir))
-            if "agent" in by_source:
-                usage = by_source["agent"]
+        usage = sum_usages(round_usages, requests_per_item=1)
         return AgentResult(
             success=outcome.error is None, message=outcome.final_content or "", error=outcome.error,
             stop_reason=None if outcome.stop_reason == "completed" else outcome.stop_reason,

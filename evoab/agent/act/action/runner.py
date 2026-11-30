@@ -33,7 +33,7 @@ from evoab.agent.act.action.actions import REPRESENTATIONS, JointRow, Limits, Ou
 from evoab.envs.protocol.contracts import (
     ArmCommand, CaptureRequest, JointCommand, JointTarget, PoseCommand, Pose, StepRequest,
 )
-from evoab.records.artifacts.usage import add_usage, empty_usage
+from evoab.records.artifacts.usage import add_usage, direct_attempt, empty_usage
 from evoab.records.telemetry.logging import get_logger
 
 logger = get_logger("direct")
@@ -286,11 +286,12 @@ class DirectPolicy:
         attempts, arguments, targets, error = [], None, None, None
         measured = self._measured_targets(current["proprio"])
         for attempt in range(1 + self.config.repair_attempts):
-            completion = self.model.complete(messages, tools=tools, tool_choice="required")
+            with direct_attempt(index, attempt + 1):
+                completion = self.model.complete(messages, tools=tools, tool_choice="required")
             add_usage(self.usage, completion.usage, requests=1)
             entry = {"attempt": attempt + 1, "started_at": completion.started_at,
                      "latency_s": round(completion.latency_s, 3), "finish_reason": completion.finish_reason,
-                     "usage": completion.usage, "content": completion.content, "reasoning": completion.reasoning,
+                     "content": completion.content, "reasoning": completion.reasoning,
                      "tool_calls": completion.tool_calls}
             try:
                 arguments, targets = self._decode(completion, measured)

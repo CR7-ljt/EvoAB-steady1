@@ -38,10 +38,12 @@ def validate_gripper_cli(args: Any) -> None:
 
 
 def gripper_module(names=gripper.NAMES) -> ToolModule:
+    description = ("Use move for pose goals, grasp, release and hold." if "move" in names
+                   else "Check kinematic feasibility from the measured pose.")
     return ToolModule("gripper",
         lambda session, selection: GripperTools(session.episode, names=selection.tools or names),
         gripper.tool_policies(names), tools=names, compact_prompt_contributions=RESULT_NOTES,
-        label="Gripper motion", description="Use move for pose goals, grasp, release and hold.")
+        label="Gripper motion", description=description)
 
 
 GRIPPER_MODULE = gripper_module()

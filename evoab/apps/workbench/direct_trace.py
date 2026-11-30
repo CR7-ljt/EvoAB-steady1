@@ -8,11 +8,13 @@ real wait, so the timeline shows both simulated and wall-clock time.
 
 from __future__ import annotations
 
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 from evoab.apps.workbench import trace as base
 from evoab.records.artifacts.trajectory import read_run_records
+from evoab.records.artifacts.usage import LLM_CALLS_FILE, sum_usages
 
 
 def is_direct(run_dir: Path) -> bool:
@@ -33,12 +35,12 @@ def _relative(run_dir: Path, path: str) -> str:
         return path
 
 
-def _sum_usage(attempts: list[dict[str, Any]]) -> dict[str, int]:
-    total = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "cached_input_tokens": 0}
-    for attempt in attempts:
-        for key in total:
-            total[key] += int((attempt.get("usage") or {}).get(key) or 0)
-    return total
+def _attempt_usage(run_dir: Path) -> dict[tuple[int, int], list[dict]]:
+    groups = defaultdict(list)
+    for row in base._jsonl(run_dir / LLM_CALLS_FILE):
+        if row.get("phase") == "direct" and not row.get("role_run") and "inference" in row:
+            groups[row["inference"], row["attempt"]].append(row["usage"])
+    return groups
 
 
 def _ending(result: dict | None, native: dict, calls: list[dict], policy: dict, steps: int) -> dict | None:
@@ -75,10 +77,13 @@ def build(run_dir: Path) -> dict[str, Any]:
                "images": {name: _relative(run_dir, path) for name, path in f["images"].items()}}
               for f in base._jsonl(root / "frames.jsonl")]
     calls = []
+    groups = _attempt_usage(run_dir)
     for record in base._jsonl(root / "calls.jsonl"):
-        attempts = [{key: a.get(key) for key in ("attempt", "started_at", "latency_s", "finish_reason", "usage",
+        attempts = [{key: a.get(key) for key in ("attempt", "started_at", "latency_s", "finish_reason",
                                                   "error", "reasoning", "content")}
                     for a in record.get("attempts", [])]
+        for attempt in attempts:
+            attempt["usage"] = sum_usages(groups.get((record["index"], attempt["attempt"]), ()))
         executed = record.get("executed", [])
         last = attempts[-1] if attempts else {}
         calls.append({
@@ -88,7 +93,7 @@ def build(run_dir: Path) -> dict[str, Any]:
                 "targets", "clamped", "horizon", "request", "execution_error")},
             "responded_at": (last.get("started_at") or 0) + (last.get("latency_s") or 0) if last else None,
             "end_step": executed[-1]["step"] if executed else record.get("start_step"),
-            "executed": executed, "attempts": attempts, "usage": _sum_usage(record.get("attempts", [])),
+            "executed": executed, "attempts": attempts, "usage": sum_usages(a["usage"] for a in attempts),
         })
     steps = frames[-1]["step"] if frames else 0
     totals = {

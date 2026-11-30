@@ -1,4 +1,4 @@
-"""Serve a fixed-base Galaxea R1 Lite stacking episode in MuJoCo."""
+"""Serve fixed-base Galaxea R1 Lite stacking and kinematics episodes in MuJoCo."""
 
 from __future__ import annotations
 
@@ -17,12 +17,14 @@ from evoab.envs.protocol.contracts import (
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 from evoab.envs.r1_lite.kinematics import KinematicArm, PosePathIK
+from evoab.envs.r1_lite_kinematics import BENCHMARK_NAME as KINEMATICS_BENCHMARK, TASK as KINEMATICS_TASK
 from evoab.envs.r1_lite_mujoco import BENCHMARK_NAME
 from evoab.envs.simulation import serve_episode, server_parser, source_root
 
 GALAXEA_REVISION = "abe7f5161eeaa150e6eaffdf443af5df7f23f356"
 TASK = "stack_blocks"
 INSTRUCTION = "Stack the red block on top of the blue block and release it."
+KINEMATICS_INSTRUCTION = "Use check_move_feasibility to evaluate pose targets from the all-zero joint state."
 SIDES = ("left", "right")
 CAMERA = "scene"
 CONTROL_HZ = 25
@@ -44,7 +46,22 @@ def finger_joints(side: str) -> list[str]:
     return [f"{side}_gripper_finger_joint{i}" for i in (1, 2)]
 
 
-def build_model(asset_dir: Path, seed: int) -> mujoco.MjModel:
+def add_tabletop(world: ET.Element, seed: int) -> None:
+    ET.SubElement(world, "geom", name="floor", type="plane", size="2 2 0.1", pos="0 0 -0.1",
+                  rgba="0.25 0.27 0.30 1")
+    ET.SubElement(world, "geom", name="table", type="box", size="0.26 0.38 0.025",
+                  pos=f"0.63 0 {TABLE_HEIGHT - 0.025}", rgba="0.67 0.59 0.47 1")
+    rng = np.random.default_rng(seed)
+    for name, y, color in (("red", 0.22, "0.85 0.10 0.10 1"), ("blue", 0.08, "0.09 0.25 0.88 1")):
+        x = 0.47 + rng.uniform(-0.015, 0.015)
+        block = ET.SubElement(world, "body", name=name, pos=f"{x} {y} {TABLE_HEIGHT + HALF_BLOCK}")
+        ET.SubElement(block, "freejoint")
+        ET.SubElement(block, "geom", name=f"{name}_block", type="box", mass="0.04",
+                      size=f"{HALF_BLOCK} {HALF_BLOCK} {HALF_BLOCK}", rgba=color,
+                      friction="1.5 0.01 0.001", condim="4")
+
+
+def build_model(asset_dir: Path, seed: int, *, tabletop: bool = True) -> mujoco.MjModel:
     robot = ET.parse(asset_dir / "robot.urdf").getroot()
     effort_limits = {}
     for joint in robot.findall("joint"):
@@ -64,20 +81,15 @@ def build_model(asset_dir: Path, seed: int) -> mujoco.MjModel:
     if world is None:
         raise ValueError("The converted R1 Lite model is missing its worldbody")
     world.insert(0, ET.Element("light", pos="0 0 2.5", diffuse="0.8 0.8 0.8"))
-    ET.SubElement(world, "camera", name=CAMERA, pos="1.25 -1.0 1.57",
-                  xyaxes="0.816 0.578 0 -0.266 0.376 0.887", fovy="44")
-    ET.SubElement(world, "geom", name="floor", type="plane", size="2 2 0.1", pos="0 0 -0.1",
-                  rgba="0.25 0.27 0.30 1")
-    ET.SubElement(world, "geom", name="table", type="box", size="0.26 0.38 0.025",
-                  pos=f"0.63 0 {TABLE_HEIGHT - 0.025}", rgba="0.67 0.59 0.47 1")
-    rng = np.random.default_rng(seed)
-    for name, y, color in (("red", 0.22, "0.85 0.10 0.10 1"), ("blue", 0.08, "0.09 0.25 0.88 1")):
-        x = 0.47 + rng.uniform(-0.015, 0.015)
-        block = ET.SubElement(world, "body", name=name, pos=f"{x} {y} {TABLE_HEIGHT + HALF_BLOCK}")
-        ET.SubElement(block, "freejoint")
-        ET.SubElement(block, "geom", name=f"{name}_block", type="box", mass="0.04",
-                      size=f"{HALF_BLOCK} {HALF_BLOCK} {HALF_BLOCK}", rgba=color,
-                      friction="1.5 0.01 0.001", condim="4")
+    if tabletop:
+        ET.SubElement(world, "camera", name=CAMERA, pos="1.25 -1.0 1.57",
+                      xyaxes="0.816 0.578 0 -0.266 0.376 0.887", fovy="44")
+        add_tabletop(world, seed)
+    else:
+        ET.SubElement(world, "light", pos="1.8 -2.2 2.2", dir="-1.8 2.2 -1.4",
+                      directional="true", diffuse="0.75 0.75 0.75", ambient="0.1 0.1 0.1")
+        ET.SubElement(world, "camera", name=CAMERA, pos="1.8 -2.2 1.45",
+                      xyaxes="0.774 0.633 0 -0.128 0.157 0.979", fovy="42")
 
     bodies = {body.attrib["name"]: body for body in world.iter("body")}
     actuators = ET.SubElement(scene, "actuator")
@@ -121,8 +133,11 @@ class Arm(KinematicArm):
 
 
 class R1Lite:
-    def __init__(self, asset_dir: Path, episode_id: str, seed: int, max_steps: int):
-        self.model = build_model(asset_dir, seed)
+    def __init__(self, asset_dir: Path, episode_id: str, seed: int, max_steps: int, *, task: str = TASK):
+        self.task = task
+        self.kinematics_only = task == KINEMATICS_TASK
+        self.benchmark = KINEMATICS_BENCHMARK if self.kinematics_only else BENCHMARK_NAME
+        self.model = build_model(asset_dir, seed, tabletop=not self.kinematics_only)
         self.data = mujoco.MjData(self.model)
         self.arms = {side: Arm.from_model(self.model, side) for side in SIDES}
         self.ik = PosePathIK(self.model, self.arms)
@@ -135,27 +150,32 @@ class R1Lite:
         self.ended = False
         self.outcome: dict | None = None
         self.renderer: mujoco.Renderer | None = None
-        for side, arm in self.arms.items():
-            self.data.qpos[arm.qpos] = self.data.ctrl[arm.drives] = HOME[side]
-            self.data.qpos[arm.finger_qpos] = self.data.ctrl[arm.finger_drives] = FINGER_TRAVEL
+        if self.kinematics_only:
+            self.data.qpos.fill(0)
+            self.data.ctrl.fill(0)
+        else:
+            for side, arm in self.arms.items():
+                self.data.qpos[arm.qpos] = self.data.ctrl[arm.drives] = HOME[side]
+                self.data.qpos[arm.finger_qpos] = self.data.ctrl[arm.finger_drives] = FINGER_TRAVEL
         mujoco.mj_forward(self.model, self.data)
         self.description = EnvironmentDescription(
             arms=[
                 ArmDescription(
                     name=side, control_frame="world", grasp_site_description="Between the gripper fingertips.",
                     rotation_radius_m=0.09, joint_names=arm_joints(side),
-                    control=ArmControlCapabilities(commands=["pose", "joints"]),
+                    control=None if self.kinematics_only else ArmControlCapabilities(commands=["pose", "joints"]),
                 )
                 for side in SIDES
             ],
             cameras=[CameraDescription(name=CAMERA, has_depth=False, has_calibration=False)],
             control_frequency_hz=CONTROL_HZ,
             max_episode_steps=max_steps,
-            metadata={"benchmark": BENCHMARK_NAME, "observation_source": "mujoco"},
+            metadata={"benchmark": self.benchmark, "observation_source": "mujoco"},
         )
 
     def episode_identity(self):
-        return INSTRUCTION, {"benchmark": BENCHMARK_NAME, "task_id": TASK, "seed": self.seed,
+        instruction = KINEMATICS_INSTRUCTION if self.kinematics_only else INSTRUCTION
+        return instruction, {"benchmark": self.benchmark, "task_id": self.task, "seed": self.seed,
                              "native_revision": GALAXEA_REVISION, "simulator_version": mujoco.__version__}
 
     def read_state(self) -> EnvironmentState:
@@ -176,6 +196,8 @@ class R1Lite:
         return StateMeasurement(state=state, measured_at=time.time())
 
     def validate_commands(self, commands: list[ActionCommand], mode: str) -> None:
+        if self.kinematics_only:
+            raise RequestRejected("This episode only supports read-only kinematic checks")
         if mode not in ("pose", "joints"):
             raise RequestRejected("Use pose or joint position control")
         for command in commands:
@@ -268,8 +290,8 @@ class R1Lite:
     def finish(self, reason: str, status: str | None = None) -> dict:
         if self.outcome is None:
             self.ended = True
-            self.outcome = {"task_success": self.success, "native_steps": self.steps, "reason": reason,
-                            "task_id": TASK, "seed": self.seed}
+            self.outcome = {"task_success": None if self.kinematics_only else self.success,
+                            "native_steps": self.steps, "reason": reason, "task_id": self.task, "seed": self.seed}
         return dict(self.outcome)
 
     def close(self):
@@ -282,12 +304,15 @@ def main():
     parser = server_parser(__doc__, 18790)
     parser.add_argument("--max-steps", type=int, default=1200)
     args = parser.parse_args()
-    if args.task != TASK or args.seed < 0 or args.max_steps < 1 or args.depth:
-        parser.error(f"Use task {TASK}, a nonnegative seed, a positive step limit and RGB observations")
+    if args.task not in (TASK, KINEMATICS_TASK) or args.seed < 0 or args.max_steps < 1 or args.depth:
+        parser.error(f"Use task {TASK} or {KINEMATICS_TASK}, a nonnegative seed, a positive step limit and RGB observations")
     root = source_root(args.native_root, GALAXEA_REVISION)
     assets = root / "galaxea_sim" / "assets" / "r1_lite"
-    serve_episode(lambda: R1Lite(assets, args.run_id, args.seed, args.max_steps), args, BENCHMARK_NAME,
-                  capabilities=("pose", "joints", "published_observations"))
+    kinematics_only = args.task == KINEMATICS_TASK
+    benchmark = KINEMATICS_BENCHMARK if kinematics_only else BENCHMARK_NAME
+    capabilities = ("published_observations",) if kinematics_only else ("pose", "joints", "published_observations")
+    serve_episode(lambda: R1Lite(assets, args.run_id, args.seed, args.max_steps, task=args.task), args, benchmark,
+                  capabilities=capabilities)
 
 
 if __name__ == "__main__":

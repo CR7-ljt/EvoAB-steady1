@@ -165,6 +165,7 @@ def run_evaluation(args):
                     upstream_url=args.env_url,
                     config=load_pipeline_config(args.obs_pipeline),
                     archive_dir=output / 'obs_toolpackage',
+                    accounting_dir=output,
                     default_sam3_url=getattr(args, 'sam3_url', None),
                 )
                 obs_proxy.start()

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-import threading
+import fcntl
+import logging
 import time
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -32,13 +33,24 @@ class LLMCallScope:
     """Run-local attribution attached to physical model call attempts."""
 
     run_dir: Path
+    role_run: str | None = None
     role: str = "main"
     phase: str = "agent"
     preset: str | None = None
 
 
 _LLM_CALL_SCOPE: ContextVar[LLMCallScope | None] = ContextVar("evoab_llm_call_scope", default=None)
-_LLM_CALLS_LOCK = threading.Lock()
+logger = logging.getLogger(__name__)
+_DIRECT_ATTEMPT: ContextVar[tuple[int, int] | None] = ContextVar("evoab_direct_attempt", default=None)
+
+
+@contextmanager
+def direct_attempt(inference: int, attempt: int):
+    token = _DIRECT_ATTEMPT.set((inference, attempt))
+    try:
+        yield
+    finally:
+        _DIRECT_ATTEMPT.reset(token)
 
 
 def empty_usage() -> dict[str, int]:
@@ -158,16 +170,13 @@ def sum_usages(items: Iterable[Any], *, requests_per_item: int | None = None) ->
     return totals
 
 
-def _has_usage(usage: dict[str, int]) -> bool:
-    return any(usage.get(key, 0) > 0 for key in USAGE_KEYS)
-
-
 @contextmanager
 def llm_call_scope(
     run_dir: str | Path | None,
     *,
     role: str | None = None,
     phase: str = "agent",
+    role_run: str | None = None,
     preset: str | None = None,
 ):
     """Bind run-local call attribution so physical provider calls append to ``llm_calls.jsonl``."""
@@ -177,6 +186,7 @@ def llm_call_scope(
     current = _LLM_CALL_SCOPE.get()
     resolved = LLMCallScope(
         run_dir=Path(run_dir),
+        role_run=role_run or (current.role_run if current is not None else None),
         role=role or (current.role if current is not None else "main"),
         phase=phase,
         preset=preset if preset is not None else (current.preset if current is not None else None),
@@ -212,6 +222,7 @@ def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, An
             "latency_s": latency_s,
             "role": scope.role,
             "phase": scope.phase,
+            "role_run": scope.role_run,
             "preset": preset or scope.preset,
             "provider": str(_get(call, "provider") or ""),
             "model": str(_get(call, "model") or ""),
@@ -224,22 +235,18 @@ def record_run_llm_call(call: Any, *, preset: str | None = None) -> dict[str, An
             "estimated": usage["estimated_tokens"] > 0,
             "usage": usage,
         }
+        if attempt := _DIRECT_ATTEMPT.get():
+            row["inference"], row["attempt"] = attempt
         path = scope.run_dir / LLM_CALLS_FILE
-        with _LLM_CALLS_LOCK:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+            handle.flush()
         return row
     except Exception:  # noqa: BLE001 - accounting must never interrupt model execution
+        logger.exception("Could not append a provider call to %s", scope.run_dir / LLM_CALLS_FILE)
         return None
-
-
-def _read_json(path: Path) -> dict[str, Any] | None:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -260,206 +267,25 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def collect_rounds_usage(path: Path) -> dict[str, int]:
-    """Sum token usage from a native agent's ``rounds.jsonl``."""
-    totals = empty_usage()
-    if not path.is_file():
-        return totals
-    for row in _read_jsonl(path):
-        add_usage(totals, row.get("usage"), requests=1)
-    return totals
-
-
-def _collect_direct_calls(path: Path) -> dict[str, int]:
-    """Sum token usage from stateless Direct inferences in ``direct/calls.jsonl``.
-
-    Chunk calls emitted inside an agent session (mixed ``act``) write rows without
-    ``attempts``; their model usage lives in ``agent/rounds.jsonl``, avoiding double counts.
-    """
-    totals = empty_usage()
-    if not path.is_file():
-        return totals
-    for record in _read_jsonl(path):
-        attempts = record.get("attempts")
-        if not isinstance(attempts, list):
-            continue
-        for attempt in attempts:
-            if isinstance(attempt, dict):
-                add_usage(totals, attempt.get("usage"), requests=1)
-    return totals
-
-
-def _collect_reviews(run_dir: Path) -> dict[str, int]:
-    totals = empty_usage()
-    actor_dir = run_dir / "actor_sessions"
-    if not actor_dir.is_dir():
-        return totals
-    for path in sorted(actor_dir.glob("*/*.review-*.json")):
-        review = _read_json(path)
-        if not review:
-            continue
-        usage = review.get("usage")
-        if isinstance(usage, dict) and (usage or review.get("finish_reason")):
-            add_usage(totals, usage, requests=1)
-    return totals
-
-
-def _collect_obs_prompt(run_dir: Path) -> dict[str, int]:
-    totals = empty_usage()
-    targets = _read_json(run_dir / "obs_toolpackage" / "targets.json")
-    if not targets:
-        return totals
-    prompt_usage = targets.get("prompt_usage")
-    if isinstance(prompt_usage, dict):
-        normalized = normalize_usage(prompt_usage)
-        if _has_usage(normalized):
-            add_usage(totals, normalized)
-    return totals
-
-
-def _episode_llm_calls(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        return []
-    return [row for row in _read_jsonl(path) if row.get("phase") != "verifier"]
-
-
-def has_native_primary_records(run_dir: Path) -> bool:
-    """Return whether ``run_dir`` has primary built-in agent or Direct usage artifacts."""
-    return (
-        (run_dir / LLM_CALLS_FILE).is_file()
-        or (run_dir / "agent" / "rounds.jsonl").is_file()
-        or (run_dir / "direct" / "calls.jsonl").is_file()
-    )
-
-
-def has_native_usage_records(run_dir: Path) -> bool:
-    """Return whether ``run_dir`` contains any native-runtime usage artifact paths."""
-    return (
-        has_native_primary_records(run_dir)
-        or (run_dir / "roles").is_dir()
-        or (run_dir / "actor_sessions").is_dir()
-        or (run_dir / "obs_toolpackage" / "targets.json").is_file()
-    )
-
-
-def collect_run_accounting(
-    run_dir: Path,
-    *,
-    fallback_agent_usage: dict[str, int] | None = None,
-    entry_role: str = "main",
-) -> dict[str, Any]:
-    """Collect total, per-source, per-role, and per-phase usage for an episode."""
-    run_dir = Path(run_dir)
+def collect_run_accounting(run_dir: Path) -> dict[str, Any]:
+    """Derive current totals from physical attempts, including post-seal verification."""
+    total = empty_usage()
     by_role: dict[str, dict[str, int]] = {}
     by_phase: dict[str, dict[str, int]] = {}
-
-    def _record_bucket(role: str, phase: str, usage: dict[str, int]) -> None:
-        if not _has_usage(usage):
-            return
-        add_usage(by_role.setdefault(role, empty_usage()), usage, requests=usage["requests"])
-        add_usage(by_phase.setdefault(phase, empty_usage()), usage, requests=usage["requests"])
-
-    root_calls = _episode_llm_calls(run_dir / LLM_CALLS_FILE)
-    agent_calls = [row for row in root_calls if row.get("phase") in (None, "agent", "compaction")]
-    direct_calls = [row for row in root_calls if row.get("phase") == "direct"]
-    reviewer_calls = [row for row in root_calls if row.get("phase") == "reviewer"]
-
-    agent = empty_usage()
-    if agent_calls:
-        for row in agent_calls:
-            row_usage = normalize_usage(row.get("usage"), requests=1)
-            add_usage(agent, row_usage, requests=1)
-            _record_bucket(str(row.get("role") or entry_role), str(row.get("phase") or "agent"), row_usage)
-    else:
-        agent = collect_rounds_usage(run_dir / "agent" / "rounds.jsonl")
-        _record_bucket(entry_role, "agent", agent)
-
-    direct = empty_usage()
-    if direct_calls:
-        for row in direct_calls:
-            row_usage = normalize_usage(row.get("usage"), requests=1)
-            add_usage(direct, row_usage, requests=1)
-            _record_bucket(str(row.get("role") or entry_role), "direct", row_usage)
-    else:
-        direct = _collect_direct_calls(run_dir / "direct" / "calls.jsonl")
-        _record_bucket(entry_role, "direct", direct)
-
-    if not _has_usage(agent) and not _has_usage(direct) and isinstance(fallback_agent_usage, dict):
-        fallback = normalize_usage(fallback_agent_usage)
-        if _has_usage(fallback):
-            agent = fallback
-            _record_bucket(entry_role, "agent", fallback)
-
-    roles = empty_usage()
-    roles_dir = run_dir / "roles"
-    if roles_dir.is_dir():
-        for role_dir in sorted(roles_dir.iterdir()):
-            if not role_dir.is_dir():
-                continue
-            report = _read_json(role_dir / "report.json") or {}
-            default_role = str(report.get("role") or role_dir.name.split("_", 1)[-1] or role_dir.name)
-            role_calls = _episode_llm_calls(role_dir / LLM_CALLS_FILE)
-            if role_calls:
-                for row in role_calls:
-                    row_usage = normalize_usage(row.get("usage"), requests=1)
-                    add_usage(roles, row_usage, requests=1)
-                    _record_bucket(
-                        str(row.get("role") or default_role),
-                        str(row.get("phase") or "agent"),
-                        row_usage,
-                    )
-                continue
-            role_rounds = collect_rounds_usage(role_dir / "agent" / "rounds.jsonl")
-            role_direct = _collect_direct_calls(role_dir / "direct" / "calls.jsonl")
-            if _has_usage(role_rounds) or _has_usage(role_direct):
-                add_usage(roles, role_rounds, requests=role_rounds["requests"])
-                add_usage(roles, role_direct, requests=role_direct["requests"])
-                _record_bucket(default_role, "agent", role_rounds)
-                _record_bucket(default_role, "direct", role_direct)
-            elif isinstance(report.get("usage"), dict):
-                rep_usage = normalize_usage(report["usage"])
-                add_usage(roles, rep_usage, requests=rep_usage["requests"])
-                _record_bucket(default_role, "agent", rep_usage)
-
-    reviewer = empty_usage()
-    if reviewer_calls:
-        for row in reviewer_calls:
-            row_usage = normalize_usage(row.get("usage"), requests=1)
-            add_usage(reviewer, row_usage, requests=1)
-            _record_bucket(str(row.get("role") or "reviewer"), "reviewer", row_usage)
-    else:
-        reviewer = _collect_reviews(run_dir)
-        _record_bucket("reviewer", "reviewer", reviewer)
-
-    obs_prompt = _collect_obs_prompt(run_dir)
-    _record_bucket("obs_prompt", "obs_prompt", obs_prompt)
-
-    sources = (
-        ("agent", agent),
-        ("direct", direct),
-        ("roles", roles),
-        ("reviewer", reviewer),
-        ("obs_prompt", obs_prompt),
-    )
-    by_source = {name: bucket for name, bucket in sources if _has_usage(bucket)}
-    totals = empty_usage()
-    for bucket in by_source.values():
-        add_usage(totals, bucket, requests=bucket["requests"])
-    return {
-        "usage": totals,
-        "usage_by_source": by_source,
-        "usage_by_role": by_role,
-        "usage_by_phase": by_phase,
-    }
+    by_source: dict[str, dict[str, int]] = {}
+    for call in _read_jsonl(Path(run_dir) / LLM_CALLS_FILE):
+        role, phase = call["role"], call["phase"]
+        source = "roles" if call.get("role_run") else ("agent" if phase == "compaction" else phase)
+        usage = call.get("usage")
+        add_usage(total, usage, requests=1)
+        for groups, key in ((by_role, role), (by_phase, phase), (by_source, source)):
+            add_usage(groups.setdefault(key, empty_usage()), usage, requests=1)
+    return {"usage": total, "usage_by_source": by_source,
+            "usage_by_role": by_role, "usage_by_phase": by_phase}
 
 
-def collect_run_usage(
-    run_dir: Path,
-    *,
-    fallback_agent_usage: dict[str, int] | None = None,
-) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
-    """Collect total and per-source token usage for all episode-execution model calls."""
-    accounting = collect_run_accounting(run_dir, fallback_agent_usage=fallback_agent_usage)
+def collect_run_usage(run_dir: Path) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
+    accounting = collect_run_accounting(run_dir)
     return accounting["usage"], accounting["usage_by_source"]
 
 
@@ -484,7 +310,8 @@ def collect_run_timing(
     agent_started_at: float | None = None,
     finalize_started_at: float | None = None,
     finished_at: float | None = None,
-    entry_role: str = "main",
+    call_directory: Path | None = None,
+    role_run: str | None = None,
 ) -> dict[str, Any]:
     """Compute a structured per-run timing breakdown without requiring ``--telemetry standard``."""
     run_dir = Path(run_dir)
@@ -538,97 +365,10 @@ def collect_run_timing(
         else:
             llm_unanchored_s += dur
 
-    root_calls = _episode_llm_calls(run_dir / LLM_CALLS_FILE)
-    root_phases = {str(r.get("phase") or "agent") for r in root_calls}
-    for row in root_calls:
-        _add_llm(
-            str(row.get("role") or entry_role),
-            str(row.get("phase") or "agent"),
-            _first_float(row.get("latency_s")),
-            _first_float(row.get("started_at")),
-        )
-
-    if not ({"agent", "compaction"} & root_phases):
-        for row in _read_jsonl(run_dir / "agent" / "rounds.jsonl"):
-            timing = row.get("timing") if isinstance(row.get("timing"), dict) else {}
-            r_start = _first_float(row.get("started_at"))
-            r_end = _first_float(row.get("finished_at"))
-            llm_dur = _first_float(timing.get("llm_s"))
-            if llm_dur is None and r_start is not None and r_end is not None:
-                llm_dur = max(0.0, (r_end - r_start) - (_first_float(timing.get("tool_s")) or 0.0))
-            _add_llm(entry_role, "agent", llm_dur, r_start)
-
-    if "direct" not in root_phases:
-        for record in _read_jsonl(run_dir / "direct" / "calls.jsonl"):
-            attempts = record.get("attempts")
-            if not isinstance(attempts, list):
-                continue
-            for attempt in attempts:
-                if isinstance(attempt, dict):
-                    _add_llm(
-                        entry_role,
-                        "direct",
-                        _first_float(attempt.get("latency_s"), attempt.get("elapsed_s")),
-                        _first_float(attempt.get("started_at")),
-                    )
-
-    roles_dir = run_dir / "roles"
-    if roles_dir.is_dir():
-        for role_dir in sorted(roles_dir.iterdir()):
-            if not role_dir.is_dir():
-                continue
-            report = _read_json(role_dir / "report.json") or {}
-            default_role = str(report.get("role") or role_dir.name.split("_", 1)[-1] or role_dir.name)
-            role_calls = _episode_llm_calls(role_dir / LLM_CALLS_FILE)
-            if role_calls:
-                for row in role_calls:
-                    _add_llm(
-                        str(row.get("role") or default_role),
-                        str(row.get("phase") or "agent"),
-                        _first_float(row.get("latency_s")),
-                        _first_float(row.get("started_at")),
-                    )
-                continue
-            for row in _read_jsonl(role_dir / "agent" / "rounds.jsonl"):
-                timing = row.get("timing") if isinstance(row.get("timing"), dict) else {}
-                r_start = _first_float(row.get("started_at"))
-                r_end = _first_float(row.get("finished_at"))
-                llm_dur = _first_float(timing.get("llm_s"))
-                if llm_dur is None and r_start is not None and r_end is not None:
-                    llm_dur = max(0.0, (r_end - r_start) - (_first_float(timing.get("tool_s")) or 0.0))
-                _add_llm(default_role, "agent", llm_dur, r_start)
-            for record in _read_jsonl(role_dir / "direct" / "calls.jsonl"):
-                attempts = record.get("attempts")
-                if not isinstance(attempts, list):
-                    continue
-                for attempt in attempts:
-                    if isinstance(attempt, dict):
-                        _add_llm(
-                            default_role,
-                            "direct",
-                            _first_float(attempt.get("latency_s"), attempt.get("elapsed_s")),
-                            _first_float(attempt.get("started_at")),
-                        )
-
-    if "reviewer" not in root_phases:
-        actor_dir = run_dir / "actor_sessions"
-        if actor_dir.is_dir():
-            for path in sorted(actor_dir.glob("*/*.review-*.json")):
-                review = _read_json(path)
-                if not review:
-                    continue
-                started_ns = _first_int(review.get("started_wall_ns"))
-                _add_llm(
-                    "reviewer",
-                    "reviewer",
-                    _first_float(review.get("elapsed_s")),
-                    (started_ns / 1e9) if started_ns else None,
-                )
-
-    obs_targets = _read_json(run_dir / "obs_toolpackage" / "targets.json")
-    prompt_usage = (obs_targets or {}).get("prompt_usage")
-    if isinstance(prompt_usage, dict) and _first_int(prompt_usage.get("requests")) > 0:
-        _add_llm("obs_prompt", "obs_prompt", _first_float(prompt_usage.get("elapsed_s")))
+    for row in _read_jsonl((call_directory or run_dir) / LLM_CALLS_FILE):
+        if row.get("phase") == "verifier" or (role_run is not None and row.get("role_run") != role_run):
+            continue
+        _add_llm(row["role"], row["phase"], _first_float(row.get("latency_s")), _first_float(row.get("started_at")))
 
     llm_s = _merge_intervals(llm_intervals) + llm_unanchored_s
 
@@ -672,6 +412,7 @@ def collect_run_timing(
 
     # Include non-executor harness tools (e.g. run_program in code channel) from rounds.jsonl.
     round_paths = [run_dir / "agent" / "rounds.jsonl"]
+    roles_dir = run_dir / "roles"
     if roles_dir.is_dir():
         round_paths.extend(sorted(roles_dir.glob("*/agent/rounds.jsonl")))
     round_tool_fallback_s = 0.0

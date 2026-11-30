@@ -8,10 +8,13 @@ persists aggregated token usage and timing in ``sequence_summary.json``.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 from typing import Any
 
 from evoab.records.artifacts.run import write_json_atomic
@@ -28,18 +31,9 @@ SEQUENCE_SUMMARY = "sequence_summary.json"
 _TIMING_SUM_KEYS = ("startup_s", "agent_s", "finalize_s", "total_s", "llm_s", "tools_s", "queue_wait_s")
 
 
-def _snapshot_dirs(root: Path) -> set[Path]:
-    if not root.is_dir():
-        return set()
-    return {child.resolve() for child in root.iterdir() if child.is_dir()}
-
-
 def _summarize_episode_dir(run_dir: Path, *, index: int, exit_code: int) -> dict[str, Any]:
     result = read_run_records(run_dir).result or {}
-    if isinstance(result.get("usage"), dict) and "requests" in result["usage"]:
-        usage = normalize_usage(result["usage"])
-    else:
-        usage = collect_run_accounting(run_dir)["usage"]
+    usage = collect_run_accounting(run_dir)["usage"]
     timing = result.get("timing") if isinstance(result.get("timing"), dict) else collect_run_timing(run_dir)
     return {
         "episode_index": index,
@@ -125,25 +119,26 @@ def _persist_sequence_summary(summary: dict[str, Any], *, output_dir: Path, expe
 def run_sequence(argv: list[str], args) -> int:
     episodes = args.recipe.loop.episodes
     output_dir = Path(getattr(args, "output_dir", None) or "outputs").resolve()
+    summary_dir = output_dir / ".sequences" / uuid4().hex
     started_at = time.time()
     episode_records: list[dict[str, Any]] = []
     code = 1
     try:
         for index in range(episodes.repeat):
-            before = _snapshot_dirs(output_dir)
             ep_started = time.time()
             command = [sys.executable, "-m", "evoab", *argv, "--set", "loop.episodes.repeat=1"]
             if args.experience_dir:
                 command += ["--experience-dir", args.experience_dir]
             print(f"[evoab] episode {index + 1}/{episodes.repeat} of {args.recipe_id}", file=sys.stderr, flush=True)
             try:
-                code = subprocess.call(command)
+                with TemporaryDirectory() as directory:
+                    receipt = Path(directory) / "episode"
+                    code = subprocess.call(command, env={**os.environ, "_EVOAB_SEQUENCE_RECEIPT": str(receipt)})
+                    ep_dir = Path(receipt.read_text(encoding="utf-8")) if receipt.is_file() else None
             except KeyboardInterrupt:
                 return 130
-            new_dirs = sorted(_snapshot_dirs(output_dir) - before, key=lambda p: p.stat().st_mtime)
-            if new_dirs:
-                for ep_dir in new_dirs:
-                    episode_records.append(_summarize_episode_dir(ep_dir, index=index + 1, exit_code=code))
+            if ep_dir is not None:
+                episode_records.append(_summarize_episode_dir(ep_dir, index=index + 1, exit_code=code))
             else:
                 episode_records.append({
                     "episode_index": index + 1,
@@ -171,6 +166,7 @@ def run_sequence(argv: list[str], args) -> int:
                 finished_at=time.time(),
                 episode_records=episode_records,
             )
+            write_json_atomic(summary_dir / SEQUENCE_SUMMARY, summary, trailing_newline=True)
             _persist_sequence_summary(
                 summary,
                 output_dir=output_dir,

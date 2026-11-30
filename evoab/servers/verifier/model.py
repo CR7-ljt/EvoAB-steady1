@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from evoab.agent.models.catalog import ModelClient
-from evoab.records.artifacts.usage import add_usage, empty_usage, llm_call_scope
+from evoab.records.artifacts.usage import llm_call_scope
 from evoab.servers.errors import ServiceError
 
 
@@ -93,7 +93,7 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
                 "evidence": [native_ref] if "task_success" in native else [],
                 "failure_reason": "Analysis skipped because the environment supplied no task verdict.",
                 "lesson": "No lesson generated.", "images_reviewed": 0, "image_batches": 0,
-                "latency_s": 0.0, "usage": empty_usage()}
+                "latency_s": 0.0}
     if not isinstance(native_success, bool):
         raise ValueError("Expected a boolean or null native task_success")
     identity = run.get("episode_identity") or {}
@@ -108,7 +108,6 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
     batches = _image_batches(samples, max_camera_groups, images_per_request)
     notes = None
     action_ids = {e["event_seq"] for e in selected}
-    verifier_usage = empty_usage()
     total_latency_s = 0.0
     try:
         with closing(ModelClient(preset)) as client:
@@ -128,7 +127,6 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
                 with llm_call_scope(run_dir, role="verifier", phase="verifier", preset=preset):
                     reply = client.complete([{"role": "system", "content": PROMPT if final else NOTES_PROMPT},
                                              {"role": "user", "content": content}])
-                add_usage(verifier_usage, getattr(reply, "usage", None), requests=1)
                 total_latency_s += float(getattr(reply, "latency_s", 0.0) or 0.0)
                 if reply.error:
                     raise ValueError("Model reported an inference error")
@@ -148,4 +146,4 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
         raise ServiceError("verification_model_failed", f"Could not obtain a valid verdict: {exc}", status=502) from exc
     return {**verdict.model_dump(), "evidence": cited, "backend": "vlm", "preset": preset, "model": model,
             "images_reviewed": sum(map(len, batches)), "image_batches": sum(bool(batch) for batch in batches),
-            "latency_s": round(total_latency_s, 3), "usage": verifier_usage}
+            "latency_s": round(total_latency_s, 3)}

@@ -81,7 +81,7 @@ class HardwareConfig(BaseModel):
     # Set to an empty string when the SDK omits the frame ID and the operator has verified its frame.
     feedback_frame_id: str | None = None
     scene_topic: str = "/hdas/camera_head/left_raw/image_raw_color/compressed"
-    workspace: dict[Literal["left", "right"], Workspace]
+    workspace: dict[Literal["left", "right"], Workspace] = Field(default_factory=dict)
     kinematics: KinematicsConfig | None = None
     control_period_s: float = Field(default=0.1, ge=0.05, le=1, allow_inf_nan=False)
     feedback_timeout_s: float = Field(default=2.0, ge=0.5, le=15, allow_inf_nan=False)
@@ -92,8 +92,6 @@ class HardwareConfig(BaseModel):
 
     @model_validator(mode="after")
     def check_setup(self):
-        if set(self.workspace) != set(ARMS):
-            raise ValueError("Configure a measured workspace for each arm")
         if self.feedback_timeout_s <= self.control_period_s:
             raise ValueError("The feedback timeout must exceed the control period")
         if not self.scene_topic.startswith("/") or not self.scene_topic.endswith("/compressed"):
@@ -274,7 +272,8 @@ class R1LiteHardware:
                     continue
                 if not isinstance(target, ArmCommand):
                     raise RequestRejected("Joint targets are unavailable in SDK pose control mode")
-                if not self.config.workspace[side].contains(target.pose.position):
+                workspace = self.config.workspace.get(side)
+                if workspace is not None and not workspace.contains(target.pose.position):
                     raise RequestRejected(f"{side} target is outside its configured workspace")
 
     def step_pose(self, command: PoseCommand) -> StepReceipt:
@@ -296,8 +295,10 @@ class R1LiteHardware:
             else:
                 pose, gripper = target.pose, target.gripper
                 first_gripper_request = False
-            if (not self.config.workspace[side].contains(measured.position)
-                    or math.dist(pose.position, measured.position) > self.config.max_step_m
+            workspace = self.config.workspace.get(side)
+            if workspace is not None and not workspace.contains(measured.position):
+                raise RequestRejected(f"{side} measured pose is outside its configured workspace")
+            if (math.dist(pose.position, measured.position) > self.config.max_step_m
                     or angular_distance(measured, pose) > self.config.max_step_rad):
                 raise RequestRejected(f"{side} measured or requested pose exceeds the control limits")
             payload[side] = {

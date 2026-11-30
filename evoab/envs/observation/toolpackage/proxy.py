@@ -457,6 +457,7 @@ class ObservationProxyServer:
         host: str = "127.0.0.1",
         port: int = 0,
         archive_dir: str | Path | None = None,
+        accounting_dir: Path | None = None,
         processors: list[VisualProcessor] | None = None,
         default_sam3_url: str | None = None,
         default_foundationpose_url: str | None = None,
@@ -466,6 +467,7 @@ class ObservationProxyServer:
             config,
             archive_dir=archive_dir,
             processors=processors,
+            accounting_dir=accounting_dir,
             default_sam3_url=default_sam3_url,
             default_foundationpose_url=default_foundationpose_url,
         )

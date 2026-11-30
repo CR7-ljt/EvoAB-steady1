@@ -101,3 +101,17 @@ documentation is four files: `README.md`, `docs/guide.md` (using EvoAB),
 `docs/architecture.md` (how it is built and extended) and `docs/benchmarks.md`
 (preparing environments). Update the one that owns a changed contract; do not
 add new documentation files.
+
+### Reviewing pull requests for main
+
+CodeRabbit reviews changes to `main` across all paths and change types.
+Resolve blocking findings and let it review the current commit. GitHub
+requires one approval, dismisses stale approvals on push, and enforces
+the package build and four installation checks.
+
+Configure the hosted CodeRabbit Triage merge rule for EvoAB. Match open,
+reviewed pull requests with an approved provider review decision. Exclude
+the `do-not-merge` label, keep automatic repairs off, and use merge commits.
+When enabling the rule, use Review matches to select eligible existing PRs
+for processing as well as future matches. CodeRabbit's GitHub integration
+performs the merge under branch protection.

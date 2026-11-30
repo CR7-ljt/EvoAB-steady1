@@ -26,7 +26,7 @@ from evoab.agent.contracts import AgentResult
 from evoab.agent.loop import _scoped_compaction
 from evoab.apps.workbench import Workbench
 from evoab.apps.workbench.cli import main as workbench_main
-from evoab.apps.workbench.runs import USAGE_CACHE, collect_usage, summarize_run, usage_totals
+from evoab.apps.workbench.runs import collect_usage, summarize_run, usage_totals
 from evoab.apps.workbench.trace import _usage as trace_usage, build_trace
 from evoab.envs.observation.toolpackage.config import (
     AutoPromptConfig,
@@ -63,13 +63,16 @@ def _write_jsonl(path: Path, rows: list[dict]) -> None:
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
 
+def _record(run_dir, role, phase, usage, *, role_run=None, start=100, duration=0.1):
+    with llm_call_scope(run_dir, role=role, phase=phase, role_run=role_run):
+        record_run_llm_call({"usage": usage, "started_at_ms": int(start * 1000), "duration_ms": int(duration * 1000)})
+
+
 def _write_sealed_run(
     run_dir: Path,
     *,
     usage: dict | None = None,
     timing: dict | None = None,
-    usage_by_phase: dict | None = None,
-    usage_by_role: dict | None = None,
     model: str = "test-model",
     task_success: bool = True,
 ) -> None:
@@ -81,13 +84,9 @@ def _write_sealed_run(
         "turns_used": 2,
     }
     if usage is not None:
-        summary["usage"] = usage
+        _record(run_dir, "main", "agent", usage)
     if timing is not None:
         summary["timing"] = timing
-    if usage_by_phase is not None:
-        summary["usage_by_phase"] = usage_by_phase
-    if usage_by_role is not None:
-        summary["usage_by_role"] = usage_by_role
     with (run_dir / TRAJECTORY).open("w", encoding="utf-8") as handle:
         handle.write(encode_event({"type": "run_summary", "event_seq": 1, "timestamp": 100.0, "summary": summary}))
         handle.write(encode_event({
@@ -193,7 +192,7 @@ class UsageHelpersTests(unittest.TestCase):
 
 
 class PhysicalLLMCallLedgerTests(unittest.TestCase):
-    def test_llm_call_scope_captures_retries_compaction_roles_reviewer_and_excludes_verifier(self):
+    def test_llm_call_scope_captures_retries_compaction_roles_reviewer_and_includes_verifier(self):
         with tempfile.TemporaryDirectory() as tmp:
             run_dir = Path(tmp) / "run_ledger"
             run_dir.mkdir()
@@ -264,9 +263,9 @@ class PhysicalLLMCallLedgerTests(unittest.TestCase):
                  "usage": {"input_tokens": 1000, "output_tokens": 100, "total_tokens": 1140}},
             ])
 
-            # Delegated role with its own llm_calls.jsonl.
+            # A delegated role shares the episode call log.
             role_dir = run_dir / "roles" / "001_controller"
-            with llm_call_scope(role_dir, role="controller", phase="direct", preset="p-ctrl"):
+            with llm_call_scope(run_dir, role_run=role_dir.name, role="controller", phase="direct", preset="p-ctrl"):
                 record_run_llm_call(
                     _fake_call(inp=400, out=50, total=450, cache_read=100,
                                duration_ms=300, started_at_ms=1_002_000)
@@ -279,22 +278,22 @@ class PhysicalLLMCallLedgerTests(unittest.TestCase):
                                duration_ms=250, started_at_ms=1_003_000)
                 )
 
-            # Post-seal verifier call in llm_calls.jsonl must NOT inflate episode execution usage.
+            # Post-seal verifier costs appear in the same log and have their own phase.
             with llm_call_scope(run_dir, role="verifier", phase="verifier", preset="p-ver"):
                 record_run_llm_call(
                     _fake_call(inp=900, out=80, total=980, duration_ms=400, started_at_ms=1_005_000)
                 )
 
             acc = collect_run_accounting(run_dir)
-            self.assertEqual(acc["usage"]["requests"], 5)  # 2 agent (incl retry) + 1 compaction + 1 role + 1 reviewer
-            self.assertEqual(acc["usage"]["input_tokens"], 1000 + 2000 + 400 + 600)
+            self.assertEqual(acc["usage"]["requests"], 6)
+            self.assertEqual(acc["usage"]["input_tokens"], 1000 + 2000 + 400 + 600 + 900)
             self.assertEqual(acc["usage"]["cached_input_tokens"], 300 + 1500 + 100 + 200)
             self.assertEqual(acc["usage"]["cache_write_tokens"], 100)
-            self.assertEqual(acc["usage"]["uncached_input_tokens"], (1000 - 400) + (2000 - 1500) + (400 - 100) + (600 - 200))
+            self.assertEqual(acc["usage"]["uncached_input_tokens"], (1000 - 400) + (2000 - 1500) + (400 - 100) + (600 - 200) + 900)
             self.assertEqual(acc["usage"]["reasoning_tokens"], 40 + 15)
-            self.assertEqual(acc["usage"]["total_tokens"], 1140 + 2150 + 450 + 655)
+            self.assertEqual(acc["usage"]["total_tokens"], 1140 + 2150 + 450 + 655 + 980)
 
-            self.assertEqual(set(acc["usage_by_phase"]), {"agent", "compaction", "direct", "reviewer"})
+            self.assertEqual(set(acc["usage_by_phase"]), {"agent", "compaction", "direct", "reviewer", "verifier"})
             self.assertEqual(acc["usage_by_phase"]["agent"]["requests"], 2)
             self.assertEqual(acc["usage_by_phase"]["compaction"]["total_tokens"], 2150)
             self.assertEqual(acc["usage_by_role"]["main"]["total_tokens"], 1140 + 2150)
@@ -317,6 +316,7 @@ class PerStepTimingAndHookTests(unittest.TestCase):
             # Simulate code-mode run_dir where run_program [10.0, 12.0] wraps nested move [10.4, 11.2].
             run_dir = root / "code_run"
             run_dir.mkdir()
+            _record(run_dir, "main", "agent", {}, start=9.6, duration=0.4)
             with (run_dir / TRAJECTORY).open("w", encoding="utf-8") as h:
                 h.write(encode_event({"type": "SessionOpened", "event_seq": 1, "timestamp": 9.5}))
                 h.write(encode_event({"type": "ToolExecution", "event_seq": 2, "timestamp": 10.35,
@@ -431,8 +431,7 @@ class PerStepTimingAndHookTests(unittest.TestCase):
             self.assertGreaterEqual(row["timing"]["llm_s"], 0.01)
             self.assertGreaterEqual(row["timing"]["tool_s"], 0.015)
             self.assertGreaterEqual(row["timing"]["queue_wait_s"], 0.009)
-            self.assertEqual(row["usage"]["reasoning_tokens"], 15)
-            self.assertEqual(row["usage"]["cache_write_tokens"], 20)
+            self.assertNotIn("usage", row)
             self.assertGreaterEqual(row["tool_calls"][0]["duration_s"], 0.015)
 
 
@@ -450,9 +449,11 @@ class PerRunAggregationTests(unittest.TestCase):
             _write_jsonl(run_dir / "direct" / "calls.jsonl", [
                 {"index": 1, "start_step": 0, "tool": "emit_eef_actions", "targets": [[0, 0, 0, 1, 0, 0, 0, 0]], "executed": [{"row": 0, "step": 1}]},
             ])
-            # Old cache with schema_version=2 must be invalidated by schema_version=3.
+            for row in (run_dir / "agent/rounds.jsonl").read_text().splitlines():
+                _record(run_dir, "main", "agent", json.loads(row)["usage"])
+            # Historic cache and round usage must never override the current log.
             _write_sealed_run(run_dir, usage=None)
-            (run_dir / USAGE_CACHE).write_text(json.dumps({
+            (run_dir / "studio_usage.json").write_text(json.dumps({
                 "schema_version": 2, "requests": 1, "input_tokens": 100, "total_tokens": 110,
             }), encoding="utf-8")
 
@@ -497,37 +498,15 @@ class PerRunAggregationTests(unittest.TestCase):
                     "usage": {"input_tokens": 400, "cached_input_tokens": 50, "cache_write_tokens": 25, "output_tokens": 60, "total_tokens": 470},
                 },
             ])
-            _write_jsonl(run_dir / "roles" / "001_worker" / "agent" / "rounds.jsonl", [
-                {"iteration": 1, "usage": {"input_tokens": 200, "output_tokens": 40, "total_tokens": 240}},
-            ])
-            _write_jsonl(run_dir / "roles" / "002_ctrl" / "direct" / "calls.jsonl", [
-                {"index": 1, "attempts": [
-                    {"attempt": 1, "latency_s": 0.3, "usage": {"input_tokens": 150, "cached_input_tokens": 25, "output_tokens": 30, "total_tokens": 180}},
-                    {"attempt": 2, "latency_s": 0.4, "usage": {"input_tokens": 160, "cached_input_tokens": 25, "output_tokens": 35, "total_tokens": 195}},
-                ]},
-            ])
-            report_dir = run_dir / "roles" / "003_mock"
-            report_dir.mkdir(parents=True)
-            (report_dir / "report.json").write_text(json.dumps({
-                "role": "mock",
-                "usage": {"requests": 1, "input_tokens": 100, "output_tokens": 20, "reasoning_tokens": 5, "total_tokens": 120},
-            }), encoding="utf-8")
-            review_dir = run_dir / "actor_sessions" / "sess1"
-            review_dir.mkdir(parents=True)
-            (review_dir / "00.review-00.json").write_text(json.dumps({
-                "finish_reason": "tool_calls",
-                "elapsed_s": 0.5,
-                "usage": {"input_tokens": 300, "cached_input_tokens": 100, "output_tokens": 50, "reasoning_tokens": 10, "total_tokens": 350},
-            }), encoding="utf-8")
-            obs_dir = run_dir / "obs_toolpackage"
-            obs_dir.mkdir(parents=True)
-            (obs_dir / "targets.json").write_text(json.dumps({
-                "prompt_usage": {
-                    "strategy": "vlm", "model": "vlm-x", "requests": 1, "elapsed_s": 0.25,
-                    "input_tokens": 250, "output_tokens": 45, "total_tokens": 295,
-                },
-                "targets": [],
-            }), encoding="utf-8")
+            _record(run_dir, "main", "agent", {"input_tokens": 400, "cached_input_tokens": 50,
+                    "cache_write_tokens": 25, "output_tokens": 60, "total_tokens": 470}, duration=0.6)
+            _record(run_dir, "worker", "agent", {"input_tokens": 200, "output_tokens": 40}, role_run="001_worker")
+            _record(run_dir, "ctrl", "direct", {"input_tokens": 150, "output_tokens": 30}, role_run="002_ctrl")
+            _record(run_dir, "ctrl", "direct", {"input_tokens": 160, "output_tokens": 35}, role_run="002_ctrl")
+            _record(run_dir, "mock", "agent", {"input_tokens": 100, "output_tokens": 20,
+                    "reasoning_tokens": 5}, role_run="003_mock")
+            _record(run_dir, "reviewer", "reviewer", {"input_tokens": 300, "output_tokens": 50, "reasoning_tokens": 10})
+            _record(run_dir, "obs_prompt", "obs_prompt", {"input_tokens": 250, "output_tokens": 45})
 
             acc = collect_run_accounting(run_dir)
             timing = collect_run_timing(run_dir, started_at=99.5, agent_started_at=100.0, finalize_started_at=103.0, finished_at=103.2)
@@ -537,13 +516,7 @@ class PerRunAggregationTests(unittest.TestCase):
             self.assertEqual(acc["usage"]["reasoning_tokens"], 10 + 5 + 10)  # 10 inferred in round 1 + 5 mock + 10 reviewer
             self.assertEqual(acc["usage"]["total_tokens"], 470 + 240 + 180 + 195 + 120 + 350 + 295)
 
-            _write_sealed_run(
-                run_dir,
-                usage=acc["usage"],
-                timing=timing,
-                usage_by_phase=acc["usage_by_phase"],
-                usage_by_role=acc["usage_by_role"],
-            )
+            _write_sealed_run(run_dir, timing=timing)
             bench = Workbench(runs_root)
             found = bench.find_run("feedbeef")
             self.assertEqual(found["timing"]["llm_s"], timing["llm_s"])
@@ -571,12 +544,13 @@ class PerRunAggregationTests(unittest.TestCase):
         timing = {"startup_s": 0.1, "agent_s": 0.8, "finalize_s": 0.1, "total_s": 1.0, "llm_s": 0.5, "tools_s": 0.3, "queue_wait_s": 0.0, "tools_by_name": {}}
         rec = build_run_result(
             args, agent_result=agent_res, error_msg=None, elapsed_s=1.0, outcome=outcome,
-            usage=usage, usage_by_source={"agent": usage}, usage_by_role={"main": usage},
-            usage_by_phase={"agent": usage}, timing=timing,
+            timing=timing,
         )
-        self.assertEqual(set(rec["usage"]), set(USAGE_KEYS))
-        rr = RunResult(Path("."), rec, 0)
-        self.assertEqual(rr.usage["total_tokens"], 15)
+        self.assertNotIn("usage", rec)
+        with tempfile.TemporaryDirectory() as tmp:
+            _record(Path(tmp), "main", "agent", usage)
+            rr = RunResult(Path(tmp), rec, 0)
+            self.assertEqual(rr.usage["total_tokens"], 15)
         self.assertEqual(rr.timing["llm_s"], 0.5)
 
 
@@ -633,19 +607,22 @@ class DirectPolicyObsVerifierAndSequenceTests(unittest.TestCase):
 
                 def complete(self, messages, tools=None, tool_choice=None):
                     del messages, tools, tool_choice
-                    return SimpleNamespace(
+                    reply = SimpleNamespace(
                         content="", reasoning="", finish_reason="tool_calls", error=None,
                         started_at=1.0, latency_s=0.12,
                         tool_calls=[{"name": "emit_joint_actions", "arguments": {"actions": [[0.01, 0.01, 0.0]], "note": "ok"}}],
                         usage={"input_tokens": 500, "cached_input_tokens": 200, "cache_write_tokens": 40,
                                "output_tokens": 60, "reasoning_tokens": 25, "total_tokens": 560},
                     )
+                    record_run_llm_call({"usage": reply.usage, "started_at_ms": 1000, "duration_ms": 120})
+                    return reply
 
             policy = DirectPolicy(
                 ep, _Model(), integration="calvin", instruction="test", output_dir=Path(tmp),
                 config=DirectConfig(representation="joint_abs", min_horizon=1, max_horizon=2, history_length=1, history_stride=1, max_calls=1),
             )
-            outcome = policy.run()
+            with llm_call_scope(Path(tmp), role="main", phase="direct"):
+                outcome = policy.run()
             self.assertEqual(outcome.usage["cache_write_tokens"], 40)
             self.assertEqual(outcome.usage["uncached_input_tokens"], 260)
             totals, by_source = collect_run_usage(Path(tmp))
@@ -693,7 +670,7 @@ class DirectPolicyObsVerifierAndSequenceTests(unittest.TestCase):
                 run_dir = Path(tmp)
                 pipeline = ObservationPipeline(
                     ObservationPipelineConfig(auto_prompt=cfg, plugins=[]),
-                    archive_dir=run_dir / "obs_toolpackage",
+                    archive_dir=run_dir / "obs_toolpackage", accounting_dir=run_dir,
                     processors=[],
                 )
                 try:
@@ -709,7 +686,7 @@ class DirectPolicyObsVerifierAndSequenceTests(unittest.TestCase):
         skipped = evaluate_verifier(
             "verifier-preset", {}, {}, [], [], max_camera_groups=4, images_per_request=12, native_event_seq=1,
         )
-        self.assertEqual(skipped["usage"], empty_usage())
+        self.assertNotIn("usage", skipped)
         self.assertEqual(skipped["latency_s"], 0.0)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -742,7 +719,9 @@ class DirectPolicyObsVerifierAndSequenceTests(unittest.TestCase):
 
                 def complete(self, messages):
                     del messages
-                    return next(replies)
+                    reply = next(replies)
+                    record_run_llm_call({"usage": reply.usage, "duration_ms": int(1000 * reply.latency_s)})
+                    return reply
 
                 def close(self):
                     return None
@@ -750,10 +729,11 @@ class DirectPolicyObsVerifierAndSequenceTests(unittest.TestCase):
             with patch("evoab.servers.verifier.model.ModelClient", _FakeClient):
                 verdict = evaluate_verifier(
                     "verifier-preset", {"task": "open_drawer"}, {"task_success": True},
-                    [], samples, max_camera_groups=1, images_per_request=1, native_event_seq=10,
+                    [], samples, max_camera_groups=1, images_per_request=1, native_event_seq=10, run_dir=Path(tmp),
                 )
             self.assertAlmostEqual(verdict["latency_s"], 0.8, places=2)
-            self.assertEqual(verdict["usage"]["total_tokens"], 2160)
+            self.assertNotIn("usage", verdict)
+            self.assertEqual(collect_run_accounting(Path(tmp))["usage_by_phase"]["verifier"]["total_tokens"], 2160)
 
         # Multi-episode sequence_summary.json rollup
         with tempfile.TemporaryDirectory() as tmp:
@@ -763,12 +743,14 @@ class DirectPolicyObsVerifierAndSequenceTests(unittest.TestCase):
             exp_root.mkdir()
             ep_idx = 0
 
-            def _fake_call(cmd):
+            def _fake_call(cmd, *, env):
                 del cmd
                 nonlocal ep_idx
                 ep_idx += 1
                 ep_dir = out_root / f"calvin_native_{1000 + ep_idx}_ep{ep_idx}"
                 ep_dir.mkdir()
+                (out_root / f"unrelated_{ep_idx}").mkdir()
+                Path(env["_EVOAB_SEQUENCE_RECEIPT"]).write_text(str(ep_dir))
                 _write_sealed_run(
                     ep_dir,
                     usage=normalize_usage({"input_tokens": 300 * ep_idx, "output_tokens": 50, "total_tokens": 300 * ep_idx + 50}),
@@ -816,6 +798,8 @@ class SessionFinalizeUsageAndTimingTests(unittest.TestCase):
             def fake_run_direct(agent, *, episode, integration, instruction, session_dir):
                 del episode, integration, instruction
                 self.assertEqual(agent.role, "controller")
+                _record(agent.accounting_dir, agent.role, "direct", {"input_tokens": 300, "output_tokens": 40},
+                        role_run=Path(session_dir).name, start=101, duration=0.3)
                 _write_jsonl(Path(session_dir) / "direct" / "calls.jsonl", [
                     {"index": 1, "attempts": [
                         {"attempt": 1, "latency_s": 0.25,
@@ -851,18 +835,20 @@ class SessionFinalizeUsageAndTimingTests(unittest.TestCase):
                      "usage": {"input_tokens": 700, "cached_input_tokens": 100, "cache_write_tokens": 20,
                                "output_tokens": 80, "reasoning_tokens": 20, "total_tokens": 780}},
                 ])
+                _record(assembly.session_dir, "planner", "agent", {"input_tokens": 700, "cache_write_tokens": 20,
+                        "output_tokens": 80}, duration=0.3)
                 role_report = session._run_role("controller", "reach cup")
-                self.assertEqual(role_report["usage"]["total_tokens"], 340)
+                self.assertNotIn("usage", role_report)
                 self.assertIn("timing", role_report)
                 session._agent_result = AgentResult(success=True, message="done", turns_used=1)
                 result = session.finish()
                 assert result is not None
                 self.assertEqual(result.usage["total_tokens"], 1120)
                 self.assertEqual(result.usage["cache_write_tokens"], 20)
-                self.assertEqual(result.record["usage_by_role"]["planner"]["total_tokens"], 780)
-                self.assertEqual(result.record["usage_by_role"]["controller"]["total_tokens"], 340)
-                self.assertEqual(result.record["usage_by_phase"]["agent"]["total_tokens"], 780)
-                self.assertEqual(result.record["usage_by_phase"]["direct"]["total_tokens"], 340)
+                self.assertEqual(collect_run_accounting(assembly.session_dir)["usage_by_role"]["planner"]["total_tokens"], 780)
+                self.assertEqual(collect_run_accounting(assembly.session_dir)["usage_by_role"]["controller"]["total_tokens"], 340)
+                self.assertEqual(collect_run_accounting(assembly.session_dir)["usage_by_phase"]["agent"]["total_tokens"], 780)
+                self.assertEqual(collect_run_accounting(assembly.session_dir)["usage_by_phase"]["direct"]["total_tokens"], 340)
                 self.assertGreaterEqual(result.timing["llm_s"], 0.5)
                 if "get_robot_status" in tool_names:
                     self.assertIn("get_robot_status", result.timing["tools_by_name"])
@@ -882,8 +868,7 @@ class SessionFinalizeUsageAndTimingTests(unittest.TestCase):
             (obs_dir / "targets.json").write_text(json.dumps({
                 "prompt_usage": {"strategy": "rule", **empty_usage()}, "targets": [],
             }), encoding="utf-8")
-            self.assertEqual(collect_usage(run_dir)["total_tokens"], 450)
-            self.assertEqual(collect_usage(run_dir)["requests"], 1)
+            self.assertEqual(collect_usage(run_dir), empty_usage())
 
             _write_jsonl(run_dir / "direct" / "calls.jsonl", [{"index": 1, "attempts": 123}])
             totals, _ = collect_run_usage(run_dir)
@@ -923,14 +908,14 @@ class SessionFinalizeUsageAndTimingTests(unittest.TestCase):
                 strict_dir = Path(tmp2)
                 pipeline = ObservationPipeline(
                     ObservationPipelineConfig(auto_prompt=strict_cfg, plugins=[]),
-                    archive_dir=strict_dir / "obs_toolpackage",
+                    archive_dir=strict_dir / "obs_toolpackage", accounting_dir=strict_dir,
                     processors=[],
                 )
                 try:
                     with self.assertRaises(ValueError):
                         pipeline.ensure_targets("pick_cup", "Pick up the blue cup")
                     self.assertFalse(pipeline.status()["targets_resolved"])
-                    self.assertEqual(pipeline.status()["prompt_usage"]["total_tokens"], 322)
+                    self.assertNotIn("prompt_usage", pipeline.status())
                     totals, _ = collect_run_usage(strict_dir)
                     self.assertEqual(totals["total_tokens"], 322)
                     self.assertEqual(totals["requests"], 1)
