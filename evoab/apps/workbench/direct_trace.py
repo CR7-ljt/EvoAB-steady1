@@ -21,20 +21,6 @@ def is_direct(run_dir: Path) -> bool:
     return (run_dir / "direct" / "policy.json").is_file()
 
 
-def _relative(run_dir: Path, path: str) -> str:
-    """Run-relative path; older records stored absolute paths, possibly from another location."""
-    candidate = Path(path)
-    if not candidate.is_absolute():
-        return path
-    try:
-        return str(candidate.resolve().relative_to(run_dir.resolve()))
-    except ValueError:
-        parts = candidate.parts
-        if "images" in parts:
-            return str(Path(*parts[len(parts) - 1 - parts[::-1].index("images"):]))
-        return path
-
-
 def _attempt_usage(run_dir: Path) -> dict[tuple[int, int], list[dict]]:
     groups = defaultdict(list)
     for row in base._jsonl(run_dir / LLM_CALLS_FILE):
@@ -74,7 +60,7 @@ def build(run_dir: Path) -> dict[str, Any]:
     result = run.result
     monitor = base._read_json(run_dir / "monitor.json") or {}
     frames = [{"step": f["step"], "t": f.get("captured_at"), "proprio": f["proprio"],
-               "images": {name: _relative(run_dir, path) for name, path in f["images"].items()}}
+               "images": f["images"]}
               for f in base._jsonl(root / "frames.jsonl")]
     calls = []
     groups = _attempt_usage(run_dir)
@@ -127,7 +113,7 @@ def call_detail(run_dir: Path, index: int) -> dict[str, Any]:
     for message in request.get("messages", []):
         content = message.get("content")
         if isinstance(content, list):
-            content = [{"type": "image", "path": _relative(run_dir, part["$evoab_image"])} if "$evoab_image" in part
+            content = [{"type": "image", "path": part["$evoab_image"]} if "$evoab_image" in part
                        else part for part in content]
         messages.append({"role": message.get("role"), "content": content})
     return {"index": index, "messages": messages, "tools": request.get("tools"),

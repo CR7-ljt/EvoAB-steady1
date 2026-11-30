@@ -109,14 +109,12 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
     services = common.add_argument_group("Services")
     # EvoAB starts the environment's container itself; connecting to an already running
     # environment service by URL is an internal and developer path, so it is not advertised.
-    services.add_argument("--env-url", "--env_url", dest="env_url", help=argparse.SUPPRESS)
-    services.add_argument("--sam3-url", "--sam3_url", dest="sam3_url",
+    services.add_argument("--env-url", dest="env_url", help=argparse.SUPPRESS)
+    services.add_argument("--sam3-url", dest="sam3_url",
                           help="Address of a running SAM3 service, for recipes that enable scene segmentation")
-    services.add_argument("--action-model-url", "--action_model_url", dest="action_model_url"
-    )
+    services.add_argument("--action-model-url", dest="action_model_url")
     services.add_argument(
         "--obs-pipeline",
-        "--obs_pipeline",
         dest="obs_pipeline",
         metavar="PATH",
         help="Path to an external observation enhancement pipeline YAML/JSON (or EVOAB_OBS_PIPELINE)",
@@ -151,8 +149,6 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
         command.add_argument("--instruction", help="Override the environment's task instruction")
         command.add_argument("--episode-timeout-s", type=_nonnegative, default=timeout,
                              help="Episode wall-clock budget; excludes environment startup; 0 disables")
-        # Kept for scripts; without --env-url EvoAB always starts its own environment.
-        command.add_argument("--deploy", choices=("local",), help=argparse.SUPPRESS)
         add_runtime_arguments(command)
         add_launch_arguments(command, managed=True)
         command.add_argument("--monitor", action="store_true", help="Serve a local live Web console")
@@ -246,8 +242,9 @@ def main(argv=None, *, _supervised=False) -> None:
         return
     if args.command == "run" and not 0 <= args.monitor_port <= 65535:
         parser.error("--monitor-port must be between 0 and 65535")
-    if args.command == "run" and args.deploy is None and not (args.env_url or os.environ.get("EVOAB_ENV_URL")):
-        args.deploy = "local"  # the default: start the prepared environment, run, and stop it
+    if args.command == "run":
+        # Without an environment URL, start the prepared environment, run, and stop it.
+        args.deploy = None if args.env_url or os.environ.get("EVOAB_ENV_URL") else "local"
     if args.command == "deploy":
         from evoab.envs.docker.config import validate_deployment
         try:

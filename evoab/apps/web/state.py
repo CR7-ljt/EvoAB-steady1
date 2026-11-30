@@ -86,9 +86,9 @@ def project(events, snapshots, records, name):
             if cid:
                 c = call(cid, e.get('tool_name', ''), t)
             else:
-                # Legacy records cannot establish identity across concurrent invocations.
+                # A receipt recorded outside a tool call (e.g. an admission failure) has no call identity.
                 c = call(f'result_{i}', e.get('tool_name', ''), t)
-                c['source'] = 'legacy'
+                c['source'] = 'uncorrelated'
             output = e.get('output', {})
             c.update(output=compact(output), success=e.get('success'))
             if isinstance(output, dict):

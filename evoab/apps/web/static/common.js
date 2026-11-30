@@ -28,7 +28,7 @@ export const live = (state) =>
 export const statusLabel = (s) =>
   ({
     finished: "Finished · ungraded",
-    unknown: "Unknown / legacy",
+    unknown: "Unknown",
     stale: "No recent heartbeat",
     acknowledged: "Acknowledged",
     dispatching: "Dispatching",

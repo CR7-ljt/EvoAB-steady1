@@ -495,8 +495,8 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
             arguments = tool.get("arguments") or {}
             key = f"{index}/{ordinal}"
             ids.append(key)
-            # Older native runs have separate provider and executor IDs. Match
-            # each execution once within its iteration, including repeated calls.
+            # Provider call IDs and executor IDs differ. Match each execution
+            # once within its iteration, including repeated calls.
             match = next((eid for eid, e in pending.items() if e["name"] == name
                           and start - 0.05 <= (e.get("queued_at") or e.get("started_at") or 0) <= end + 0.05
                           and (e.get("arguments") or {}) == arguments), None)

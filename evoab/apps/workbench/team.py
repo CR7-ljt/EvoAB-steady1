@@ -18,7 +18,7 @@ class AgentCard(BaseModel):
     model_preset: str | None = Field(default=None, min_length=1)
     instructions: str = Field(default="", max_length=8192)
     tools: list[str]
-    delegate_to: list[int] | None = None  # One-based card numbers; absent on legacy cards.
+    delegate_to: list[int]  # One-based card numbers
 
 
 def team_catalog(integration: str) -> dict[str, list[str]]:
@@ -52,8 +52,6 @@ def team_roles(integration: str, cards: list[dict]) -> dict:
             if subset and group != "jobs":
                 capabilities.append(Capability(id=group, tools=subset))
         numbers = card.delegate_to
-        if numbers is None:
-            numbers = list(range(2, len(agents) + 1)) if index == 0 else []
         if any(n < 2 or n > len(agents) or n == index + 1 for n in numbers):
             raise ValueError(f"Invalid delegation target for Agent {index + 1}")
         targets = [names[n - 1] for n in dict.fromkeys(numbers)]
