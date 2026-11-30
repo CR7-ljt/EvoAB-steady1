@@ -7,7 +7,15 @@ on:
     - cron: '2-57/5 * * * *'
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+  actions: read
+
+env:
+  EVOAB_REVIEWER_ID: ${{ github.repository_owner_id }}
 
 concurrency:
   group: merge-approved-main
@@ -17,23 +25,21 @@ jobs:
   ready:
     if: github.repository == 'Elvin-yk/EvoAB' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
     outputs:
       numbers: ${{ steps.scan.outputs.numbers }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - id: scan
         name: Find approved pull requests targeting main
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          numbers=$(gh api --paginate 'repos/Elvin-yk/EvoAB/pulls?state=open&base=main&per_page=100' \
-            --jq '.[] | select(.draft == false and all(.labels[]; .name != "do-not-merge")) | .number' |
-            while read -r n; do
-              gh pr view "$n" -R "$GITHUB_REPOSITORY" --json number,reviewDecision,mergeable \
-                --jq 'select(.reviewDecision == "APPROVED" and .mergeable == "MERGEABLE") | .number'
-            done | jq -sc '.')
+          numbers=$(python3 .github/scripts/merge_policy.py scan)
           echo "numbers=$numbers" >> "$GITHUB_OUTPUT"
 
   merge:
@@ -42,6 +48,11 @@ jobs:
     runs-on: ubuntu-latest
     environment: evoab-auto-merge
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
       - name: Get an installation token for this repository
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -53,19 +64,16 @@ jobs:
 
       - name: Merge reviewed commits subject to GitHub branch protection
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ steps.app.outputs.token }}
           CANDIDATES: ${{ needs.ready.outputs.numbers }}
         run: |
           set -euo pipefail
           while read -r n; do
-            sha=$(gh pr view "$n" -R "$GITHUB_REPOSITORY" \
-              --json state,baseRefName,isDraft,labels,reviewDecision,mergeStateStatus,headRefOid \
-              --jq 'select(.state == "OPEN" and .baseRefName == "main" and .isDraft == false
-                and all(.labels[]; .name != "do-not-merge")
-                and .reviewDecision == "APPROVED" and .mergeStateStatus == "CLEAN") | .headRefOid')
+            sha=$(python3 .github/scripts/merge_policy.py "$n")
             if [[ -z "$sha" ]]; then
               continue
             fi
-            gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$n/merge" -f sha="$sha" -f merge_method=merge \
+            GH_TOKEN="$MERGE_TOKEN" gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$n/merge" -f sha="$sha" -f merge_method=merge \
               --jq '{merged, sha, message}'
           done < <(jq -r '.[]' <<< "$CANDIDATES")
