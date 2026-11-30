@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 from typing import Any, Iterator
 
-from evoab.records.artifacts.run import read_result_json
+from evoab.records.artifacts.trajectory import TRAJECTORY, read_run_records
+from evoab.records.artifacts.usage import empty_usage
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,11 @@ class RunResult:
     def storage_errors(self) -> dict[str, str]:
         return dict(self.record.get("storage_errors", {}))
 
+    @property
+    def usage(self) -> dict[str, int]:
+        raw = self.record.get("usage")
+        return dict(raw) if isinstance(raw, dict) else empty_usage()
+
 
 @dataclass(frozen=True)
 class RunRecord:
@@ -51,17 +57,21 @@ class RunRecord:
     @classmethod
     def open(cls, directory: str | Path) -> RunRecord:
         path = Path(directory).expanduser().resolve()
-        read_result_json(path / "result.json")
-        return cls(path)
+        record = cls(path)
+        _ = record.result
+        return record
 
     @property
     def result(self) -> dict[str, Any]:
-        return read_result_json(self.session_dir / "result.json")
+        record = read_run_records(self.session_dir).result
+        if record is None:
+            raise FileNotFoundError(f"No finalized run record in {self.session_dir}")
+        return record
 
     def events(self) -> Iterator[dict[str, Any]]:
-        with (self.session_dir / "trajectory.jsonl").open(encoding="utf-8") as stream:
+        with (self.session_dir / TRAJECTORY).open(encoding="utf-8") as stream:
             for line in stream:
-                if line.strip():
+                if line.endswith("\n") and line.strip():
                     yield json.loads(line)
 
     def artifact(self, relative_path: str) -> Path:

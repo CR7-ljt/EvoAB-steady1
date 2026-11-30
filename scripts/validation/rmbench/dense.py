@@ -10,7 +10,7 @@ import time
 
 import numpy as np
 
-from evoab.envs.rmbench.robot import RoboTwinAdapter, native_ee_action
+from .robot import RoboTwinAdapter, native_ee_action
 from evoab.servers.actor.rmbench_profile import (
     ACTION_BINDING, ARMS, CAMERAS, HISTORY_FRAMES, HISTORY_STRIDE, JOINTS, NATIVE_FREQUENCY_HZ,
     PHYSICS_SUBSTEPS, REFERENCE_REVISION, STATE_FIELD,
@@ -42,7 +42,7 @@ def fixture(args):
     snapshot = (inputs / case["initial_state"]).resolve(strict=True)
     if not snapshot.is_relative_to(inputs) or hashlib.sha256(snapshot.read_bytes()).hexdigest() != case["initial_state_sha256"]:
         raise ValueError("The baseline initial observation hash differs from the manifest")
-    return case, snapshot
+    return case, snapshot, data["checkpoint"]["sha256"]
 
 
 def prepare_dense(args):
@@ -57,7 +57,7 @@ def prepare_dense(args):
     revision = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
     if revision != REFERENCE_REVISION:
         raise ValueError(f"The reference simulator requires SimpleMemVLA revision {REFERENCE_REVISION}")
-    case, snapshot = fixture(args)
+    case, snapshot, checkpoint_sha256 = fixture(args)
     simulator = RMBenchSimEnv(args.task, args.task_config, str(root))
     try:
         observation = simulator.reset(args.seed, instruction=case["instruction"])
@@ -74,7 +74,7 @@ def prepare_dense(args):
                     "seed": args.seed, "task_config": args.task_config, "instruction_type": "seen",
                     "embodiment": "aloha-agilex", "initial_state_sha256": case["initial_state_sha256"],
                     "initial_joint_state_matches": True, "initial_rgb_matches": checks,
-                    "mixed_control": args.mixed_control}
+                    "mixed_control": args.mixed_control, "checkpoint_sha256": checkpoint_sha256}
         return DenseRMBenchAdapter(simulator, observation, episode_id=args.run_id,
                                    instruction=case["instruction"], metadata=metadata, mixed_control=args.mixed_control)
     except BaseException:

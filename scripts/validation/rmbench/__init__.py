@@ -1,4 +1,4 @@
-"""RMBench memory-dependent simulation with shared motion tools."""
+"""External RMBench policy-validation fixture for a prepared simulator."""
 
 def get_integration_spec():
     from evoab.envs.simulation import build_simulation_spec

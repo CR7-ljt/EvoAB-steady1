@@ -106,7 +106,8 @@ class RecordingHook(AgentHook):
             "tool_events": context.tool_events, "stop_reason": context.stop_reason, "error": context.error,
             "usage": None if usage is None else {"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
                                                  "total_tokens": usage.total_tokens,
-                                                 "cached_input_tokens": usage.cache_read_tokens},
+                                                 "cached_input_tokens": usage.cache_read_tokens,
+                                                 "reasoning_tokens": int(getattr(usage, "reasoning_tokens", 0) or 0)},
         }
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")

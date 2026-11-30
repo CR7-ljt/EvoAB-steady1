@@ -2,12 +2,71 @@
 
 ## Unreleased
 
+- The SimpleMemVLA actor can serve the RMBench policy profile. The source
+  checkout includes its pinned reference simulator and baseline recorder in
+  `scripts/validation/` for external policy validation. Managed benchmark
+  discovery continues to use the published simulator catalog.
+
+- Move review and merge automation for all changes to CodeRabbit Automatic
+  Approvals and Triage. Replace the two-approval rule with one approval for
+  the current revision and retire the EvoAB merge App workflow. The package
+  build and four installation checks remain required.
+
+- Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
+  an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
+
+- Automatic per-run token usage accounting: runs now record normalized `usage`
+  (`requests`, `input_tokens`, `cached_input_tokens`, `output_tokens`,
+  `reasoning_tokens`, `total_tokens`) and per-source `usage_by_source` in
+  `trajectory.jsonl` (`run_summary`) and `RunResult.usage`, covering built-in
+  agent rounds, Direct action inferences, delegated roles, VLA chunk reviews,
+  and Observation ToolPackage VLM auto-prompting. Model-backed session
+  verification records its batch token usage in `verification_completed`.
+  `evoab runs list|show`, `evoab usage`, and Studio now report native agent
+  and mixed-mode runs accurately instead of zero.
+
+- R1 Lite hardware workspace bounds are optional per arm. Keep a configured
+  arm's section to enforce its existing XYZ limits. Remove its entire
+  `[workspace.left]` or `[workspace.right]` section to omit that limit.
+
+- R1 Lite simulation and configured hardware sessions expose the read-only
+  `check_move_feasibility` tool. To enable it on hardware, add the calibrated
+  URDF and SDK frame links under `[kinematics]` in the hardware TOML and restart
+  the service. The pose path protocol now takes the measured `start` state in
+  place of `expected_state_version`. Upgrade the EvoAB client and the prepared
+  environment service together.
+
+- Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
+  The environment has no `pip`; install into it with `uv pip`.
+
 - Session verification can call a hosted multimodal model API through an EvoAB
   preset for evidence-based verdicts and failure diagnosis.
 
 - Add an opt-in HTTP verifier stub for Session runs. The trajectory records
   sampled camera paths, and the worker writes a placeholder verdict to
   `result.json` before acknowledging completion.
+
+### Benchmarks by name, images as their own commands
+
+`--integration` becomes `--benchmark` everywhere (`run`, `deploy env`, `doctor`,
+`methods`, `runs launch`), and the SDK's `SessionConfig`, `ImageConfig` and
+`DeploymentConfig` take `benchmark=` (`integration_options` is now
+`benchmark_options`). `--runtime-profile` is removed: a task ID carries its
+suite (`--task libero_spatial/pick_up_...`, as `evoab benchmarks tasks` lists
+it), and a custom benchmark is named directly (`--benchmark NAME`). `evoab setup`
+is replaced by `evoab images pull | check | list | rm`; `pull` no longer
+downloads LIBERO-PRO's preview videos (`evoab benchmarks previews libero_pro`)
+and `check` is the former `--check-launch`. The SDK's `setup(SetupConfig(...))`
+is `pull_image(ImageConfig(...))`. Pulled images and records stay valid.
+`evoab benchmarks tasks BENCHMARK` first shows the benchmark's suites (task
+counts, step limits and what each tests, declared by the benchmark through
+`IntegrationSpec.suites`); `--suite NAME` and `--all` list task IDs.
+`evoab benchmarks list` shows each benchmark's task and suite count.
+
+**Migration:** `evoab setup --integration X [--runtime-profile S]` →
+`evoab images pull X`; `evoab run --integration X --runtime-profile S --task T` →
+`evoab run --benchmark X --task S/T`; custom: `--integration custom
+--runtime-profile NAME` → `--benchmark NAME`.
 
 ### Only benchmarks with published images
 

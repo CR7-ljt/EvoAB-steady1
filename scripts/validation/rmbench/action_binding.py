@@ -35,6 +35,8 @@ class RMBenchBinding(NativePolicyBinding):
         super().__init__(description, actor_info)
         if description.environment.metadata.get("camera_history_stride") != HISTORY_STRIDE:
             raise ValueError("RMBench requires the native head camera history cadence")
+        if actor_info.checkpoint_sha256 != description.metadata["checkpoint_sha256"]:
+            raise ValueError("RMBench actor weights must match the selected baseline manifest")
         self.required_instruction = description.task
 
     def validate_scope(self, active_groups, constraints):

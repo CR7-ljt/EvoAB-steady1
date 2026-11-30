@@ -30,7 +30,7 @@ from evoab.tools.toolkit import ToolOutput
 INTEGRATIONS = ("libero", "libero_pro", "calvin")
 HYBRID = ("calvin", "libero", "libero_pro")
 BASE_TOOLS = {"list_skills", "read_skill", "view_env_state", "capture_scene",
-              "locate", "move", "grasp", "release", "hold", "finish"}
+              "locate", "move", "finish"}
 JOBS = set(TOOL_GROUPS["@jobs"])
 
 
@@ -95,7 +95,7 @@ def config(integration="libero", profile="direct", *, recipe=None, overrides=Non
             recipe_overrides[path] = settings.pop(name)
     if skill_writing:
         recipe_overrides["roles.main.capabilities.skills.options"] = {"write": True}
-    return SessionConfig(integration=integration, env_url="http://environment.invalid", integration_options=options,
+    return SessionConfig(benchmark=integration, env_url="http://environment.invalid", benchmark_options=options,
                          recipe=recipe or PROFILE_METHODS.get(profile, profile),
                          recipe_overrides=recipe_overrides, **settings)
 
@@ -125,7 +125,7 @@ def assembled(configuration, directory, *, command="run", binding_error=False, c
     with ExitStack() as stack:
         stack.enter_context(patch("evoab.envs.prepared_episode.EnvironmentClient",
                                   return_value=environment))
-        stack.enter_context(patch("evoab.tools.gripper.provider.GripperTools.hold",
+        stack.enter_context(patch("evoab.tools.gripper.provider.GripperTools.move",
                                   return_value=ToolOutput(extra={"held": True})))
         actor_mock = stack.enter_context(patch("evoab.envs.hybrid.ActorClient",
                                               side_effect=actor))
@@ -218,7 +218,7 @@ class CompositionChecks(unittest.TestCase):
                                 self.assertEqual(bridge.get_tool_schemas(), assembly.executor.get_tool_schemas())
                                 bridge.close()
                                 # Keep actual gripper policies and scheduling; replace only physical work.
-                                result = assembly.executor.call("hold", {"steps": 1})
+                                result = assembly.executor.call("move", {"steps": 1})
                                 if mode == "immediate":
                                     self.assertEqual(result.status, "completed")
                                     self.assertTrue(result.output.success)
@@ -237,7 +237,7 @@ class CompositionChecks(unittest.TestCase):
         for missing in ("action_model_url", "action_model_checkpoint_sha256"):
             cfg = config(profile="hybrid")
             changes = {missing: None} if missing == "action_model_url" else {
-                "integration_options": {**cfg.integration_options, missing: None}}
+                "benchmark_options": {**cfg.benchmark_options, missing: None}}
             with self.assertRaisesRegex(ValueError, "Hybrid requires"):
                 cfg.model_copy(update=changes).resolve()
         read_only = config(overrides={"roles.main.capabilities.skills.tools": ["read_skill"]})
@@ -263,8 +263,8 @@ class CompositionChecks(unittest.TestCase):
             "    return str(robot.view_env_state(cameras=['missing']))\n"
             "@tool\n"
             "def settle(robot, steps: int) -> dict:\n"
-            "    \"\"\"Hold the arm for some steps through the physical hold tool.\"\"\"\n"
-            "    return {'held': robot.hold(steps=steps)['success']}\n")
+            "    \"\"\"Hold the arm for some steps through the move tool.\"\"\"\n"
+            "    return {'held': robot.move(steps=steps)['success']}\n")
         capabilities = [{"id": "scene"}, {"id": "gripper"}, {"id": "episode"},
                         {"id": "user_tools", "options": {"file": str(file)}}]
         cfg = config(tool_return_mode="immediate", overrides={"roles.main.capabilities": capabilities})
@@ -306,13 +306,13 @@ class CompositionChecks(unittest.TestCase):
         for integration in INTEGRATIONS:
             spec = load_integration(integration).get_integration_spec()
             parser = build_parser(spec)
-            argv = ["run", "--integration", integration, "--model", "fixture",
+            argv = ["run", "--benchmark", integration, "--model", "fixture",
                     "--task", "validation-task", "--env-url", "http://fixture.invalid",
                     "--recipe", str(EXAMPLES / "clean.yaml"), "--set", "roles.main.max_turns=7"]
             args = resolve_settings(parser.parse_args(argv), spec, agent_enabled=False)
             self.assertEqual((args.recipe_id, args.tool_style, args.tool_return_mode), ("clean", "compact", "immediate"))
             self.assertEqual(args.max_turns, 7)
-            self.assertEqual(args.selected_tools, ("move", "hold", "capture_scene", "finish"))
+            self.assertEqual(args.selected_tools, ("move", "capture_scene", "finish"))
         self.assertFalse({"isaacsim", "mujoco", "torch"} & set(sys.modules))
 
     def test_observation_and_skill_writing_remain_optional(self):
@@ -357,6 +357,57 @@ class CompositionChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate tool module"):
             validate_modules((spec.tool_modules[0], spec.tool_modules[0]))
 
+    def test_benchmark_selection(self):
+        """--benchmark names the benchmark; a task ID carries its suite; custom benchmarks by name."""
+        from evoab.envs import apply_benchmark, resolve_benchmark
+        args = SimpleNamespace(benchmark="libero", task="libero_spatial/pick_up_the_bowl")
+        apply_benchmark(args)
+        self.assertEqual((args.integration, args.runtime_profile, args.task),
+                         ("libero", "libero_spatial", "pick_up_the_bowl"))
+        args = SimpleNamespace(benchmark="calvin", task="open_drawer")
+        apply_benchmark(args)
+        self.assertEqual((args.integration, args.runtime_profile, args.task), ("calvin", None, "open_drawer"))
+        args = SimpleNamespace(benchmark="libero", task=None)  # images pull: one image for every suite
+        apply_benchmark(args)
+        self.assertIsNone(args.runtime_profile)
+        for name, message in (("custom", "Name the custom benchmark itself"), ("gripper", "Unknown benchmark"),
+                              ("no_such_bench", "Unknown benchmark")):
+            with self.assertRaisesRegex(ValueError, message):
+                resolve_benchmark(name)
+        with tempfile.TemporaryDirectory() as config, patch.dict("os.environ", {"EVOAB_CONFIG_DIR": config}):
+            (Path(config) / "benchmarks").mkdir()
+            (Path(config) / "benchmarks" / "my_bench.toml").write_text("", encoding="utf-8")
+            self.assertEqual(resolve_benchmark("my_bench"), ("custom", "my_bench"))
+            args = SimpleNamespace(benchmark="my_bench", task="reach")
+            apply_benchmark(args)
+            self.assertEqual((args.integration, args.runtime_profile, args.task), ("custom", "my_bench", "reach"))
+        from evoab.cli import build_parser
+        parser = build_parser()
+        with self.assertRaises(SystemExit), patch("sys.stderr"):
+            parser.parse_args(["setup", "--integration", "libero"])
+        from evoab.apps.workbench.images import build_parser as images_parser
+        self.assertEqual(images_parser().parse_args(["pull", "libero"]).benchmark, "libero")
+
+    def test_suite_overview(self):
+        """Suites come from task IDs; declared suites order and describe them; flat benchmarks have none."""
+        from evoab.apps.workbench.benchmarks import suite_overview
+        tasks = [{"task": f"{suite}/t{i}", "max_steps": steps} for suite, steps, count in
+                 (("libero_goal", 300, 2), ("libero_spatial", 220, 3), ("custom_extra", None, 1))
+                 for i in range(count)]
+        rows = suite_overview("libero", tasks)
+        self.assertEqual([(r["suite"], r["tasks"]) for r in rows],
+                         [("libero_spatial", 3), ("libero_goal", 2), ("custom_extra", 1)])
+        self.assertTrue(rows[0]["summary"] and rows[0]["max_steps"] == [220])
+        self.assertEqual((rows[2]["summary"], rows[2]["max_steps"]), ("", []))  # undeclared, still listed
+        self.assertEqual(suite_overview("calvin", [{"task": "open_drawer"}]), [])
+        self.assertEqual(suite_overview("no_such_benchmark", [{"task": "a/b"}])[0]["summary"], "")
+        from evoab.envs import load_integration
+        for name in ("libero", "libero_pro"):  # every declared suite is one the image recipe admits
+            from importlib import import_module
+            admitted = import_module(f"evoab.envs.{name}.server")
+            admitted = getattr(admitted, "SUITE_BUDGETS", None) or admitted.SUITES
+            self.assertEqual({s.name for s in load_integration(name).get_integration_spec().suites}, set(admitted))
+
     def test_act_combinations(self):
         """tools, code and action combine in one session: one chunk tool, both prompts, never partial chunks."""
         chunk = "emit_eef_actions"
@@ -380,13 +431,13 @@ class CompositionChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "require action in act"):
             config(overrides={"roles.main.action": {"horizon": [1, 4]}}).resolve()
 
-    def test_clean_method_is_the_compact_four_tool_contract(self):
+    def test_clean_method_is_the_compact_three_tool_contract(self):
         observation = patch("evoab.envs.prepared_episode.Episode.observation", return_value={})
         images = patch("evoab.tools.scene.perception.snapshot_images", return_value=[])
         metadata = patch("evoab.tools.scene.perception.snapshot_metadata", return_value={"snapshot_id": "fixture"})
         with observation, images, metadata, \
                 assembled(config(profile="clean"), self.directory, calibrated=False) as (assembly, *_):
-            self.assertEqual(surface(assembly), {"move", "hold", "capture_scene", "finish"})
+            self.assertEqual(surface(assembly), {"move", "capture_scene", "finish"})
             prompt = assembly.build_prompt("Fixture").flatten()
             self.assertIn("Clean result format", prompt)
             self.assertTrue((self.directory / "initial_observation.json").is_file())

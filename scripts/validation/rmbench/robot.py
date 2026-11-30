@@ -74,7 +74,8 @@ class RoboTwinAdapter:
         self.description = EnvironmentDescription(
             arms=[ArmDescription(name=name, control_frame="world", rotation_radius_m=.15,
                 grasp_site_description="Native gripper TCP centre, local X approach axis; normalized scalar opening.") for name in ARMS],
-            cameras=[CameraDescription(name=name, has_depth=depth_enabled) for name in self.camera_names],
+            cameras=[CameraDescription(name=name, role="wrist" if name in CAMERAS[1:] else "scene",
+                                       has_depth=depth_enabled) for name in self.camera_names],
             control_frequency_hz=30.0, max_episode_steps=int(env.step_lim),
             metadata={"image_recording_stride": image_recording_stride(30),
                       "control_constraints": "Both arms receive coordinated absolute TCP poses and scalar openings.",

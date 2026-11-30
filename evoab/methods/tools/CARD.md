@@ -1,8 +1,8 @@
 # Tools
 
-One agent in a persistent session observes the scene, calls tools (move, grasp,
-release, hold, locate, capture, a policy through `actor_act`, your `@tool`
-functions) and decides from their feedback. Background tool returns let
+One agent in a persistent session observes the scene, calls tools (`move` for
+motion and gripper operations, locate, capture, a policy through `actor_act`,
+your `@tool` functions) and decides from their feedback. Background tool returns let
 reasoning overlap motion.
 
 | | |
@@ -15,7 +15,7 @@ reasoning overlap motion.
 
 - RGB-only: `--set inputs.depth=false`
 - With a VLA policy as a tool: add `hybrid` to the capabilities (see `examples/recipes/policy.yaml`)
-- Four tools, compact results: `examples/recipes/clean.yaml`
+- Three tools, compact results: `examples/recipes/clean.yaml`
 - Tools and action chunks in one session: `--set 'roles.main.act=[tools,action]'`
 
 ## Results

@@ -17,9 +17,16 @@ from evoab.envs.protocol.contracts import (
     CaptureRequest,
     EpisodeInfo,
     FinishRequest,
+    HOLD_CURRENT_POSE,
+    LIVE_ROBOT_STATE,
+    POSE_PATH_IK,
+    PosePathCheckReply,
+    PosePathCheckRequest,
+    PosePathFailure,
     PreviewRequest,
     RequestIdentity,
     RequestRejected,
+    StateMeasurement,
     StepRequest,
 )
 from evoab.envs.protocol.primitive import PrimitiveExecutor
@@ -48,6 +55,17 @@ class EnvironmentService:
     def __init__(self, backend: EnvironmentBackend, info: EpisodeInfo, artifacts, snapshots=None):
         self.backend, self.artifacts = backend, artifacts
         self._info = info.model_copy(deep=True)
+        if "pose" in self._info.capabilities and HOLD_CURRENT_POSE not in self._info.capabilities:
+            self._info.capabilities.append(HOLD_CURRENT_POSE)
+        self._measure_state: Callable[[], StateMeasurement] | None = getattr(backend, "measure_state", None)
+        if self._measure_state is not None and LIVE_ROBOT_STATE not in self._info.capabilities:
+            self._info.capabilities.append(LIVE_ROBOT_STATE)
+        self._check_pose_path: Callable[[PosePathCheckRequest], PosePathFailure | None] | None = (
+            getattr(backend, "check_pose_path", None)
+        )
+        if (self._check_pose_path is not None and self._measure_state is not None
+                and POSE_PATH_IK not in self._info.capabilities):
+            self._info.capabilities.append(POSE_PATH_IK)
         # Publish integration-owned static resources before any host exposes episode info.
         # This also covers prepared/batched hosts that do not use the standalone server.
         metadata = self._info.environment.metadata
@@ -78,6 +96,7 @@ class EnvironmentService:
         self._outcome: dict | None = None
         self._closed = False
         self._last_published_step = -1
+        self._last_action_snapshot_step = 0
         self._image_stride = metadata.get("image_recording_stride")
         self._action_snapshot_interval = metadata.get("action_snapshot_interval_steps", 1)
         if type(self._action_snapshot_interval) is not int or self._action_snapshot_interval < 1:
@@ -96,7 +115,9 @@ class EnvironmentService:
     def initialize(self) -> dict:
         """Publish the state prepared by the host; connecting clients never reset it."""
         with self._motion_lock:
-            return self._capture(record=True, sample=True)
+            initial = self._capture(record=True, sample=True)
+            self._last_action_snapshot_step = self._last_published_step
+            return initial
 
     def info(self) -> EpisodeInfo:
         with self._state_lock:
@@ -116,11 +137,43 @@ class EnvironmentService:
     def record(self, index: int = -1) -> dict:
         return self.snapshots.record(index)
 
+    def measure_state(self) -> StateMeasurement:
+        """Read live measurements without creating a snapshot or action receipt."""
+        if self._measure_state is None:
+            raise ServiceError("unsupported_capability", "Live robot state is unavailable", status=404)
+        with self._motion_lock:
+            if self._closed:
+                raise ServiceError("episode_closed", "The episode is closed")
+            try:
+                return self._measure_state()
+            except (OSError, RuntimeError, ValueError) as error:
+                raise ServiceError("state_unavailable", f"Could not measure robot state: {error}",
+                                   status=503) from error
+
     def request_status(self, request_id: str) -> dict:
         with self._state_lock:
             if request_id not in self._requests:
                 raise KeyError(request_id)
             return dict(self._requests[request_id])
+
+    def check_pose_path(self, request: PosePathCheckRequest) -> PosePathCheckReply:
+        """Solve under the episode lock without allocating an execution receipt."""
+        if self._check_pose_path is None:
+            raise ServiceError("unsupported_capability", "Pose path IK is unavailable", status=404)
+        with self._motion_lock:
+            if self._closed:
+                raise ServiceError("episode_closed", "The episode is closed")
+            state = self.backend.read_state()
+            if state.state_version != request.start.state.state_version:
+                raise ServiceError("stale_state", "Pose path start state is stale")
+            if state.ended:
+                raise ServiceError("episode_closed", "The episode has ended")
+            failure = self._check_pose_path(request)
+            return PosePathCheckReply(
+                state_version=state.state_version,
+                solved_waypoints=len(request.waypoints) if failure is None else failure.waypoint_index,
+                failure=failure,
+            )
 
     def outcome(self) -> dict:
         with self._state_lock:
@@ -269,8 +322,9 @@ class EnvironmentService:
             publication_error = None
             try:
                 if (self._action_snapshot_interval == 1 or after.ended
-                        or after.native_steps - self._last_published_step >= self._action_snapshot_interval):
+                        or after.native_steps - self._last_action_snapshot_step >= self._action_snapshot_interval):
                     snapshot = self._capture(record=True, sample=True)
+                    self._last_action_snapshot_step = after.native_steps
             except Exception as error:  # noqa: BLE001 - preserve the physical receipt if publication fails.
                 publication_error = f"{type(error).__name__}: {error}"
             trace, archive_error = self._archive({

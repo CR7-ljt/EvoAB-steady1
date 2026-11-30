@@ -219,6 +219,10 @@ class Workbench:
     def tasks(self, integration: str, profile: str = "default") -> list[dict[str, Any]]:
         return benchmarks.tasks_for(integration, profile)
 
+    def suites(self, integration: str, profile: str = "default") -> list[dict[str, Any]]:
+        """The benchmark's suites with task counts; [] for a benchmark without suites."""
+        return benchmarks.suite_overview(integration, self.tasks(integration, profile))
+
     def demo(self, integration: str, profile: str, task: str) -> Path:
         for runtime in benchmarks.prepared_runtimes():
             if runtime.integration == integration and runtime.profile == profile:

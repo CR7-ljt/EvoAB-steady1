@@ -1,7 +1,7 @@
 """Keep RMBench's native memory transitions and third-view observation intact."""
 import numpy as np
 
-from evoab.envs.rmbench.robot import CAMERAS, RoboTwinAdapter
+from .robot import CAMERAS, RoboTwinAdapter
 
 
 class RMBenchAdapter(RoboTwinAdapter):

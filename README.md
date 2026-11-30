@@ -50,20 +50,22 @@ flowchart LR
 
 ## Quickstart
 
-Linux, Python 3.11, Docker and an NVIDIA GPU with the NVIDIA Container Toolkit.
+Linux, [uv](https://docs.astral.sh/uv/), Docker and an NVIDIA GPU with the NVIDIA Container Toolkit.
 
 ```bash
 git clone https://github.com/Elvin-yk/EvoAB.git && cd EvoAB
-python3.11 -m venv .venv && source .venv/bin/activate
-pip install -e '.[agent]'
+uv venv -p 3.11 && source .venv/bin/activate          # uv fetches Python 3.11 if missing
+uv pip install -e '.[agent]'
 
 export MY_API_KEY=...                                  # any OpenAI-compatible endpoint
 evoab models add-provider "My API" --base-url https://host/v1 --key-env MY_API_KEY
 evoab models add-preset my-model --provider my_api --model MODEL_ID
 
-evoab setup --integration libero --runtime-profile libero_spatial   # pulls AllenAI's LIBERO image once
-evoab run --integration libero --runtime-profile libero_spatial --recipe tools --model my-model \
-  --task pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate --output-dir ./runs
+evoab images pull libero                              # AllenAI's LIBERO image + EvoAB's dependencies, once
+evoab benchmarks tasks libero                         # 5 suites, 130 tasks: what each suite tests
+evoab benchmarks tasks libero --suite libero_spatial  # its 10 task IDs (SUITE/TASK)
+evoab run --benchmark libero --recipe tools --model my-model --output-dir ./runs \
+  --task libero_spatial/pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate
 evoab replay ./runs                                    # step through what the agent saw, did and spent
 ```
 
@@ -74,7 +76,7 @@ Or paste this into a coding agent on the target machine:
 
 | Command | What it does |
 |---|---|
-| `evoab run --integration calvin --task open_drawer --recipe tools --model my-model` | One agent calls robot tools on a CALVIN task |
+| `evoab run --benchmark calvin --task open_drawer --recipe tools --model my-model` | One agent calls robot tools on a CALVIN task |
 | `… --recipe code` | The agent writes and runs Python programs against the robot API |
 | `… --recipe action` | The model emits action chunks itself, as in Astranomy's Direct form |
 | `… --set 'roles.main.act=[tools,code,action]'` | One agent that may call a tool, run a program or emit a chunk at each step |
@@ -97,7 +99,7 @@ line by line, and `CARD.md`), and a recipe can enable any combination:
 Everything else is a recipe option over these three: a VLA policy as a tool
 ([`policy.yaml`](examples/recipes/policy.yaml)), programs kept across episodes
 as in RAX ([`code_iterate.yaml`](examples/recipes/code_iterate.yaml)), a
-four-tool baseline ([`clean.yaml`](examples/recipes/clean.yaml)), all three ways
+three-tool baseline ([`clean.yaml`](examples/recipes/clean.yaml)), all three ways
 in one session ([`all.yaml`](examples/recipes/all.yaml)), or several roles that
 delegate to each other. More reproductions are on the
 [method roadmap](https://github.com/Elvin-yk/EvoAB/issues/34).
@@ -125,10 +127,10 @@ Preparing each environment: [benchmarks](docs/benchmarks.md).
 Work is posted as issues on the [task board](https://github.com/Elvin-yk/EvoAB/issues/11);
 anyone can claim one. Decisions are collected in
 [#42](https://github.com/Elvin-yk/EvoAB/issues/42). Read [AGENTS.md](AGENTS.md),
-develop with `pip install -e '.[dev,agent]'`, and open pull requests against
+develop with `uv pip install -e '.[dev,agent]'`, and open pull requests against
 `main` that link their issue.
 
 ## License
 
 MIT. Third-party code, assets and models keep their own licenses; each
-integration's `SOURCE.md` records its provenance.
+benchmark package's `SOURCE.md` records its provenance.

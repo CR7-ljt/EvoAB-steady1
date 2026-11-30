@@ -181,6 +181,7 @@ def _usage(usage) -> dict[str, Any]:
         return {}
     return {"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
             "total_tokens": usage.total_tokens, "cached_input_tokens": usage.cache_read_tokens,
+            "reasoning_tokens": int(getattr(usage, "reasoning_tokens", 0) or 0),
             "estimated": usage.estimated_tokens > 0}
 
 

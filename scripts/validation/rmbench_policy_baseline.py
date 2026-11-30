@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from uuid import uuid4
 from unittest.mock import patch
 
 
@@ -32,6 +33,10 @@ def select_cases(evaluator, args, tasks, seed_pool, terminal_outcomes, record_di
 
     evaluator.torch.manual_seed(0)
     np.random.seed(0)
+    from evoab.servers.actor.rmbench_profile import checkpoint_digest
+    checkpoint = Path(args.pretrained_checkpoint).expanduser().resolve(strict=True)
+    args.pretrained_checkpoint = str(checkpoint)
+    weights = {"name": checkpoint.name, "sha256": checkpoint_digest(checkpoint)}
     policy = evaluator.build_policy(args)
     pool = evaluator.InProcSimPool(
         num_envs=1, repo_root=evaluator.VENDORED_SIM_DIR, task_config=args.task_config,
@@ -71,7 +76,7 @@ def select_cases(evaluator, args, tasks, seed_pool, terminal_outcomes, record_di
     source = Path(evaluator.__file__).resolve().parents[1]
     revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     (record_dir / "manifest.json").write_text(json.dumps({
-        "benchmark_revision": revision, "task_config": args.task_config,
+        "checkpoint": weights, "benchmark_revision": revision, "task_config": args.task_config,
         "instruction_type": args.instruction_type, "snapshot_directory": ".", "selected": selected,
     }, indent=2) + "\n", encoding="utf-8")
     return {
@@ -142,7 +147,7 @@ def main():
             if case["reset_ok"]:
                 directory = record_dir / spec["task"]
                 directory.mkdir(exist_ok=True)
-                filename = f"initial-{spec['seed']}-{case['seed']}-{index}.npz"
+                filename = f"initial-{spec['seed']}-{case['seed']}-{index}-{uuid4().hex}.npz"
                 snapshot = directory / filename
                 with snapshot.open("xb") as output:
                     np.savez_compressed(output, state=np.asarray(result["state"]), **result["frame"])

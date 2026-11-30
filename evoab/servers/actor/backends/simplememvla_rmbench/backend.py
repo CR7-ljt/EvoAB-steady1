@@ -14,7 +14,7 @@ from evoab.servers.actor.contracts import ActorInfo, NumericChunk
 from evoab.servers.actor.images import decode_image
 from evoab.servers.actor.rmbench_profile import (
     ACTION_HORIZON, CAMERAS, HISTORY_FRAMES, HISTORY_STRIDE, IMAGE_KEYS, JOINTS, NATIVE_FREQUENCY_HZ, REFERENCE_REVISION,
-    actor_profile,
+    actor_profile, checkpoint_digest,
 )
 
 from .config import SimpleMemVLARMBenchConfig
@@ -35,11 +35,7 @@ class SimpleMemVLARMBenchBackend:
         if revision != REFERENCE_REVISION:
             raise ValueError(f"SimpleMemVLA must be at {REFERENCE_REVISION}, found {revision}")
         checkpoint = config.checkpoint.expanduser().resolve(strict=True)
-        weight_digest = hashlib.sha256()
-        with (checkpoint / "model.safetensors").open("rb") as weights:
-            for block in iter(lambda: weights.read(8 * 1024 * 1024), b""):
-                weight_digest.update(block)
-        if weight_digest.hexdigest() != config.checkpoint_sha256:
+        if checkpoint_digest(checkpoint) != config.checkpoint_sha256:
             raise ValueError("SimpleMemVLA checkpoint SHA-256 differs from the configured identity")
 
         sys.path.insert(0, str(root))
@@ -82,13 +78,25 @@ class SimpleMemVLARMBenchBackend:
     def observe(state, observation):
         history = observation.history[CAMERAS[0]]
         ticks = [frame.state_version for frame in history]
-        if (ticks[-1] < state.last_step or any(tick % HISTORY_STRIDE for tick in ticks)
+        if (not ticks or ticks[-1] < state.last_step or any(tick % HISTORY_STRIDE for tick in ticks)
                 or any(right - left != HISTORY_STRIDE for left, right in zip(ticks, ticks[1:]))):
             raise ValueError("RMBench observations must follow the native history cadence")
         new_frames = [frame for frame in history if frame.state_version > state.last_step]
-        if state.last_step >= 0 and new_frames and new_frames[0].state_version != state.last_step + HISTORY_STRIDE:
-            raise ValueError("RMBench actor session has a gap in its native camera history")
         wrists = {key: decode_image(observation.images[camera]) for camera, key in zip(CAMERAS[1:], IMAGE_KEYS[1:])}
+        if new_frames:
+            # Preserve the reference policy's absolute frame clock after other tools move.
+            # A complete real window replaces every placeholder before the next prediction.
+            first = new_frames[0]
+            expected = state.last_step + HISTORY_STRIDE if state.last_step >= 0 else 0
+            gap = first.state_version - expected
+            if gap > 0:
+                if len(new_frames) != HISTORY_FRAMES:
+                    raise ValueError("RMBench actor history is missing samples inside the policy window")
+                # This pinned policy uses this counter for absolute video timestamps.
+                # Discard its old image and prompt caches before installing the full window.
+                state.buffer.reset()
+                state.buffer._frames_seen = dict.fromkeys(IMAGE_KEYS, first.state_version)
+                state.latest_frames = None
         for frame in new_frames:
             if state.latest_frames is not None:
                 # The reference policy reads only sampled head ticks and the latest wrists.

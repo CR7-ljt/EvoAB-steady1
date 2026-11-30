@@ -1,5 +1,8 @@
 """RMBench ALOHA-AgileX native policy contract."""
 
+import hashlib
+from pathlib import Path
+
 from evoab.servers.actor.contracts import ActorField, ActorProfile, HistoryRequirement
 
 REFERENCE_REVISION = "453d6ec293e63318bbc2bce545d0b9256ab1bc51"
@@ -15,6 +18,15 @@ PHYSICS_SUBSTEPS = 15
 NATIVE_FREQUENCY_HZ = 250 / PHYSICS_SUBSTEPS
 HISTORY_STRIDE = 8
 HISTORY_FRAMES = 120
+
+
+def checkpoint_digest(checkpoint: Path) -> str:
+    """Hash the reference policy weights without loading them into memory."""
+    digest = hashlib.sha256()
+    with (checkpoint / "model.safetensors").open("rb") as weights:
+        for block in iter(lambda: weights.read(8 * 1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def actor_profile() -> ActorProfile:
