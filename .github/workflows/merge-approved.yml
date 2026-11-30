@@ -4,7 +4,7 @@ on:
     workflows: [Package checks and manual release]
     types: [completed]
   schedule:
-    - cron: '7,17,27,37,47,57 * * * *'
+    - cron: '2-57/5 * * * *'
   workflow_dispatch:
 
 permissions: {}
