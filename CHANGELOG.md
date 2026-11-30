@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Move review and merge automation for all changes to CodeRabbit Automatic
+  Approvals and Triage. Replace the two-approval rule with one approval for
+  the current revision and retire the EvoAB merge App workflow. The package
+  build and four installation checks remain required.
+
+- Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
+  an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
+
 - R1 Lite simulation and hardware feasibility checks now clamp each arm joint's
   IK seed angle to its model limits before testing for convergence.
 
