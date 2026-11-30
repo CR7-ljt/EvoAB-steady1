@@ -14,7 +14,8 @@ import time
 from pathlib import Path
 
 from evoab.apps.web.reader import RunReader
-from evoab.apps.web.server import Collection, discover
+from evoab.apps.web.server import Collection
+from evoab.records.artifacts.discovery import discover
 
 RESCAN_INTERVAL_S = 3.0
 
@@ -36,7 +37,7 @@ class RescanningCollection(Collection):
             if not force and time.time() - self._scanned_at < RESCAN_INTERVAL_S:
                 return
             self._scanned_at = time.time()
-            for root in discover([self.runs_root]):
+            for root in discover([self.runs_root], include_root=False):
                 run_id = monitor_id(root)
                 if run_id not in self.readers:
                     self.readers[run_id] = RunReader(root, [self.runs_root])

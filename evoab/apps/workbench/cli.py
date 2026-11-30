@@ -64,7 +64,7 @@ def _runs_show(bench, args) -> None:
     if args.json:
         _print_json(run)
         return
-    for key in ("short_id", "id", "launch_id", "status", "integration", "benchmark", "task", "method", "provider",
+    for key in ("short_id", "id", "directory", "launch_id", "status", "integration", "benchmark", "task", "method", "provider",
                 "model", "reasoning_effort", "attempt", "environment_steps", "max_steps", "elapsed_s", "error",
                 "agent_message"):
         if run.get(key) not in (None, ""):

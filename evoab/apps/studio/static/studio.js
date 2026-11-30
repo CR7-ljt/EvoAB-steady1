@@ -153,9 +153,12 @@ async function loadTasks(bench, profile, force = false) {
   if (!S.tasks[key] || force) S.tasks[key] = await api(`/api/benchmarks/${integration}/${profile}/tasks`);
   return S.tasks[key];
 }
-const findRun = (key) =>
-  S.runs.find((r) => r.key === key || r.id === key) ||
-  (key.startsWith("launch/") && S.runs.find((r) => r.launch_id === key.slice(7)));
+function findRun(key) {
+  const run = S.runs.find((r) => r.key === key || r.id === key || (r.launch_id && key === `launch/${r.launch_id}`));
+  if (run) return run;
+  const named = S.runs.filter((r) => r.directory?.split("/").pop() === key);
+  return named.length === 1 ? named[0] : null;
+}
 
 // -- routing -----------------------------------------------------------------
 
@@ -792,20 +795,23 @@ async function stopRun(run, button) {
 
 // -- history -----------------------------------------------------------------
 
+const historyTarget = (r) => [r.integration, r.profile].filter(Boolean).join("/");
+
 function filteredRuns() {
   const f = S.history;
   const q = f.query.trim().toLowerCase();
   return S.runs.filter((r) => {
     if (f.status !== "all" && r.status !== f.status) return false;
-    if (f.bench !== "all" && `${r.integration}/${r.profile}` !== f.bench) return false;
+    if (f.bench !== "all" && historyTarget(r) !== f.bench) return false;
     if (f.model !== "all" && r.model !== f.model) return false;
-    if (q && ![r.task, r.instruction, runTarget(r), r.model, r.benchmark, r.provider, r.id].some((v) => (v || "").toLowerCase().includes(q))) return false;
+    if (q && ![r.task, r.instruction, runTarget(r), r.model, r.benchmark, r.provider, r.id, r.directory].some((v) => (v || "").toLowerCase().includes(q))) return false;
     return true;
   });
 }
 
 function pageHistory(main) {
   const f = S.history;
+  const count = h("span", { class: "muted small" });
   const tableHolder = h("div", {});
   const compareHolder = h("div", {});
   const uniq = (fn) => [...new Set(S.runs.map(fn).filter(Boolean))].sort();
@@ -813,6 +819,7 @@ function pageHistory(main) {
     h("option", { value: "all" }, all), values.map((v) => h("option", { value: v, selected: f[key] === v }, labels[v] || v)));
   const renderTable = () => {
     const runs = filteredRuns();
+    count.textContent = runs.length === S.runs.length ? `共 ${runs.length} 条运行记录` : `显示 ${runs.length} / ${S.runs.length} 条运行记录`;
     put(tableHolder, runs.length ? h("div", { class: "card table-wrap" }, h("table", { class: "table" },
       h("thead", {}, h("tr", {}, h("th", {}, ""), h("th", {}, "运行 ID"), h("th", {}, "状态"), h("th", {}, "任务"), h("th", {}, "运行目标"), h("th", {}, "方法"),
         h("th", {}, "模型"), h("th", { class: "num" }, "第几次"), h("th", { class: "num" }, "步数"), h("th", { class: "num" }, "用时"),
@@ -822,7 +829,7 @@ function pageHistory(main) {
           if (e.target.checked) f.selected.add(r.key); else f.selected.delete(r.key);
           renderCompareBar();
         } })),
-        h("td", { class: "mono" }, runTitle(r)),
+        h("td", { class: "mono", title: r.directory }, runTitle(r)),
         h("td", {}, pill(r.status)),
         h("td", { class: "task-cell", title: runTask(r) }, runTask(r)),
         h("td", {}, runTarget(r), r.benchmark && h("div", { class: "faint small" }, suiteLabel(r.benchmark))),
@@ -850,11 +857,11 @@ function pageHistory(main) {
   };
   put(main, h("div", { class: "page wide" },
     h("div", { class: "toolbar" },
-      h("input", { class: "input", type: "search", placeholder: "搜索任务、模型、API…", value: f.query, style: "width:280px",
+      h("input", { class: "input", type: "search", placeholder: "搜索任务、运行 ID、目录或模型…", value: f.query, style: "width:280px",
         oninput: (e) => { f.query = e.target.value; renderTable(); } }),
       select("status", "全部状态", ["success", "unverified", "failure", "error", "interrupted", "starting", "running", "failed"], RUN_STATUS),
-      select("bench", "全部环境", uniq((r) => r.integration && `${r.integration}/${r.profile}`)),
-      select("model", "全部模型", uniq((r) => r.model))),
+      select("bench", "全部环境", uniq(historyTarget)),
+      select("model", "全部模型", uniq((r) => r.model)), count),
     tableHolder, compareHolder));
   renderTable();
   pageHistory.refresh = renderTable;

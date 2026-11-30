@@ -72,6 +72,10 @@ benchmark, or **连接机器人** to connect a simulation or hardware backend.
 For a prepared episode, enter its service URL and choose **只读检测连接**.
 Review the active episode ID and cameras before continuing. Editing the
 target or address requires a new probe. The final confirmation starts the run.
+Studio and `evoab runs list` read runs throughout the configured runs root,
+including sessions inside experiment folders. Search **运行记录** by task, run ID,
+or relative directory. The CLI accepts that directory as a run reference even
+when several experiments use the same run folder name.
 Open a completed simulation under **运行记录** and press play in **仿真视频**.
 Studio plays MP4 or WebM files in the run directory or its `videos/` folder.
 For runs with recorded camera frames, it builds a seekable MP4 for the selected

@@ -10,7 +10,8 @@
   Studio offers both backends under **连接机器人**. Studio tool and team endpoints
   move from `/api/benchmarks/{integration}/` to `/api/targets/{integration}/`.
   Existing run archives remain readable. Completed simulations now have a Studio
-  video player for saved recordings and camera frames.
+  video player for saved recordings and camera frames. Studio history and
+  `evoab runs list` now include nested experiment directories under the runs root.
 
 - Installation uses uv: `uv venv -p 3.11` and `uv pip install -e '.[agent]'`.
   The environment has no `pip`; install into it with `uv pip`.

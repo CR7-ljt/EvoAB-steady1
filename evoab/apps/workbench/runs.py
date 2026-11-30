@@ -12,11 +12,13 @@ import hashlib
 import json
 import re
 import time
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench import jobs
+from evoab.records.artifacts.discovery import discover
 from evoab.records.artifacts.trajectory import read_run_records
 
 #: An unfinalized run whose files changed this recently counts as running.
@@ -24,7 +26,8 @@ RUNNING_WINDOW_S = 180
 USAGE_CACHE = "studio_usage.json"
 #: Launch records and logs written by Studio under the runs root.
 STUDIO_DIR = ".studio"
-_RUN_DIR_LINE = re.compile(r"--run-dir (\S+)")
+# Existing Studio logs record the replay command emitted by their version of the monitor.
+_RUN_DIR_LINE = re.compile(r"^(?:Replay later: evoab replay |Replay: evoab monitor --run-dir )(.+)$", re.MULTILINE)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -175,6 +178,15 @@ def load_launches(root: Path) -> list[dict[str, Any]]:
     return launches
 
 
+def _first_event(directory: Path) -> dict:
+    try:
+        with (directory / "trajectory.jsonl").open("rb") as stream:
+            record = json.loads(stream.readline())
+            return record if isinstance(record, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def summarize_run(
     run_dir: Path, now: float | None = None, launch: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -183,15 +195,21 @@ def summarize_run(
     run = read_run_records(run_dir)
     result = run.result
     launch = launch or {}
-    if result is None and not launch and not (run_dir / "supervisor.json").exists():
+    if result is None and not launch and not any((run_dir / name).is_file() for name in (
+        "trajectory.jsonl", "monitor.json", "supervisor.json",
+    )):
         return None
     outcome = run.native_outcome or {}
     supervisor = _read_json(run_dir / "supervisor.json") or {}
+    monitor = _read_json(run_dir / "monitor.json") or {}
+    first = _first_event(run_dir)
     config = (result or {}).get("config") or {}
     instruction = (result or {}).get("instruction") or launch.get("instruction")
     if not instruction:
-        instruction = (_read_json(run_dir / "monitor.json") or {}).get("instruction")
-    target = ROBOT_BACKENDS.get(config.get("integration") or (result or {}).get("integration") or launch.get("integration"))
+        instruction = monitor.get("instruction") or first.get("instruction")
+    integration = (result or {}).get("integration") or config.get("integration") or launch.get("integration")
+    integration = integration or monitor.get("integration") or first.get("integration")
+    target = ROBOT_BACKENDS.get(integration)
     finished = result is not None
     if finished:
         if result.get("task_success"):
@@ -208,7 +226,11 @@ def summarize_run(
         status = "running"
     else:
         status = "interrupted"
-    started = launch.get("started_at") or run_dir.stat().st_ctime
+    started = launch.get("started_at") or monitor.get("started_at") or first.get("timestamp") or first.get("timestamp_unix_s")
+    if started is None:
+        # The session directory includes its creation timestamp, even after an archive is copied.
+        stamp = re.search(r"_(\d+)_[0-9a-f]{8}$", run_dir.name)
+        started = int(stamp[1]) if stamp else run_dir.stat().st_ctime
     elapsed = (result or {}).get("elapsed_s")
     if elapsed is None:
         elapsed = (now if status == "running" else _last_change(run_dir)) - started
@@ -220,7 +242,7 @@ def summarize_run(
         "status": status,
         "instruction": instruction,
         "task": (result or {}).get("task_id") or launch.get("task"),
-        "integration": (result or {}).get("integration") or launch.get("integration"),
+        "integration": integration,
         "profile": launch.get("profile") or config.get("runtime_profile"),
         "benchmark": (result or {}).get("suite") or launch.get("benchmark"),
         "embodiment": launch.get("embodiment"),
@@ -293,17 +315,15 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
     }
 
 
-def _method(run: dict[str, Any]) -> str:
+def _method(method_id: str | None, agent: str) -> str:
     """``Method label · agent`` for a run, using the method library when the method still exists."""
     from evoab.agent.loop import agent_launch
     from evoab.recipe.methods import get_method
 
-    method_id = run.get("method_id")
     try:
         method = get_method(method_id) if method_id else None
     except ValueError:
         method = None
-    agent = run.get("agent") or "—"
     try:
         registered = agent_launch(agent) if agent != "—" else None
     except ValueError:
@@ -316,31 +336,46 @@ def _method(run: dict[str, Any]) -> str:
 def short_id(run: dict[str, Any]) -> str:
     """Display id: the random suffix of the run directory, else of the launch id."""
     if run.get("id"):
-        return str(run["id"]).rsplit("_", 1)[-1]
+        return Path(run.get("directory") or run["id"]).name.rsplit("_", 1)[-1]
     return str(run.get("launch_id") or "").rsplit("_", 1)[-1]
 
 
-def scan_runs(root: Path) -> list[dict[str, Any]]:
-    """All runs directly under ``root`` plus pending Studio launches, newest first.
-
-    Each run also gets its method label, a short display id and ``attempt``:
-    the how-many-th started run of the same task with the same model (oldest
-    first). Launches that never created a run directory get no attempt.
-    """
+def run_directories(root: Path) -> dict[str, Path]:
+    """Map URL-segment IDs to run directories, including distinct runs with the same basename."""
     if not root.is_dir():
-        return []
+        return {}
+    root = root.resolve()
+    directories = {}
+    for path in discover([root], include_root=False):
+        relative = path.relative_to(root).as_posix()
+        # Flat generated names keep their existing links. Nested IDs must fit one HTTP segment.
+        run_id = relative
+        if not re.fullmatch(r"[\w.-]+", relative, re.ASCII):
+            run_id = "~" + hashlib.sha256(relative.encode()).hexdigest()
+        directories[run_id] = path
+    return directories
+
+
+def scan_runs(root: Path, directories: dict[str, Path] | None = None) -> list[dict[str, Any]]:
+    """Runs throughout the archive plus pending launches, ordered by their start time."""
+    root = root.resolve()
     now = time.time()
     launches = load_launches(root)
     by_dir = {launch["run_dir"]: launch for launch in launches if launch["run_dir"]}
+    if directories is None:
+        directories = run_directories(root)
     runs = []
-    for child in root.iterdir():
-        if child.is_dir() and child.name != STUDIO_DIR:
-            summary = summarize_run(child, now, by_dir.get(child.name))
-            if summary is not None:
-                runs.append(summary)
-    runs.extend(_pending(launch, now) for launch in launches if not launch["run_dir"])
+    for run_id, path in directories.items():
+        relative = path.relative_to(root).as_posix()
+        summary = summarize_run(path, now, by_dir.get(relative))
+        if summary is not None:
+            summary.update(id=run_id, directory=relative)
+            runs.append(summary)
+    listed_launches = {run["launch_id"] for run in runs if run["launch_id"]}
+    runs.extend(_pending(launch, now) for launch in launches if launch.get("launch_id") not in listed_launches)
     runs.sort(key=lambda r: r["started_at"] or 0)
     counts: dict[tuple[Any, ...], int] = {}
+    method_label = cache(_method)
     for run in runs:
         if run["id"]:
             key = (run.get("integration"), run.get("profile"), run.get("task"), run.get("model"))
@@ -349,7 +384,7 @@ def scan_runs(root: Path) -> list[dict[str, Any]]:
         else:
             run["attempt"] = None
         run["short_id"] = short_id(run)
-        run["method"] = _method(run)
+        run["method"] = method_label(run.get("method_id"), run.get("agent") or "—")
         run["key"] = f"run/{run['id']}" if run["id"] else f"launch/{run['launch_id']}"
     runs.reverse()
     return runs

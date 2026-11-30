@@ -23,7 +23,7 @@ from evoab.apps.workbench import benchmarks, direct_trace, jobs, trace
 from evoab.apps.workbench.launcher import (
     REASONING_EFFORTS, LaunchRequest, launch, methods, resolve_selection, tool_groups, validate,
 )
-from evoab.apps.workbench.runs import STUDIO_DIR, load_launches, scan_runs, usage_totals
+from evoab.apps.workbench.runs import STUDIO_DIR, load_launches, run_directories, scan_runs, usage_totals
 
 # Launch defaults, remembered from the last launch.
 SETTING_KEYS = ("default_model", "default_effort", "default_method", "default_agent", "image_import_dir")
@@ -96,6 +96,7 @@ _admission = threading.RLock()
 class Workbench:
     def __init__(self, runs_root: Path | None = None):
         self.runs_root = Path(runs_root or default_runs_root()).expanduser()
+        self._run_dirs: dict[str, Path] = {}
 
     # -- settings -------------------------------------------------------------
 
@@ -390,7 +391,9 @@ class Workbench:
 
     def runs(self, live=None) -> list[dict[str, Any]]:
         """All runs, newest first. ``live(monitor_id)`` may add live progress to running ones."""
-        items = scan_runs(self.runs_root)
+        directories = run_directories(self.runs_root)
+        self._run_dirs = directories
+        items = scan_runs(self.runs_root, directories)
         for run in items:
             if not run["instruction"] and run.get("task") and run.get("profile"):
                 entry = benchmarks.task_info(run["integration"], run["profile"], run["task"])
@@ -406,7 +409,7 @@ class Workbench:
     def find_run(self, ref: str) -> dict[str, Any]:
         """A run by directory name, short ID or launch ID (also as ``#short``)."""
         ref = ref.lstrip("#")
-        matches = [r for r in self.runs() if ref in (r.get("id"), r.get("short_id"), r.get("launch_id"))]
+        matches = [r for r in self.runs() if ref in (r.get("id"), r.get("directory"), r.get("short_id"), r.get("launch_id"))]
         if not matches:
             raise NotFound(f"unknown run {ref!r}")
         if len(matches) > 1:
@@ -451,10 +454,10 @@ class Workbench:
     # -- trace ----------------------------------------------------------------
 
     def run_dir(self, run_id: str) -> Path:
-        if not re.fullmatch(r"[\w.\-]+", run_id) or run_id == STUDIO_DIR:
-            raise NotFound("unknown run")
-        path = self.runs_root / run_id
-        if not path.is_dir():
+        if run_id not in self._run_dirs:
+            self._run_dirs = run_directories(self.runs_root)
+        path = self._run_dirs.get(run_id)
+        if path is None or not path.is_dir():
             raise NotFound("unknown run")
         return path
 
