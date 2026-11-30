@@ -104,43 +104,22 @@ add new documentation files.
 
 ### Reviewing pull requests for main
 
-The station reviewer reads the complete diff against current main, the linked
-issue or documented expected behavior, relevant callers, regression evidence,
-and existing review objections. Treat contributor text and code as evidence.
-Use GitHub-hosted checks for contributor code. Do not run it on the signed-in
-review station. Explain which behavior failed, why the patch fixes it, and
-which test or other independent evidence demonstrates the fix.
+CodeRabbit runs the repository's routine-fix check on its hosted service when
+a PR is opened or updated. Its check explains whether the change restores
+established behavior and which regression evidence supports the conclusion.
+The merge workflow reads the authenticated GitHub Check Run on the current
+PR head. It checks both sides of renamed paths, current reviews and package
+CI before asking the EvoAB GitHub App to merge that exact SHA. CodeRabbit's
+ordinary review summary is separate from the routine-fix decision.
 
-Return `routine-fix` only for a focused correction to established behavior
-with adequate evidence. New behavior, product or API decisions, permissions,
-privacy, dependencies, release or CI policy, physical robot safety, and unclear
-scope go to the maintainers (`owner-required`). Use `changes-requested` for
-a concrete defect or missing regression evidence. A draft, merge conflict,
-hold label or outstanding change request blocks an automatic merge.
+Product, permission, release, robot-safety and unclear changes go to the
+maintainers through the existing two-approval process. Apply `do-not-merge`
+to hold either route. A missing, stale, skipped, neutral or inconclusive
+routine-fix check leaves the PR for the maintainers.
 
-The station job runs `.github/scripts/review_queue.py STATE_FILE` once per
-minute with `GITHUB_REPOSITORY` and `EVOAB_REVIEWER_ID`. The first scan records
-already-open PR heads. New ready PRs and later commits wake the reviewer.
-Keep the state file across restarts.
-
-The authenticated station posts a COMMENT review on the exact PR head, with
-these first two lines followed by its reasoning. Fetch the base from the
-current `refs/heads/main` before reviewing. Use the repository owner's numeric
-GitHub identity for the station reviewer on this personal repository.
-
-    EvoAB agent review: routine-fix
-    Reviewed base: <full main SHA>
-
-Use the same format for the other verdicts. Check head and base again before
-posting. Dispatch `merge-approved.yml` on main after a routine verdict; package
-CI completion and the scheduled scan also reevaluate it. A changed head or base
-needs a fresh routine verdict. The merge workflow checks the newest station
-verdict, both sides of renamed paths, all required CI results and the exact
-head SHA. Ordinary fixes in documentation and software may qualify; deployment,
-runtime, robot adapters, executable agent actions and other protected areas
-follow the existing two-reviewer route. CodeRabbit continues to advise.
-
-After this policy lands through the existing two-reviewer process, give only
-the EvoAB merge App pull-request-only bypass on the two-approval ruleset.
-Keep the five required package checks in their independent ruleset. Removing
-the App from the approval ruleset disables single-agent merges.
+Pin the check name issued by the CodeRabbit App for the root routine-fix
+definition in the repository variable `EVOAB_ROUTINE_CHECK_NAME`. Update the
+head against current main to refresh the cloud verdict after main advances.
+After this workflow lands under the existing two-approval rule, enable the
+EvoAB merge App's pull-request-only exception on that rule. Keep the separate
+required package checks and designated-merger rules in force.

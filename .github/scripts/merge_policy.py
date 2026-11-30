@@ -4,10 +4,10 @@ import os
 import subprocess
 import sys
 from pathlib import PurePosixPath
+from urllib.parse import urlencode, urlsplit
 
 REPO = os.environ["GITHUB_REPOSITORY"]
-REVIEWER = os.environ["EVOAB_REVIEWER_ID"]
-REVIEW_PREFIX = "EvoAB agent review: "
+CODERABBIT_APP = 347564
 REQUIRED = {
     "build", "install (macos-15, 3.12, pip)", "install (ubuntu-latest, 3.11, pip)",
     "install (ubuntu-latest, 3.12, pip)", "install (ubuntu-latest, 3.12, uv)",
@@ -27,6 +27,8 @@ def routine_path(name):
     path = PurePosixPath(name)
     if name in {"README.md", "CHANGELOG.md"}:
         return True
+    if any(part.startswith(".") for part in path.parts):
+        return False
     if path.name.lower() in {"agents.md", "claude.md", "security.md", "skill.md"}:
         return False
     if path.parts[0] == "docs":
@@ -38,18 +40,43 @@ def routine_path(name):
                                 "evoab/servers/", "evoab/resources/", "evoab/agent/act/"))
 
 
-def agent_approved(reviews, head, base):
-    # Ignore quoted markers, issue comments and other identities. The newest
-    # signed verdict supersedes earlier ones, including a dismissed decision.
-    decisions = [r for r in reviews if str(r["user"]["id"]) == REVIEWER
-                 and (r.get("body") or "").startswith(REVIEW_PREFIX)]
-    if not decisions:
+def check_for_pr(run, number):
+    # Fork check runs can have an empty pull_requests array. In that case use
+    # only an explicit provider link identifying this repository and PR.
+    refs = run.get("pull_requests", [])
+    if len(refs) == 1:
+        ref = refs[0]
+        return (ref["number"] == number and ref["base"]["ref"] == "main"
+                and str(ref["base"]["repo"]["id"]) == os.environ["GITHUB_REPOSITORY_ID"])
+    url = urlsplit(run.get("details_url") or "")
+    return (url.scheme == "https" and url.netloc == "app.coderabbit.ai"
+            and url.path == f"/change-stack/{REPO}/pull/{number}")
+
+
+def routine_check(number, head):
+    # Pin the provider-generated identity observed during setup. The display
+    # title is not an identity; nested checks can choose the same title.
+    name = os.environ.get("ROUTINE_CHECK_NAME", "")
+    if not name.startswith("CodeRabbit / "):
         return False
-    review = decisions[-1]
-    lines = review["body"].splitlines()
-    return (review["state"] == "COMMENTED" and review["commit_id"] == head
-            and lines[:2] == [REVIEW_PREFIX + "routine-fix", "Reviewed base: " + base]
-            and bool("\n".join(lines[2:]).strip()))
+    query = urlencode({"app_id": CODERABBIT_APP, "check_name": name, "filter": "latest",
+                       "per_page": 100})
+    result = gh("api", "--paginate", "--slurp", f"repos/{REPO}/commits/{head}/check-runs?{query}")
+    matches = [run for page in result for run in page["check_runs"]
+               if run["app"]["id"] == CODERABBIT_APP and run["name"] == name
+               and run["head_sha"] == head and check_for_pr(run, number)]
+    if len(matches) != 1:
+        return False
+    run = matches[0]
+    if run["status"] != "completed" or run["conclusion"] != "success":
+        return False
+    # A prior check of the same head against another target is not a verdict
+    # on this PR's current diff. Require up-to-date main for single-agent merges.
+    if gh("api", f"repos/{REPO}/compare/main...{head}?per_page=1")["status"] != "ahead":
+        return False
+    events = pages(f"issues/{number}/timeline?per_page=100")
+    return not any(e["event"] == "base_ref_changed" and e["created_at"] >= run["started_at"]
+                   for e in events)
 
 
 def eligible_head(number, *, scan=False):
@@ -76,9 +103,7 @@ def eligible_head(number, *, scan=False):
     if (pr["reviewDecision"] != "REVIEW_REQUIRED"
             or pr["mergeStateStatus"] not in {"BLOCKED", "CLEAN"}):
         return ""
-    reviews = pages(f"pulls/{number}/reviews?per_page=100")
-    base = gh("api", f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]
-    if not agent_approved(reviews, head, base):
+    if not routine_check(number, head):
         return ""
     files = pages(f"pulls/{number}/files?per_page=100")
     if not files or len(files) != pr["changedFiles"] or any(

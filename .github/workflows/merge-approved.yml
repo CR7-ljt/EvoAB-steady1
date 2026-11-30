@@ -3,6 +3,8 @@ on:
   workflow_run:
     workflows: [Package checks and manual release]
     types: [completed]
+  check_run:
+    types: [completed]
   schedule:
     - cron: '2-57/5 * * * *'
   workflow_dispatch:
@@ -15,7 +17,7 @@ permissions:
   actions: read
 
 env:
-  EVOAB_REVIEWER_ID: ${{ github.repository_owner_id }}
+  ROUTINE_CHECK_NAME: ${{ vars.EVOAB_ROUTINE_CHECK_NAME }}
 
 concurrency:
   group: merge-approved-main
@@ -23,7 +25,10 @@ concurrency:
 
 jobs:
   ready:
-    if: github.repository == 'Elvin-yk/EvoAB' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'))
+    if: >-
+      github.repository == 'Elvin-yk/EvoAB' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')) &&
+      (github.event_name != 'check_run' || (github.event.check_run.app.id == 347564 && github.event.check_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     outputs:
       numbers: ${{ steps.scan.outputs.numbers }}

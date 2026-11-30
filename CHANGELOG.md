@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Allow the review station to approve focused bug fixes for the merge App on
-  the reviewed head and base after the required package checks succeed.
+- Use CodeRabbit's hosted routine-fix check to qualify ordinary bug fixes for
+  the merge App after the required package checks succeed.
 
 - Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
   an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
