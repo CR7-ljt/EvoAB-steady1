@@ -76,7 +76,7 @@ def select_cases(evaluator, args, tasks, seed_pool, terminal_outcomes, record_di
     source = Path(evaluator.__file__).resolve().parents[1]
     revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     (record_dir / "manifest.json").write_text(json.dumps({
-        "checkpoint": weights, "benchmark_revision": revision, "task_config": args.task_config,
+        "checkpoint": weights, "dense_substeps": args.dense_substeps, "benchmark_revision": revision, "task_config": args.task_config,
         "instruction_type": args.instruction_type, "snapshot_directory": ".", "selected": selected,
     }, indent=2) + "\n", encoding="utf-8")
     return {
@@ -118,6 +118,10 @@ def main():
         if evaluator_args.num_gpus != 1:
             parser.error("Case recording requires the single-process evaluator (--num_gpus 1)")
         if args.select_successes:
+            from evoab.servers.actor.rmbench_profile import PHYSICS_SUBSTEPS
+
+            if evaluator_args.dense_substeps != PHYSICS_SUBSTEPS:
+                parser.error(f"Replaying selected cases requires --dense_substeps {PHYSICS_SUBSTEPS}")
             if evaluator_args.seeds_per_task < 1 or evaluator_args.group_size != 1 or evaluator_args.pipelined:
                 parser.error("Selection requires a positive seed limit, --group_size 1 and serial inference")
         return evaluator_args

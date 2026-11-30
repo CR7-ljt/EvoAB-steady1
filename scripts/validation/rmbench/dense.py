@@ -31,7 +31,7 @@ def fixture(args):
     data = json.loads(manifest.read_text())
     rows = [row for row in data["selected"] if row["task"] == args.task and row["seed"] == args.seed]
     if (data["benchmark_revision"] != REFERENCE_REVISION or data["task_config"] != args.task_config
-            or data["instruction_type"] != "seen" or len(rows) != 1):
+            or data["instruction_type"] != "seen" or data.get("dense_substeps") != PHYSICS_SUBSTEPS or len(rows) != 1):
         raise ValueError("Select one matching case from the reference RMBench baseline manifest")
     case = rows[0]
     if not (case["reset_ok"] and case["done"] and case["success"] and case["instruction"]):

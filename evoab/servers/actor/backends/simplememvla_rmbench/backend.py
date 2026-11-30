@@ -34,6 +34,8 @@ class SimpleMemVLARMBenchBackend:
         revision = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
         if revision != REFERENCE_REVISION:
             raise ValueError(f"SimpleMemVLA must be at {REFERENCE_REVISION}, found {revision}")
+        if subprocess.check_output(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"]):
+            raise ValueError("SimpleMemVLA checkout has tracked modifications")
         checkpoint = config.checkpoint.expanduser().resolve(strict=True)
         if checkpoint_digest(checkpoint) != config.checkpoint_sha256:
             raise ValueError("SimpleMemVLA checkpoint SHA-256 differs from the configured identity")
@@ -82,7 +84,7 @@ class SimpleMemVLARMBenchBackend:
                 or any(right - left != HISTORY_STRIDE for left, right in zip(ticks, ticks[1:]))):
             raise ValueError("RMBench observations must follow the native history cadence")
         new_frames = [frame for frame in history if frame.state_version > state.last_step]
-        wrists = {key: decode_image(observation.images[camera]) for camera, key in zip(CAMERAS[1:], IMAGE_KEYS[1:])}
+        wrists = {key: decode_image(observation.images[camera], expected_size=(320, 240)) for camera, key in zip(CAMERAS[1:], IMAGE_KEYS[1:])}
         if new_frames:
             # Preserve the reference policy's absolute frame clock after other tools move.
             # A complete real window replaces every placeholder before the next prediction.
@@ -102,7 +104,7 @@ class SimpleMemVLARMBenchBackend:
                 # The reference policy reads only sampled head ticks and the latest wrists.
                 for _ in range(HISTORY_STRIDE - 1):
                     state.buffer.observe(state.latest_frames, placeholder=True)
-            state.latest_frames = {IMAGE_KEYS[0]: decode_image(frame.image), **wrists}
+            state.latest_frames = {IMAGE_KEYS[0]: decode_image(frame.image, expected_size=(320, 240)), **wrists}
             state.buffer.observe(state.latest_frames)
             state.last_step = frame.state_version
 

@@ -18,11 +18,13 @@ def encode_image(pixels: np.ndarray) -> Image:
     return Image(data=base64.b64encode(stream.getvalue()).decode("ascii"))
 
 
-def decode_image(image: Image) -> np.ndarray:
+def decode_image(image: Image, *, expected_size: tuple[int, int] | None = None) -> np.ndarray:
     raw = base64.b64decode(image.data, validate=True)
     with PILImage.open(io.BytesIO(raw)) as decoded:
         if decoded.format != "PNG" or decoded.mode != "RGB":
             raise ValueError("Expected an RGB PNG")
+        if expected_size is not None and decoded.size != expected_size:
+            raise ValueError(f"Expected an actor image of size {expected_size}, received {decoded.size}")
         if decoded.width * decoded.height > 16_777_216:
             raise ValueError("Actor image exceeds 16 megapixels")
         return np.asarray(decoded).copy()
