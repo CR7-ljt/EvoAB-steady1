@@ -52,7 +52,7 @@ def agent_approved(reviews, head, base):
             and bool("\n".join(lines[2:]).strip()))
 
 
-def eligible_head(number):
+def eligible_head(number, *, scan=False):
     fields = ("state,isDraft,baseRefName,headRefOid,labels,reviewDecision,"
               "mergeable,mergeStateStatus,changedFiles")
     pr = gh("pr", "view", str(number), "-R", REPO, "--json", fields)
@@ -61,8 +61,18 @@ def eligible_head(number):
             or any(label["name"] == "do-not-merge" for label in pr["labels"])):
         return ""
     head = pr["headRefOid"]
-    if pr["reviewDecision"] == "APPROVED" and pr["mergeStateStatus"] == "CLEAN":
-        return head
+    if pr["reviewDecision"] == "APPROVED":
+        if scan or pr["mergeStateStatus"] == "CLEAN":
+            return head
+        # Only designated mergers can update main. Read the review decision
+        # above without bypass rights, then check readiness as the actual merger.
+        if pr["mergeStateStatus"] == "BLOCKED" and os.environ.get("MERGE_TOKEN"):
+            status = subprocess.check_output(
+                ["gh", "pr", "view", str(number), "-R", REPO, "--json", "mergeStateStatus"],
+                env={**os.environ, "GH_TOKEN": os.environ["MERGE_TOKEN"]}, text=True)
+            if json.loads(status)["mergeStateStatus"] == "CLEAN":
+                return head
+        return ""
     if (pr["reviewDecision"] != "REVIEW_REQUIRED"
             or pr["mergeStateStatus"] not in {"BLOCKED", "CLEAN"}):
         return ""
@@ -89,6 +99,6 @@ def eligible_head(number):
 if __name__ == "__main__":
     if sys.argv[1] == "scan":
         pulls = pages("pulls?state=open&base=main&per_page=100")
-        print(json.dumps([p["number"] for p in pulls if not p["draft"] and eligible_head(p["number"])]))
+        print(json.dumps([p["number"] for p in pulls if not p["draft"] and eligible_head(p["number"], scan=True)]))
     else:
         print(eligible_head(int(sys.argv[1])))
