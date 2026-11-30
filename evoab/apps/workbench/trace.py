@@ -30,7 +30,7 @@ from typing import Any
 
 from evoab.records.artifacts.discovery import recording_only
 from evoab.records.artifacts.trajectory import read_run_records
-from evoab.records.artifacts.usage import normalize_usage, read_run_calls, sum_usages
+from evoab.records.artifacts.usage import LLM_CALLS_FILE, normalize_usage, read_run_calls, sum_usages
 
 EXCHANGES = "codex_responses"
 #: Tool namespace under which EvoAB registers its robot tools with Codex.
@@ -476,16 +476,21 @@ def _native_items(row: dict, *, full: bool = False) -> tuple[list[dict], list[di
     return incoming, [describe_item(item, full) for item in output]
 
 
-def _native_model_calls(run_dir: Path) -> list[dict]:
-    calls, _ = read_run_calls(run_dir)
-    return [
-        c for c in calls
-        if c.get("started_at") is not None and not c.get("role_run") and c.get("phase") in (None, "agent", "compaction")
-    ]
+def _native_model_calls(run_dir: Path) -> tuple[list[dict], bool]:
+    calls, intact = read_run_calls(run_dir, check_measurements=False)
+    primary = [c for c in calls if not c.get("role_run") and c["phase"] in ("agent", "compaction", "unattributed")]
+    anchored = [c for c in primary if c.get("started_at") is not None and c["phase"] != "unattributed"]
+    return anchored, intact and len(primary) == len(anchored) and (run_dir / LLM_CALLS_FILE).is_file()
 
 
-def _round_calls(calls: list[dict], prior_end: float | None, end: float) -> list[dict]:
-    return [c for c in calls if (prior_end is None or prior_end < c["started_at"]) and c["started_at"] <= end]
+def _round_calls(ledger: tuple[list[dict], bool], prior_end: float | None, end: float) -> tuple[list[dict], bool]:
+    calls, intact = ledger
+    selected = [c for c in calls if (prior_end is None or prior_end < c["started_at"]) and c["started_at"] <= end]
+    return selected, intact and all(c.get("accounting_complete") is not False for c in selected)
+
+
+def _elapsed(start: float | None, end: float | None) -> float | None:
+    return round(max(0.0, end - start), 4) if start is not None and end is not None else None
 
 
 def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -516,17 +521,19 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
             event = next((e for e in events if e.get("name") == name), {})
             if event:
                 events.remove(event)
-            began = execution.get("started_at") or tool.get("started_at")
-            finished = execution.get("finished_at") or tool.get("finished_at")
-            duration = (finished - began) if (began and finished) else tool.get("duration_s")
+            began = execution.get("started_at", tool.get("started_at"))
+            finished = execution.get("finished_at", tool.get("finished_at"))
+            duration = _elapsed(began, finished)
+            if duration is None:
+                duration = tool.get("duration_s")
             queued_at = execution.get("queued_at")
-            queue_wait = round(max(0.0, began - queued_at), 4) if (queued_at and began) else None
+            queue_wait = _elapsed(queued_at, began)
             result = execution.get("output")
             detail = json.dumps(result, ensure_ascii=False) if result is not None else event.get("detail")
             robot = bool(execution) or name in registered
             calls.append({"call_id": key, "provider_call_id": tool.get("id"), "transport_id": match,
                           "round": index, "name": name, "arguments": arguments, "executor": "robot" if robot else "agent",
-                          "issued_at": queued_at or began, "queued_at": queued_at,
+                          "issued_at": queued_at if queued_at is not None else began, "queued_at": queued_at,
                           "started_at": began, "finished_at": finished,
                           "duration_s": round(duration, 4) if duration is not None else None,
                           "queue_wait_s": queue_wait,
@@ -535,7 +542,7 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
                           "robot": _robot_summary(result) if result else None, "nested": [],
                           "service_calls": _service_calls(spans, began, finished), "used_in_round": None})
 
-        round_llm = _round_calls(llm_calls, prev_end, end)
+        round_llm, usage_complete = _round_calls(llm_calls, prev_end, end)
         attempts = [
             {
                 "attempt": i + 1,
@@ -559,7 +566,8 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
                        "duration_s": end - start,
                        "timing": row.get("timing") if isinstance(row.get("timing"), dict) else None,
                        "complete": True, "error": row.get("error"),
-                       "usage": _usage({"usage": sum_usages(c["usage"] for c in round_llm)}), "context": {"tools": len(registered)}, "attempts": attempts,
+                       "usage": _usage({"usage": sum_usages(c["usage"] for c in round_llm)}), "usage_complete": usage_complete,
+                       "context": {"tools": len(registered)}, "attempts": attempts,
                        "retries": max(0, sum(1 for c in round_llm if c.get("phase") != "compaction") - 1),
                        "trigger": trigger,
                        "new_input": incoming, "output": output, "calls": ids})
@@ -568,11 +576,11 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
     # Attach nested robot calls made from inside run_program (code channel).
     by_id = {c["call_id"]: c for c in calls}
     for transport, execution in pending.items():
-        at = execution.get("called_at") or execution.get("started_at") or execution.get("queued_at")
+        at = next((execution[k] for k in ("called_at", "started_at", "queued_at") if execution.get(k) is not None), None)
         if at is None:
             continue
         owner = next(
-            (r for r in rounds if r["started_at"] <= at <= r["finished_at"] and r["calls"]),
+            (r for r in rounds if r["started_at"] <= at <= r["finished_at"]),
             None,
         )
         if owner is None:
@@ -589,7 +597,8 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
             "queued_at": execution.get("queued_at"),
             "started_at": begin,
             "finished_at": fin,
-            "duration_s": round(fin - begin, 4) if begin and fin else None,
+            "duration_s": _elapsed(begin, fin),
+            "queue_wait_s": _elapsed(execution.get("queued_at"), begin),
             "success": execution.get("success"),
             "robot": _robot_summary(execution.get("output")),
             "service_calls": _service_calls(spans, begin, fin),
@@ -601,7 +610,7 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
             key = f"{owner['index']}/execution/{transport}"
             owner["calls"].append(key)
             calls.append({**item, "call_id": key, "round": owner["index"], "executor": "robot",
-                          "issued_at": at, "nested": [], "result": None})
+                          "issued_at": at, "nested": [], "result": None, "used_in_round": None})
     for call in calls:
         call["nested"].sort(key=lambda n: n.get("started_at") or 0)
         if call["nested"] and call["executor"] == "agent":
@@ -881,10 +890,10 @@ def round_detail(run_dir: Path, index: int) -> dict[str, Any]:
         row = rows[index]
         incoming, output = _native_items(row, full=True)
         previous = rows[index - 1].get("finished_at") if index else None
-        physical = _round_calls(_native_model_calls(run_dir), previous, row["finished_at"])
+        physical, complete = _round_calls(_native_model_calls(run_dir), previous, row["finished_at"])
         return {"kind": "native", "index": index, "input": incoming, "output": output,
                 "tools": _read_json(run_dir / "tools.json") or [],
-                "meta": {"usage": sum_usages(c["usage"] for c in physical),
+                "meta": {"usage": sum_usages(c["usage"] for c in physical), "usage_complete": complete,
                          **{k: row.get(k) for k in ("iteration", "started_at", "finished_at", "timing",
                                                   "finish_reason", "stop_reason", "error", "tool_events")}}}
     directories = sorted((run_dir / EXCHANGES).glob("exchange_*"))

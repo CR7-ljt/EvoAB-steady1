@@ -493,6 +493,7 @@ writes one row, including retries, compaction, Direct action inference,
 delegated roles, chunk review, observation prompts and later verifier calls.
 If an OpenAI-compatible endpoint rejects Responses and the client falls back to
 Chat Completions, the rejected request and successful request each have their own timing.
+The global nanobot usage store continues to record the final result of the negotiated call.
 `RunResult.usage`, the CLI and Studio derive current totals from these rows.
 OpenAI-compatible Chat Completions and Responses retain explicitly reported reasoning tokens,
 including streamed responses. Other transports use the breakdown exposed by their adapter. An unexplained difference
@@ -504,9 +505,14 @@ Across overlapping calls, the overall `llm_s` counts wall time once. The
 available telemetry intervals.
 Group by `role` or `phase` to separate execution costs from verification.
 Accounting assumes a trusted run directory. Processes with write access can change these files.
-A verifier whose ledger write fails records a receipt ID in the sealed trajectory.
+New call ledgers are owner-writable. Run the verifier as the episode's service account
+or grant it explicit write access to both the ledger and trajectory.
+A verifier whose ledger write fails attempts to record a receipt ID in the sealed trajectory.
 Its verdict also identifies writes still pending at completion.
 The totals stay marked incomplete until the corresponding calls become readable.
+If neither file can accept a write and the verifier process exits, the archive cannot
+report that lost attempt. Finish pending verifications before rolling back to a
+version that does not recognize post-seal accounting receipts.
 Each `agent/rounds.jsonl` entry records iteration, model, tool and queue
 timings. Repeated recipes write a sequence summary of the outcomes, usage
 and timing observed at completion. Each sequence keeps its own copy under

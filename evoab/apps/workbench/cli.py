@@ -42,6 +42,13 @@ def _tokens(n: int | None) -> str:
     return f"{n / 1e6:.2f}M" if n >= 1e6 else f"{n / 1e3:.1f}k" if n >= 1e3 else str(n)
 
 
+def _tool_time(call: dict) -> str:
+    duration = call.get("duration_s")
+    elapsed = f"{duration:.2f}s" if duration is not None else "—"
+    wait = call.get("queue_wait_s")
+    return f"{elapsed} (queue {wait:.2f}s)" if wait is not None else elapsed
+
+
 # -- runs -----------------------------------------------------------------------
 
 
@@ -137,23 +144,24 @@ def _runs_trace(bench, args) -> None:
         split = f" (llm {rt['llm_s']:.1f}s, tool {rt['tool_s']:.1f}s)" if "llm_s" in rt else ""
         cw = f", cw {_tokens(u['cache_write'])}" if u.get("cache_write") else ""
         rs = f", rsn {_tokens(u['reasoning'])}" if u.get("reasoning") else ""
+        usage_text = (f"in {_tokens(u['input'])} (cached {_tokens(u['cached'])}{cw})  out {_tokens(u['output'])}{rs}"
+                      if r.get("usage_complete") is not False else "usage incomplete")
         print(f"{clock(r['started_at'])}  [round {r['index'] + 1:>3}] {r['trigger']['kind']:<18} "
-              f"{r['duration_s'] or 0:6.1f}s{split}  in {_tokens(u['input'])} (cached {_tokens(u['cached'])}{cw})  "
-              f"out {_tokens(u['output'])}{rs}")
+              f"{r['duration_s'] or 0:6.1f}s{split}  {usage_text}")
         for item in r["output"]:
             if item["type"] == "message" and item.get("text"):
                 print(f"           say: {item['text'][:160]!r}")
         for call_id in r["calls"]:
             call = calls[call_id]
-            used = f"→ round {call['used_in_round'] + 1}" if call["used_in_round"] is not None else "→ unused"
+            used = f"→ round {call['used_in_round'] + 1}" if call.get("used_in_round") is not None else "→ unused"
             facts = call.get("robot") or {}
             effect = (f" steps {facts['native_steps']}" + (f" stop={facts['stop_reason']}" if facts.get("stop_reason") else "")
                       if facts.get("native_steps") is not None else "")
-            print(f"           call {call['name']} [{call['executor']}] {call['duration_s'] or 0:.2f}s{effect} {used}")
+            print(f"           call {call['name']} [{call['executor']}] {_tool_time(call)}{effect} {used}")
             for nested in call["nested"]:
                 facts = nested.get("robot") or {}
                 steps = f" steps {facts['native_steps']}" if facts.get("native_steps") is not None else ""
-                print(f"             └ {nested['name']} {nested['duration_s'] or 0:.2f}s{steps}")
+                print(f"             └ {nested['name']} {_tool_time(nested)}{steps}")
     if trace.get("ending"):
         print("ending:")
         for line in trace["ending"]["chain"]:

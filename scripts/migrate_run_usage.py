@@ -80,13 +80,16 @@ def archived_usage(directory):
                 for line in calls:
                     try:
                         call = json.loads(line)
+                        # Hybrid action blocks use the Agent model and carry no Direct attempts.
+                        if isinstance(call, dict) and "attempts" not in call:
+                            continue
                         if not isinstance(call, dict) or type(call.get("index")) is not int or not isinstance(call.get("attempts"), list):
                             raise ValueError("invalid Direct inference")
                         for attempt in call["attempts"]:
                             if not isinstance(attempt, dict) or type(attempt.get("attempt")) is not int:
                                 yield _damaged(directory, path, "invalid Direct attempt", "direct", role_run=role_run)
                                 continue
-                            if attempt.get("usage"):
+                            if "usage" in attempt:
                                 yield _imported(attempt["usage"], requests=1, phase="direct", role="unattributed" if role_run else "main",
                                                 role_run=role_run, inference=call["index"], attempt=attempt["attempt"])
                     except (ValueError, TypeError) as error:

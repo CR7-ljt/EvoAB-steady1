@@ -195,7 +195,7 @@ class ModelClient:
             known = ", ".join(sorted(config.model_presets or {})) or "none"
             raise ValueError(f"unknown model preset {preset!r} (configured: {known})")
         from nanobot.llm_usage.service import record_llm_call
-        from .provider import make_provider
+        from .provider import make_provider, physical_run_calls
         from evoab.records.artifacts.usage import record_run_llm_call
         self.preset = preset
         self.model = resolved.model
@@ -210,7 +210,8 @@ class ModelClient:
             try:
                 record_llm_call(call)
             finally:
-                record_run_llm_call(call, preset=preset)
+                for attempt in physical_run_calls(call):
+                    record_run_llm_call(attempt, preset=preset)
 
         self._provider.set_llm_call_observer(_observe_llm_call)  # global store + active run ledger
         self._loop = asyncio.new_event_loop()

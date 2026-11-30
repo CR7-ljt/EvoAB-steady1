@@ -16,6 +16,11 @@ const replayAgent = () => RV.trace?.agent || RV.run?.agent;
 const agentName = () => ({ native: "原生 Agent", codex: "Codex" })[replayAgent()] || replayAgent() || "Agent";
 const nativeReplay = () => replayAgent() === "native";
 
+function roundUsageText(round) {
+  return round.usage_complete === false ? "用量记录不完整" :
+    `${fmtTokens(round.usage.input)} 入 / ${fmtTokens(round.usage.output)} 出`;
+}
+
 const ORIGIN = {
   code: ["固定代码", "harness"],
   get runtime() { return [agentName() + " 运行时", "runtime"]; },
@@ -342,7 +347,7 @@ function drawLanes() {
   put(lanes,
     h("div", { class: "lane axis" }, h("div", { class: "lane-label" }), h("div", { class: "lane-track" }, ticks)),
     lane("模型", `${tr.rounds.length} 轮`, tr.rounds.map((r) => bar(r.started_at, r.finished_at,
-      `round ${r.trigger.kind.startsWith("compact") ? "compact" : ""} ${r.error ? "fail" : ""}`, `第 ${r.index + 1} 轮 · ${secs(r.duration_s)} · ${fmtTokens(r.usage.input)} 入 / ${fmtTokens(r.usage.output)} 出`, `round:${r.index}`))),
+      `round ${r.trigger.kind.startsWith("compact") ? "compact" : ""} ${r.error ? "fail" : ""}`, `第 ${r.index + 1} 轮 · ${secs(r.duration_s)} · ${roundUsageText(r)}`, `round:${r.index}`))),
     lane("机器人", `${tr.calls.filter((c) => c.executor === "robot").length + tr.calls.reduce((n, c) => n + c.nested.length, 0)} 次`, robot),
     lane("内置工具", `${tr.calls.filter((c) => c.executor !== "robot").length} 次`, agentTools),
     lane("环境步数", tr.max_steps ? `上限 ${tr.max_steps}` : "", stepsSvg),
@@ -430,7 +435,7 @@ function drawInspector(t, frame, now) {
   put($("rvNow"),
     h("div", { class: "now-row" }, h("span", { class: "muted small" }, "此刻"), h("b", {}, what)),
     h("div", { class: "now-row small muted" }, `画面：${frame ? `${clock(frame.t)}，第 ${frame.steps ?? "—"} 步` : "—"}`,
-      round ? ` · 上下文：第 ${round.index + 1} 轮输入 ${fmtTokens(round.usage.input)} 词元` : ""));
+      round ? ` · 上下文：第 ${round.index + 1} 轮 · ${roundUsageText(round)}` : ""));
 }
 
 function highlight(scroll) {
@@ -608,7 +613,7 @@ function roundStep(r, calls) {
   return step(id, `round ${r.trigger.kind.startsWith("compact") ? "compact" : ""}`,
     [h("span", { class: "t mono" }, clock(r.started_at)), h("b", {}, `第 ${r.index + 1} 轮 · 模型调用`),
       h("span", { class: "tag" }, kindLabel), h("span", { class: "muted small ellipsis" }, summary), h("span", { class: "spacer" }),
-      h("span", { class: "faint small" }, `${secs(r.duration_s)} · ${fmtTokens(u.input)} 入 / ${fmtTokens(u.output)} 出`)],
+      h("span", { class: "faint small" }, `${secs(r.duration_s)} · ${roundUsageText(r)}`)],
     section("为什么调用", h("div", { class: "why" }, originTag(r.trigger.kind === "initial" ? "code" : "runtime"), r.trigger.text)),
     section("输入",
       h("div", { class: "small muted" }, nativeReplay() ? `本轮新收到 ${r.new_input.length} 项消息 · 可用 EvoAB 工具 ${r.context.tools} 个` : `本轮新增 ${r.new_input.length} 项` + (r.echoed ? `（另有 ${r.echoed} 项是上一轮模型自己的输出，原样回传）` : "") +
@@ -625,7 +630,7 @@ function roundStep(r, calls) {
         r.timing ? kv("模型 / 工具耗时", `${secs(r.timing.llm_s)} / ${secs(r.timing.tool_s)}${r.timing.queue_wait_s ? `（排队 ${secs(r.timing.queue_wait_s)}）` : ""}`) : null,
         kv("尝试", r.attempts.length ? r.attempts.map((a) => `#${a.attempt}${a.phase === "compaction" ? " [压缩]" : ""} ${a.status ?? "—"} ${secs(a.elapsed_s)}`).join("，") : "—"),
         kv("状态", r.error ? `出错：${r.error}` : r.complete ? "完成" : "进行中"))),
-    section("消耗",
+    section("消耗", r.usage_complete === false ? h("div", { class: "muted small" }, "用量记录不完整") :
       h("div", { class: "kv-grid" },
         kv("输入词元", `${fmtInt(u.input)}（缓存命中 ${fmtInt(u.cached)}，${u.input ? Math.round((100 * u.cached) / u.input) : 0}%${u.cache_write ? `，缓存写入 ${fmtInt(u.cache_write)}` : ""}）`),
         kv("输出词元", `${fmtInt(u.output)}（其中推理 ${fmtInt(u.reasoning)}）`))),
@@ -668,7 +673,8 @@ function callStep(c, r) {
     section("谁发起", h("div", { class: "small" }, `第 ${r.index + 1} 轮模型输出了这次调用；${c.executor === "robot" ? `${agentName()} 将调用交给 EvoAB 工具执行器。` : c.executor === "script" ? "Codex 在沙箱里运行模型写的脚本，脚本再调用 EvoAB 机器人工具（见下方）。" : "由当前 Agent 的内置工具执行。"}`)),
     section(c.arguments?.script != null ? "输入（脚本）" : "输入（参数）", h("pre", { class: "txt" }, c.arguments?.script ?? pretty(c.arguments))),
     section("时间", h("div", { class: "kv-grid" },
-      kv("发出", clock(c.issued_at)), c.queued_at ? kv("排队", clock(c.queued_at)) : null,
+      kv("发出", clock(c.issued_at)), c.queued_at != null ? kv("排队", clock(c.queued_at)) : null,
+      c.queue_wait_s != null ? kv("排队耗时", secs(c.queue_wait_s)) : null,
       kv("开始 → 结束", `${clock(c.started_at)} → ${clock(c.finished_at)}`), kv("用时", secs(c.duration_s)))),
     c.robot ? section("对环境的影响", robotFacts(c), services(c)) : null,
     c.nested.length ? section(`脚本里的机器人调用（${c.nested.length}）`, c.nested.map((n) => nestedView(n))) : null,
@@ -681,7 +687,7 @@ function callStep(c, r) {
 function nestedView(n) {
   return h("div", { class: "nested", "data-step": `nested:${n.transport_id}` },
     h("div", { class: "item-head" }, h("b", { class: "mono" }, n.name), h("span", { class: "faint small" },
-      `${clock(n.started_at || n.queued_at)} · ${secs(n.duration_s)}${n.success === false ? " · 失败" : ""}`)),
+      `${clock(n.started_at ?? n.queued_at)} · ${secs(n.duration_s)}${n.queue_wait_s != null ? ` · 排队 ${secs(n.queue_wait_s)}` : ""}${n.success === false ? " · 失败" : ""}`)),
     h("pre", { class: "txt" }, pretty(n.arguments)),
     robotFacts(n), services(n));
 }

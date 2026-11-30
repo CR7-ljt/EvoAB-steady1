@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 USAGE_KEYS = (
     "requests",
@@ -97,6 +98,13 @@ def _first_float(*values: Any) -> float | None:
     return None
 
 
+def reported_reasoning_counts(raw: Any) -> tuple[Any, ...]:
+    """Explicit reasoning measurements, in provider field precedence order."""
+    return (_get(raw, "reasoning_tokens"), _get(raw, "thinking_tokens"),
+            _get(_get(raw, "output_tokens_details"), "reasoning_tokens"),
+            _get(_get(raw, "completion_tokens_details"), "reasoning_tokens"))
+
+
 def normalize_usage(raw: Any, *, requests: int | None = None, invalid: list[str] | None = None) -> dict[str, int]:
     """Convert provider, runtime, or persisted usage payloads into canonical integer counts."""
     measured = False
@@ -120,7 +128,6 @@ def normalize_usage(raw: Any, *, requests: int | None = None, invalid: list[str]
     if raw is None:
         return {**empty_usage(), "requests": count(requests) if requests is not None else 0}
     input_details = _get(raw, "input_tokens_details") or _get(raw, "prompt_tokens_details")
-    output_details = _get(raw, "output_tokens_details") or _get(raw, "completion_tokens_details")
     input_tokens = count(_get(raw, "input_tokens"), _get(raw, "prompt_tokens"))
     output_tokens = count(_get(raw, "output_tokens"), _get(raw, "completion_tokens"))
     cached_tokens = count(
@@ -141,11 +148,7 @@ def normalize_usage(raw: Any, *, requests: int | None = None, invalid: list[str]
         input_tokens = cached_tokens + cache_write_tokens
     uncached_input_tokens = max(0, input_tokens - cached_tokens - cache_write_tokens)
     total_tokens = count(_get(raw, "total_tokens")) or (input_tokens + output_tokens)
-    reasoning_tokens = count(
-        _get(raw, "reasoning_tokens"),
-        _get(raw, "thinking_tokens"),
-        _get(output_details, "reasoning_tokens"),
-    )
+    reasoning_tokens = count(*reported_reasoning_counts(raw))
     raw_estimated = _get(raw, "estimated_tokens")
     if raw_estimated is not None and not isinstance(raw_estimated, bool):
         estimated_tokens = count(raw_estimated)
@@ -239,7 +242,16 @@ def current_llm_call_scope() -> LLMCallScope | None:
 
 
 _pending_calls: dict[Path, deque[bytes]] = {}
-_ledger_lock = threading.Lock()
+_ledger_locks = WeakValueDictionary()
+_locks_guard = threading.Lock()
+
+
+def _run_ledger_lock(path: Path):
+    with _locks_guard:
+        lock = _ledger_locks.get(path)
+        if lock is None:
+            lock = _ledger_locks[path] = threading.Lock()
+        return lock
 
 
 def open_call_ledger(path: Path, mode: str, **options):
@@ -278,7 +290,7 @@ def append_call_lines(ledger, data: bytes) -> None:
 def flush_run_calls(run_dir: Path, row: dict[str, Any] | None = None) -> None:
     """Persist each pending call once. Keep failed appends until the next write or seal."""
     path = run_dir.resolve() / LLM_CALLS_FILE
-    with _ledger_lock:
+    with _run_ledger_lock(path):
         if row is not None:
             encoded = (json.dumps(row, ensure_ascii=False, default=str) + "\n").encode("utf-8")
             _pending_calls.setdefault(path, deque()).append(encoded)
@@ -300,8 +312,9 @@ def pending_verifier_calls(run_dir: Path) -> list[str]:
         flush_run_calls(run_dir)
     except OSError:
         logger.exception("Could not finish persisting verifier calls for %s", run_dir)
-    with _ledger_lock:
-        pending = _pending_calls.get(run_dir.resolve() / LLM_CALLS_FILE, ())
+    path = run_dir.resolve() / LLM_CALLS_FILE
+    with _run_ledger_lock(path):
+        pending = _pending_calls.get(path, ())
         return [row["attempt_id"] for line in pending
                 if (row := json.loads(line)).get("phase") == "verifier" and row.get("attempt_id")]
 
@@ -398,6 +411,12 @@ def read_run_calls(run_dir: Path, *, check_measurements: bool = True) -> tuple[l
     return records, complete and intact
 
 
+def _valid_ledger_counts(counts: Any) -> bool:
+    return (isinstance(counts, dict)
+            and any(key in counts for key in USAGE_KEYS if key != "requests")
+            and all(type(counts[key]) is int and counts[key] >= 0 for key in USAGE_KEYS if key in counts))
+
+
 def decode_call_rows(ledger, *, check_measurements: bool = True) -> tuple[list[dict[str, Any]], bool]:
     """Decode validated JSONL rows from a ledger the caller already locked."""
     records = []
@@ -408,9 +427,8 @@ def decode_call_rows(ledger, *, check_measurements: bool = True) -> tuple[list[d
         except ValueError:
             row = None
         if (not isinstance(row, dict)
-                or any(not isinstance(counts, dict)
-                       or any(type(value) is not int or value < 0 for key, value in counts.items() if key in USAGE_KEYS)
-                       for counts in (row.get("usage"), row.get("attempt_usage", {})))
+                or not _valid_ledger_counts(row.get("usage"))
+                or ("attempt_usage" in row and not _valid_ledger_counts(row["attempt_usage"]))
                 or not all(isinstance(row.get(key), str) for key in ("role", "phase"))
                 or any(row.get(key) is not None and not isinstance(row[key], str)
                        for key in ("model", "preset", "role_run", "attempt_id"))
@@ -586,24 +604,6 @@ def collect_run_timing(
     tool_intervals: list[tuple[float, float]] = []
     queue_wait_s = 0.0
 
-    for rec in exec_records.values():
-        name = rec["name"]
-        if not name:
-            continue
-        q_at = rec.get("queued_at")
-        s_at = rec.get("started_at")
-        f_at = rec.get("finished_at")
-        q_wait = max(0.0, s_at - q_at) if (q_at is not None and s_at is not None) else 0.0
-        dur = max(0.0, f_at - s_at) if (s_at is not None and f_at is not None) else 0.0
-        queue_wait_s += q_wait
-        entry = tools_by_name.setdefault(name, {"calls": 0, "duration_s": 0.0, "queue_wait_s": 0.0})
-        entry["calls"] += 1
-        entry["duration_s"] += dur
-        entry["queue_wait_s"] += q_wait
-        # Delegation tools wrap sub-role LLM + robot work already counted above.
-        if not name.startswith("delegate_") and s_at is not None and f_at is not None and f_at > s_at:
-            tool_intervals.append((s_at, f_at))
-
     # Include non-executor harness tools (e.g. run_program in code channel) from rounds.jsonl.
     round_paths = [run_dir / "agent" / "rounds.jsonl"]
     roles_dir = run_dir / "roles"
@@ -621,11 +621,9 @@ def collect_run_timing(
                     continue
                 peers = unmatched.get((role_tag, name), {})
                 eid = call.get("execution_id")
-                if eid in exec_records:
-                    peers.pop(eid, None)
-                    continue
                 start, end = _first_float(call.get("started_at")), _first_float(call.get("finished_at"))
-                matches = [key for key, rec in peers.items() if call.get("id") and rec["call_id"] == call["id"]]
+                matches = ([eid] if eid in peers else
+                           [key for key, rec in peers.items() if call.get("id") and rec["call_id"] == call["id"]])
                 if not matches and start is not None and end is not None:
                     # Earlier recordings lack provider IDs. Match only a single compatible execution.
                     matches = [key for key, rec in peers.items()
@@ -633,7 +631,17 @@ def collect_run_timing(
                                and rec.get("started_at") is not None and rec.get("finished_at") is not None
                                and start - .001 <= rec["started_at"] <= rec["finished_at"] <= end + .001]
                 if len(matches) == 1:
-                    peers.pop(matches[0])
+                    execution = peers.pop(matches[0])
+                    # Synchronous calls record the execution interval. Background
+                    # receipts carry only an ID and cannot supply an end time.
+                    if start is not None and end is not None and end >= start:
+                        began = execution.get("started_at", start)
+                        finished = execution.get("finished_at", end)
+                        if start - .001 <= began <= finished <= end + .001:
+                            execution.setdefault("started_at", start)
+                            execution.setdefault("finished_at", end)
+                    continue
+                if eid in exec_records:
                     continue
                 duration = _first_float(call.get("duration_s"))
                 if start is not None and end is not None:
@@ -648,6 +656,21 @@ def collect_run_timing(
                         unanchored_tool_s += duration
                     else:
                         tool_intervals.append((start, end))
+
+    for rec in exec_records.values():
+        name = rec["name"]
+        if not name:
+            continue
+        q_at, s_at, f_at = rec.get("queued_at"), rec.get("started_at"), rec.get("finished_at")
+        q_wait = max(0.0, s_at - q_at) if q_at is not None and s_at is not None else 0.0
+        duration = max(0.0, f_at - s_at) if s_at is not None and f_at is not None else 0.0
+        queue_wait_s += q_wait
+        entry = tools_by_name.setdefault(name, {"calls": 0, "duration_s": 0.0, "queue_wait_s": 0.0})
+        entry["calls"] += 1
+        entry["duration_s"] += duration
+        entry["queue_wait_s"] += q_wait
+        if duration and not name.startswith("delegate_"):
+            tool_intervals.append((s_at, f_at))
 
     direct_paths = [run_dir / "direct" / "calls.jsonl"]
     if roles_dir.is_dir():

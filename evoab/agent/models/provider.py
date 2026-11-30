@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, replace
-import logging
+from dataclasses import asdict, dataclass, field, replace
 import time
 from types import SimpleNamespace
 
@@ -15,7 +14,7 @@ from nanobot.providers.openai_compat_provider import OpenAICompatProvider
 from nanobot.providers.openai_responses import ResponsesBackend
 from nanobot.providers.routing import resolve_provider_route
 
-from evoab.records.artifacts.usage import normalize_usage
+from evoab.records.artifacts.usage import current_llm_call_scope, normalize_usage, reported_reasoning_counts
 
 
 def _field(obj, name):
@@ -38,14 +37,13 @@ def _wire_usage(usage, raw):
         return usage
     invalid = []
     counts = normalize_usage(raw, requests=1, invalid=invalid)
-    details = _field(raw, "completion_tokens_details") or _field(raw, "output_tokens_details")
-    reasoning = _field(details, "reasoning_tokens")
+    has_reasoning = any(count is not None for count in reported_reasoning_counts(raw))
     if invalid or usage is None:
         usage = LLMUsage.reported(input_tokens=counts["input_tokens"], output_tokens=counts["output_tokens"],
                                   total_tokens=counts["total_tokens"], cache_read_tokens=counts["cached_input_tokens"],
                                   cache_write_tokens=counts["cache_write_tokens"])
-    if invalid or reasoning is not None or usage.total_tokens == 0:
-        return _DetailedUsage(**asdict(usage), reasoning_tokens=counts["reasoning_tokens"],
+    if invalid or has_reasoning or usage.total_tokens == 0:
+        return _DetailedUsage(**asdict(usage), reasoning_tokens=counts["reasoning_tokens"] if has_reasoning else None,
                               accounting_complete=not invalid)
     return usage
 
@@ -58,23 +56,30 @@ class _WireAttempt:
     status: int | None = None
 
 
-_wire_attempts: ContextVar[list[_WireAttempt] | None] = ContextVar("evoab_model_requests", default=None)
+@dataclass
+class _RequestTrace:
+    attempts: list[_WireAttempt] = field(default_factory=list)
+    started_ns: int = 0
+    finished_ns: int = 0
+
+
+_wire_trace: ContextVar[_RequestTrace | None] = ContextVar("evoab_model_requests", default=None)
 
 
 @contextmanager
 def _track_requests():
-    token = _wire_attempts.set([])
+    token = _wire_trace.set(_RequestTrace() if current_llm_call_scope() is not None else None)
     try:
         yield
     finally:
-        _wire_attempts.reset(token)
+        _wire_trace.reset(token)
 
 
 async def _request_started(request):
-    attempts = _wire_attempts.get()
-    if attempts is not None and request.method == "POST" and request.url.path.rstrip("/").endswith(("/responses", "/chat/completions")):
+    trace = _wire_trace.get()
+    if trace is not None and request.method == "POST" and request.url.path.rstrip("/").endswith(("/responses", "/chat/completions")):
         attempt = _WireAttempt(time.time_ns() // 1_000_000, time.monotonic_ns())
-        attempts.append(attempt)
+        trace.attempts.append(attempt)
         request.extensions["evoab_model_attempt"] = attempt
 
 
@@ -83,6 +88,31 @@ async def _response_headers(response):
     if attempt is not None:
         attempt.headers_ns = time.monotonic_ns()
         attempt.status = response.status_code
+
+
+def physical_run_calls(final):
+    """Expand a provider result into the sends observed within the active run."""
+    if current_llm_call_scope() is None:
+        return
+    trace = _wire_trace.get()
+    if trace is None:  # Providers without HTTP hooks expose one record per attempt.
+        yield final
+        return
+    if not trace.attempts:
+        return
+    for prior, following in zip(trace.attempts, trace.attempts[1:]):
+        rejected = prior.status is not None and prior.status >= 400
+        end = prior.headers_ns if rejected else following.start_ns
+        yield replace(final, started_at_ms=prior.started_at_ms, duration_ms=max(0, (end - prior.start_ns) // 1_000_000),
+                      finish_reason="error", usage=None, error_kind="endpoint_fallback",
+                      error_status_code=prior.status if rejected else None)
+    last = trace.attempts[-1]
+    usage = final.usage
+    if usage is not None and usage.timed_requests:
+        offset_ms = (last.start_ns - trace.started_ns) // 1_000_000
+        usage = replace(usage, ttft_ms=max(0, usage.ttft_ms - offset_ms))
+    yield replace(final, started_at_ms=last.started_at_ms, usage=usage,
+                  duration_ms=max(0, (trace.finished_ns - last.start_ns) // 1_000_000))
 
 
 class _Responses(ResponsesBackend):
@@ -152,34 +182,11 @@ class _OpenAIProvider(OpenAICompatProvider):
         return sdk
 
     def _record_llm_call(self, response, kwargs, *, observer, usage, started_at_ms, started_at_ns, finished_at_ns, stream):
-        attempts = _wire_attempts.get()
-        if attempts is None:
-            return super()._record_llm_call(response, kwargs, observer=observer, usage=usage, stream=stream,
-                                            started_at_ms=started_at_ms, started_at_ns=started_at_ns, finished_at_ns=finished_at_ns)
-        if not attempts:
-            return response
-        last = attempts[-1]
-        if len(attempts) > 1 and response.ttft_ms is not None:
-            response.ttft_ms = max(0, response.ttft_ms - (last.start_ns - started_at_ns) // 1_000_000)
-            if usage is not None:
-                usage = usage.with_timing(generation_ms=response.generation_ms, ttft_ms=response.ttft_ms)
-
-        def observe_requests(final):
-            for prior, following in zip(attempts, attempts[1:]):
-                # Responses feature negotiation can retry inside one nanobot call.
-                end = prior.headers_ns if prior.status is not None and prior.status >= 400 else following.start_ns
-                rejected = replace(final, started_at_ms=prior.started_at_ms,
-                                   duration_ms=max(0, (end - prior.start_ns) // 1_000_000),
-                                   finish_reason="error", usage=None, error_kind="endpoint_fallback",
-                                   error_status_code=prior.status if prior.status is not None and prior.status >= 400 else None)
-                try:
-                    observer(rejected)
-                except Exception:
-                    logging.getLogger(__name__).exception("Could not record an intermediate provider request")
-            observer(final)
-
-        return super()._record_llm_call(response, kwargs, observer=observe_requests, usage=usage, stream=stream,
-                                        started_at_ms=last.started_at_ms, started_at_ns=last.start_ns, finished_at_ns=finished_at_ns)
+        trace = _wire_trace.get()
+        if trace is not None:
+            trace.started_ns, trace.finished_ns = started_at_ns, finished_at_ns
+        return super()._record_llm_call(response, kwargs, observer=observer, usage=usage, stream=stream,
+                                        started_at_ms=started_at_ms, started_at_ns=started_at_ns, finished_at_ns=finished_at_ns)
 
 
 def make_provider(config, preset):
