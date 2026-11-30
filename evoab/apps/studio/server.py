@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -40,6 +42,25 @@ def create_app(runs_root: Path) -> FastAPI:
     app = FastAPI(title="EvoAB Studio", docs_url=None, redoc_url=None)
     app.include_router(model_settings_router())
     bench = Workbench(runs_root)
+    # Only the operator starting Studio can register prepared robot destinations.
+    services = {url.strip().rstrip("/") for url in os.environ.get(
+        "EVOAB_STUDIO_ROBOT_URLS", "http://127.0.0.1:18790,http://127.0.0.1:18791"
+    ).split(",") if url.strip()}
+
+    def authorize_robot(request: Request, env_url: str) -> None:
+        peer = request.client.host if request.client else ""
+        local_names = {"localhost", "127.0.0.1", "::1"}
+        try:
+            local_peer = ipaddress.ip_address(peer).is_loopback
+        except ValueError:
+            local_peer = False
+        origin = request.headers.get("origin")
+        if (not local_peer or request.url.hostname not in local_names
+                or (origin and origin != str(request.base_url).rstrip("/"))):
+            raise HTTPException(status_code=403, detail="Use loopback Studio or an authenticated loopback tunnel")
+        if env_url.rstrip("/") not in services:
+            raise HTTPException(status_code=403, detail="Register the episode URL in EVOAB_STUDIO_ROBOT_URLS")
+
     collection = RescanningCollection(bench.runs_root)
     app.mount("/replay", create_monitor_app(collection))
     app.mount("/static", StaticFiles(directory=STATIC), name="studio-static")
@@ -84,12 +105,13 @@ def create_app(runs_root: Path) -> FastAPI:
     # -- benchmarks -----------------------------------------------------------
 
     @app.post("/api/episodes/probe")
-    def probe(integration: str = Body(...), env_url: str = Body(...), profile: str = Body(...)) -> dict:
+    def probe(request: Request, integration: str = Body(...), env_url: str = Body(...), profile: str = Body(...)) -> dict:
         from evoab.embody import ROBOT_BACKENDS
         from evoab.envs import probe_episode
         target = ROBOT_BACKENDS.get(integration)
         if target is None or target.backend != profile:
             raise HTTPException(status_code=400, detail="Select a robot backend to inspect an episode URL")
+        authorize_robot(request, env_url)
         try:
             return probe_episode(integration, env_url)
         except (ValueError, OSError, RuntimeError) as error:
@@ -187,7 +209,10 @@ def create_app(runs_root: Path) -> FastAPI:
         return {"runs": items, "totals": bench.usage(items)}
 
     @app.post("/api/runs", status_code=201)
-    def run_start(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    def run_start(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        from evoab.embody import ROBOT_BACKENDS
+        if payload.get("integration") in ROBOT_BACKENDS:
+            authorize_robot(request, str(payload.get("env_url") or ""))
         return bench.launch(payload)
 
     @app.post("/api/runs/{launch_id}/stop")

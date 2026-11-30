@@ -139,6 +139,13 @@ decides success and the agent never sees the verdict.
 
 ## Connect a robot
 
+Studio accepts robot probes and launches from a local operator. Use the loopback
+Studio URL, or an authenticated SSH tunnel terminating on the Studio host.
+Set `EVOAB_STUDIO_ROBOT_URLS` to the comma-separated base URLs of prepared
+services before starting Studio. The defaults are `http://127.0.0.1:18790`
+and `http://127.0.0.1:18791`. The CLI and SDK use the URL selected by the
+operator directly.
+
 List targets with `evoab robots list`. Start the selected backend on the robot or simulation host.
 Set `ENV_URL` to its episode service address as reachable from the harness.
 Inspect the identity and cameras before starting the agent. A prepared service hosts one episode.
@@ -212,6 +219,30 @@ check its receipt and compare the measured pose before and after the step.
 Then complete a stacking episode and verify the service archives
 the RGB observations and reports native `task_success: true`.
 
+### Read-only R1 Lite kinematics
+
+Use the MuJoCo backend’s `kinematics_check` task to test reachability from an all-zero joint state.
+It loads the R1 Lite model with grasp sites between the fingertips, with the base and torso fixed
+and both arm and gripper joint positions set to zero. The scene contains only
+the robot. Each `check_move_feasibility` call starts from that zero state and reports
+whether the nominal pose waypoints have an IK solution. The service offers
+state and RGB observations and accepts no motion commands.
+
+Use the Python environment and pinned Galaxea assets from the preceding simulation setup. Start a
+separate service and connect to it as an R1 Lite robot target.
+
+```bash
+MUJOCO_GL=osmesa python -m evoab.embody.r1_lite.mujoco_sim \
+  --native-root ../GalaxeaManipSim --task kinematics_check \
+  --run-id r1-lite-ik --output-dir /tmp/r1-lite-ik --port 18791
+
+evoab run --robot r1_lite --backend mujoco --env-url http://127.0.0.1:18791 \
+  --run-id r1-lite-ik --task kinematics_check --recipe tools --model MODEL_PRESET
+```
+
+Give the session a pose target in world coordinates. Each check keeps the
+robot in the zero state for the next query.
+
 ### Galaxea R1 Lite hardware
 
 The [R1 Lite hardware adapter](../evoab/embody/r1_lite/adapter.py) uses Galaxea's
@@ -251,10 +282,13 @@ left = "/hdas/camera_wrist_left/color/image_raw/compressed"
 right = "/hdas/camera_wrist_right/color/image_raw/compressed"
 ```
 
-To expose `check_move_feasibility` during a hardware episode, install MuJoCo in
-the EvoAB environment with `uv pip install mujoco==3.3.7` and add the
+To expose `check_move_feasibility` during a hardware episode, add the
 installed robot's calibrated, expanded URDF to the hardware configuration.
-The path is relative to the TOML file unless absolute.
+EvoAB reads the arm geometry and joint limits directly from the URDF and
+checks waypoints using NumPy, which is included in the base installation.
+The path is relative to the TOML file unless absolute. When rolling back to the previous
+MuJoCo-based hardware adapter, reinstall its pinned MuJoCo dependency before
+restarting the read-only feasibility service.
 
 ```toml
 [kinematics]

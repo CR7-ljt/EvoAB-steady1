@@ -109,7 +109,9 @@ class GripperTools(ToolProvider):
         if not names or len(set(names)) != len(names) or not set(names) <= {*NAMES, CHECK_MOVE_FEASIBILITY}:
             raise ValueError("Select distinct supported gripper tools")
         can_check = supports_move_check(getattr(episode.description, "capabilities", ()))
-        self.names = tuple(name for name in names if name != CHECK_MOVE_FEASIBILITY or can_check)
+        read_only = episode.description.environment.metadata.get("read_only", False)
+        self.names = tuple(name for name in names if (name != CHECK_MOVE_FEASIBILITY or can_check)
+                           and (name != "move" or not read_only))
         self.episode = episode
         self.opening_models = episode.description.environment.metadata.get("gripper_opening_models", {})
 

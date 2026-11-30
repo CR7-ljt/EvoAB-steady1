@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- For zero-state R1 Lite reachability checks, start the simulator with
+  `--task kinematics_check` and select `--robot r1_lite --backend mujoco`
+  in place of `--benchmark r1_lite_kinematics`. The episode keeps its
+  fixed zero state, fingertip grasp sites, scene camera and read-only tools.
+
+- Move review and merge automation for all changes to CodeRabbit Automatic
+  Approvals and Triage. Replace the two-approval rule with one approval for
+  the current revision and retire the EvoAB merge App workflow. The package
+  build and four installation checks remain required.
+
+- Add the `r1_lite_kinematics` benchmark for read-only pose path checks from
+  an all-zero joint state in a robot-only R1 Lite MuJoCo scene.
+
 - Select R1 Lite with `--robot r1_lite --backend mujoco` or `--backend hardware`
   and a prepared episode URL. These replace `--benchmark r1_lite_mujoco` and
   `--benchmark r1_lite` in scripts and SDK configuration. Restart the simulator

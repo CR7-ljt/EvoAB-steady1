@@ -14,6 +14,7 @@ from evoab.envs.protocol.contracts import (
     ActionCommand, ArmState, EnvironmentState, HoldTarget, JointCommand, Pose, PoseCommand,
     PosePathCheckRequest, PosePathFailure, RequestRejected, StateMeasurement, StepReceipt,
 )
+from evoab.envs.protocol.contracts import ArmDescription, CameraDescription, EnvironmentDescription
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 from evoab.embody.r1_lite import MUJOCO
 from evoab.embody.r1_lite.interface import (
@@ -25,6 +26,7 @@ from evoab.envs.simulation import serve_episode, server_parser, source_root
 
 GALAXEA_REVISION = "abe7f5161eeaa150e6eaffdf443af5df7f23f356"
 TASK = "stack_blocks"
+KINEMATICS_TASK = "kinematics_check"
 INSTRUCTION = "Stack the red block on top of the blue block and release it."
 CAMERA_WIDTH, CAMERA_HEIGHT = 1280, 720
 SUBSTEPS = 50
@@ -41,7 +43,7 @@ def finger_joints(side: str) -> list[str]:
     return [f"{side}_gripper_finger_joint{i}" for i in (1, 2)]
 
 
-def build_model(asset_dir: Path, seed: int) -> mujoco.MjModel:
+def build_model(asset_dir: Path, seed: int, *, tabletop: bool) -> mujoco.MjModel:
     robot = ET.parse(asset_dir / "robot.urdf").getroot()
     effort_limits = {}
     for joint in robot.findall("joint"):
@@ -61,30 +63,37 @@ def build_model(asset_dir: Path, seed: int) -> mujoco.MjModel:
     if world is None:
         raise ValueError("The converted R1 Lite model is missing its worldbody")
     world.insert(0, ET.Element("light", pos="0 0 2.5", diffuse="0.8 0.8 0.8"))
-    ET.SubElement(world, "light", directional="true", pos="1 -0.8 1.9", dir="-0.45 0.5 -1",
-                  ambient="0.08 0.08 0.08", diffuse="0.25 0.25 0.25", specular="0 0 0", castshadow="false")
-    ET.SubElement(world, "geom", name="floor", type="plane", size="2 2 0.1", pos="0 0 -0.1",
-                  rgba="0.25 0.27 0.30 1")
-    ET.SubElement(world, "geom", name="table", type="box", size="0.26 0.38 0.025",
-                  pos=f"0.63 0 {TABLE_HEIGHT - 0.025}", rgba="0.67 0.59 0.47 1")
-    rng = np.random.default_rng(seed)
-    for name, y, color in (("red", 0.22, "0.85 0.10 0.10 1"), ("blue", 0.08, "0.09 0.25 0.88 1")):
-        x = 0.47 + rng.uniform(-0.015, 0.015)
-        block = ET.SubElement(world, "body", name=name, pos=f"{x} {y} {TABLE_HEIGHT + HALF_BLOCK}")
-        ET.SubElement(block, "freejoint")
-        ET.SubElement(block, "geom", name=f"{name}_block", type="box", mass="0.04",
-                      size=f"{HALF_BLOCK} {HALF_BLOCK} {HALF_BLOCK}", rgba=color,
-                      friction="1.5 0.01 0.001", condim="4")
-
     bodies = {body.attrib["name"]: body for body in world.iter("body")}
-    # The URDF camera link uses optical axes. MuJoCo cameras look along -Z with +Y up.
-    ET.SubElement(bodies["camera_head_left_link"], "camera", name="scene", quat="0 1 0 0", fovy="116")
+    if tabletop:
+        ET.SubElement(world, "light", directional="true", pos="1 -0.8 1.9", dir="-0.45 0.5 -1",
+                      ambient="0.08 0.08 0.08", diffuse="0.25 0.25 0.25", specular="0 0 0", castshadow="false")
+        ET.SubElement(world, "geom", name="floor", type="plane", size="2 2 0.1", pos="0 0 -0.1",
+                      rgba="0.25 0.27 0.30 1")
+        ET.SubElement(world, "geom", name="table", type="box", size="0.26 0.38 0.025",
+                      pos=f"0.63 0 {TABLE_HEIGHT - 0.025}", rgba="0.67 0.59 0.47 1")
+        rng = np.random.default_rng(seed)
+        for name, y, color in (("red", 0.22, "0.85 0.10 0.10 1"), ("blue", 0.08, "0.09 0.25 0.88 1")):
+            x = 0.47 + rng.uniform(-0.015, 0.015)
+            block = ET.SubElement(world, "body", name=name, pos=f"{x} {y} {TABLE_HEIGHT + HALF_BLOCK}")
+            ET.SubElement(block, "freejoint")
+            ET.SubElement(block, "geom", name=f"{name}_block", type="box", mass="0.04",
+                          size=f"{HALF_BLOCK} {HALF_BLOCK} {HALF_BLOCK}", rgba=color,
+                          friction="1.5 0.01 0.001", condim="4")
+
+        # The URDF camera link uses optical axes. MuJoCo cameras look along -Z with +Y up.
+        ET.SubElement(bodies["camera_head_left_link"], "camera", name="scene", quat="0 1 0 0", fovy="116")
+    else:
+        ET.SubElement(world, "light", pos="1.8 -2.2 2.2", dir="-1.8 2.2 -1.4",
+                      directional="true", diffuse="0.75 0.75 0.75", ambient="0.1 0.1 0.1")
+        ET.SubElement(world, "camera", name="scene", pos="1.8 -2.2 1.45",
+                      xyaxes="0.774 0.633 0 -0.128 0.157 0.979", fovy="42")
     actuators = ET.SubElement(scene, "actuator")
     for side in ARMS:
-        ET.SubElement(bodies[f"{side}_D405_link"], "camera", name=f"{side}_wrist", quat="0 1 0 0", fovy="58")
+        if tabletop:
+            ET.SubElement(bodies[f"{side}_D405_link"], "camera", name=f"{side}_wrist", quat="0 1 0 0", fovy="58")
         fingers = finger_joints(side)
         ET.SubElement(bodies[f"{side}_gripper_link"], "site", name=f"{side}_grasp",
-                      pos="0 0 0", size="0.004", rgba="0 0 0 0")
+                      pos="0 0 0" if tabletop else "0.056 0 0", size="0.004", rgba="0 0 0 0")
         for i in (1, 2):
             finger = bodies[f"{side}_gripper_finger_link{i}"]
             for geom in finger.findall("geom"):
@@ -105,7 +114,11 @@ def build_model(asset_dir: Path, seed: int) -> mujoco.MjModel:
 
 
 @dataclass(frozen=True)
-class Arm(KinematicArm):
+class Arm:
+    site: int
+    qpos: np.ndarray
+    dofs: np.ndarray
+    limits: np.ndarray
     drives: np.ndarray
     finger_qpos: np.ndarray
     finger_drives: np.ndarray
@@ -113,21 +126,35 @@ class Arm(KinematicArm):
     @classmethod
     def from_model(cls, model: mujoco.MjModel, side: str) -> Arm:
         names = arm_joints(side)
-        arm = KinematicArm.from_joints(model, f"{side}_grasp", names)
+        joints = [model.joint(name).id for name in names]
         fingers = [model.joint(name).id for name in finger_joints(side)]
-        return cls(arm.site, arm.qpos, arm.dofs, arm.limits, np.array([model.actuator(name).id for name in names]),
+        return cls(model.site(f"{side}_grasp").id, model.jnt_qposadr[joints], model.jnt_dofadr[joints],
+                   model.jnt_range[joints], np.array([model.actuator(name).id for name in names]),
                    model.jnt_qposadr[fingers],
                    np.array([model.actuator(name).id for name in finger_joints(side)]))
 
+    def chain_at_reference(self, model: mujoco.MjModel, data: mujoco.MjData) -> KinematicArm:
+        joints = model.dof_jntid[self.dofs]
+        quaternion = np.empty(4)
+        mujoco.mju_mat2Quat(quaternion, data.site_xmat[self.site])
+        return KinematicArm.from_reference(self.qpos, self.limits, data.xanchor[joints],
+                                           data.xaxis[joints], data.site_xpos[self.site], quaternion)
+
 
 class R1Lite:
+    tabletop = True
+    image_size = (CAMERA_HEIGHT, CAMERA_WIDTH)
+
     def __init__(self, asset_dir: Path, episode_id: str, seed: int, max_steps: int):
-        self.model = build_model(asset_dir, seed)
+        self.model = build_model(asset_dir, seed, tabletop=self.tabletop)
         self.model.vis.global_.offwidth = CAMERA_WIDTH
         self.model.vis.global_.offheight = CAMERA_HEIGHT
         self.data = mujoco.MjData(self.model)
         self.arms = {side: Arm.from_model(self.model, side) for side in ARMS}
-        self.ik = PosePathIK(self.model, self.arms)
+        mujoco.mj_kinematics(self.model, self.data)
+        self.ik = PosePathIK(self.model.qpos0, {
+            side: arm.chain_at_reference(self.model, self.data) for side, arm in self.arms.items()
+        })
         self.episode_id = episode_id
         self.seed = seed
         self.max_steps = max_steps
@@ -136,15 +163,20 @@ class R1Lite:
         self.ended = False
         self.outcome: dict | None = None
         self.renderer: mujoco.Renderer | None = None
-        for side, arm in self.arms.items():
-            self.data.qpos[arm.qpos] = self.data.ctrl[arm.drives] = HOME[side]
-            self.data.qpos[arm.finger_qpos] = self.data.ctrl[arm.finger_drives] = FINGER_TRAVEL
+        if self.tabletop:
+            for side, arm in self.arms.items():
+                self.data.qpos[arm.qpos] = self.data.ctrl[arm.drives] = HOME[side]
+                self.data.qpos[arm.finger_qpos] = self.data.ctrl[arm.finger_drives] = FINGER_TRAVEL
         mujoco.mj_forward(self.model, self.data)
-        self.description = robot_description(
+        self.description = self.describe(max_steps)
+
+    def describe(self, max_steps):
+        description = robot_description(
             frame="base_link", period_s=CONTROL_PERIOD_S, max_steps=max_steps,
             max_step_m=MAX_STEP_M, max_step_rad=MAX_STEP_RAD, physical_hardware=False, cameras=RGB_CAMERAS,
         )
-        self.description.metadata.update(robot=MUJOCO.robot, backend=MUJOCO.backend, observation_source="mujoco")
+        description.metadata.update(robot=MUJOCO.robot, backend=MUJOCO.backend, observation_source="mujoco")
+        return description
 
     def episode_identity(self):
         return INSTRUCTION, {"robot": MUJOCO.robot, "backend": MUJOCO.backend, "task_id": TASK, "seed": self.seed,
@@ -187,7 +219,7 @@ class R1Lite:
             measured = state.arms[side].control_pose
             if not within_pose_step(measured, target.pose, MAX_STEP_M, MAX_STEP_RAD):
                 raise RequestRejected(f"{side} requested pose exceeds the control limits")
-            q = self.ik.solve(arm, target.pose, seed=seed)
+            q = self.ik.solve(self.ik.arms[side], target.pose, seed=seed)
             if q is None:
                 return StepReceipt(accepted=False, state=state, execution_outcome="none",
                                    diagnostics={"reason": f"{side} grasp pose is unreachable"})
@@ -238,14 +270,15 @@ class R1Lite:
     def capture(self, cameras=None, *, high_resolution=False) -> CapturedObservation:
         names = select_cameras(self.description, cameras)
         if self.renderer is None:
-            self.renderer = mujoco.Renderer(self.model, height=CAMERA_HEIGHT, width=CAMERA_WIDTH)
+            height, width = self.image_size
+            self.renderer = mujoco.Renderer(self.model, height=height, width=width)
         frames = {}
         for name in names:
             self.renderer.update_scene(self.data, camera=name)
             frames[name] = CameraFrame(self.renderer.render())
         state = self.read_state()
         return CapturedObservation(self.episode_id, self.steps, time.time(), state.model_dump(mode="json"),
-                                   frames, terminated=self.outcome is not None and self.steps < self.max_steps,
+                                   frames, terminated=self.tabletop and self.outcome is not None and self.steps < self.max_steps,
                                    truncated=self.steps >= self.max_steps)
 
     def finish(self, reason: str, status: str | None = None) -> dict:
@@ -272,17 +305,53 @@ class R1LiteWithPoseCheck(R1Lite):
         return self.ik.check_path(request.waypoints, seed)
 
 
+class KinematicsEpisode(R1LiteWithPoseCheck):
+    """Read-only, robot-only world with the benchmark's fingertip grasp sites."""
+
+    tabletop = False
+    image_size = (480, 640)
+
+    def describe(self, max_steps):
+        return EnvironmentDescription(
+            arms=[ArmDescription(name=side, control_frame="world", grasp_site_description="Between the gripper fingertips.",
+                                 rotation_radius_m=0.09, joint_names=arm_joints(side)) for side in ARMS],
+            cameras=[CameraDescription(name="scene", has_depth=False, has_calibration=False)],
+            control_frequency_hz=25, max_episode_steps=max_steps,
+            metadata={"robot": MUJOCO.robot, "backend": MUJOCO.backend, "physical_hardware": False,
+                      "observation_source": "mujoco", "read_only": True},
+        )
+
+    def episode_identity(self):
+        return ("Use check_move_feasibility to evaluate pose targets from the all-zero joint state.",
+                {"robot": MUJOCO.robot, "backend": MUJOCO.backend, "task_id": KINEMATICS_TASK, "seed": self.seed,
+                 "native_revision": GALAXEA_REVISION, "simulator_version": mujoco.__version__})
+
+    def validate_commands(self, commands, mode):
+        raise RequestRejected("This episode only supports read-only kinematic checks")
+
+    def finish(self, reason, status=None):
+        if self.outcome is None:
+            self.ended = True
+            self.outcome = {"task_success": None, "native_steps": self.steps, "reason": reason,
+                            "task_id": KINEMATICS_TASK, "seed": self.seed}
+        return dict(self.outcome)
+
+
 def main():
     parser = server_parser(__doc__, 18790)
     parser.add_argument("--max-steps", type=int, default=1200)
     parser.add_argument("--pose-path-ik", action="store_true", help="Enable the same read-only path IK check as hardware with configured kinematics")
     args = parser.parse_args()
-    if args.task != TASK or args.seed < 0 or args.max_steps < 1 or args.depth:
-        parser.error(f"Use task {TASK}, a nonnegative seed, a positive step limit and RGB observations")
+    if args.task not in {TASK, KINEMATICS_TASK} or args.seed < 0 or args.max_steps < 1 or args.depth:
+        parser.error(f"Use task {TASK} or {KINEMATICS_TASK}, a nonnegative seed, a positive step limit and RGB observations")
     root = source_root(args.native_root, GALAXEA_REVISION)
     assets = root / "galaxea_sim" / "assets" / "r1_lite"
     backend = R1LiteWithPoseCheck if args.pose_path_ik else R1Lite
-    serve_episode(lambda: backend(assets, args.run_id, args.seed, args.max_steps), args, MUJOCO.integration)
+    capabilities = ("pose", "published_observations")
+    if args.task == KINEMATICS_TASK:
+        backend, capabilities = KinematicsEpisode, ("published_observations",)
+    serve_episode(lambda: backend(assets, args.run_id, args.seed, args.max_steps), args, MUJOCO.integration,
+                  capabilities=capabilities)
 
 
 if __name__ == "__main__":

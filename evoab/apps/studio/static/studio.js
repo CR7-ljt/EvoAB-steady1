@@ -746,6 +746,7 @@ function stepConfirm(body) {
 
 async function launchRun(event) {
   const w = S.wizard;
+  const isRobotRun = Boolean(w.bench.robot);
   const agent = selectedAgent();
   const options = w.agentOptions.get(agent.id);
   const button = event.currentTarget;
@@ -768,7 +769,7 @@ async function launchRun(event) {
     return;
   }
   Object.assign(S.history, { query: "", status: "all", bench: "all", model: "all" });
-  toast(w.bench.robot ? "已提交机器人任务" : "已提交评测");
+  toast(isRobotRun ? "已提交机器人任务" : "已提交评测");
   location.hash = "#history";
   await refresh();
 }

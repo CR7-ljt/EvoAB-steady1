@@ -1,77 +1,98 @@
-"""Read-only Cartesian kinematics for R1 Lite arm chains."""
+"""Fixed-base serial arm kinematics for R1 Lite pose-path checks."""
 
 from __future__ import annotations
 
+import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-import mujoco
 import numpy as np
+from numpy.typing import ArrayLike
 
 from evoab.envs.protocol.contracts import Pose, PosePathFailure, RequestRejected
+from evoab.tools.gripper.pose import quaternion_multiply, rpy_to_quaternion
+
+
+def _rotation_matrix(quat: np.ndarray) -> np.ndarray:
+    w, x, y, z = quat
+    return np.array([
+        [1 - 2 * (y*y + z*z), 2 * (x*y - w*z), 2 * (x*z + w*y)],
+        [2 * (x*y + w*z), 1 - 2 * (x*x + z*z), 2 * (y*z - w*x)],
+        [2 * (x*z - w*y), 2 * (y*z + w*x), 1 - 2 * (x*x + y*y)],
+    ])
 
 
 @dataclass(frozen=True)
 class KinematicArm:
-    site: int
     qpos: np.ndarray
-    dofs: np.ndarray
     limits: np.ndarray
+    # Successive base-to-joint and joint-to-tip offsets, all in the zero-pose base frame.
+    offsets: np.ndarray
+    axes: np.ndarray
+    tip_quaternion: np.ndarray
 
     @classmethod
-    def from_joints(cls, model: mujoco.MjModel, site: str, joint_names: list[str]) -> KinematicArm:
-        joints = [model.joint(name).id for name in joint_names]
-        return cls(model.site(site).id, model.jnt_qposadr[joints], model.jnt_dofadr[joints], model.jnt_range[joints])
+    def from_reference(
+        cls, qpos: ArrayLike, limits: ArrayLike, anchors: ArrayLike, axes: ArrayLike,
+        tip_position: ArrayLike, tip_quaternion: ArrayLike,
+    ) -> KinematicArm:
+        points = np.vstack((np.zeros(3), anchors, tip_position))
+        return cls(np.asarray(qpos, dtype=int), np.asarray(limits, dtype=float), np.diff(points, axis=0),
+                   np.asarray(axes, dtype=float), np.asarray(tip_quaternion, dtype=float))
+
+    def forward(self, joints: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        position = np.zeros(3)
+        orientation = np.array([1., 0., 0., 0.])
+        axes = np.empty_like(self.axes)
+        anchors = np.empty_like(self.axes)
+        for i, (axis, angle) in enumerate(zip(self.axes, joints, strict=True)):
+            rotation = _rotation_matrix(orientation)
+            position += rotation @ self.offsets[i]
+            anchors[i] = position
+            axes[i] = rotation @ axis
+            half = angle / 2
+            orientation = quaternion_multiply(orientation, np.r_[math.cos(half), math.sin(half) * axis])
+        position += _rotation_matrix(orientation) @ self.offsets[-1]
+        return position, quaternion_multiply(orientation, self.tip_quaternion), anchors, axes
 
 
 class PosePathIK:
-    def __init__(self, model: mujoco.MjModel, arms: dict[str, KinematicArm]):
-        self.model = model
+    def __init__(self, reference: np.ndarray, arms: dict[str, KinematicArm]):
+        self.reference = reference.copy()
         self.arms = arms
-        self.data = mujoco.MjData(model)
 
     def seed_from_joints(self, joints: dict[str, list[float]]) -> np.ndarray:
-        seed = self.model.qpos0.copy()
+        seed = self.reference.copy()
         for side, arm in self.arms.items():
             seed[arm.qpos] = joints[side]
         return seed
 
     def poses(self, seed: np.ndarray) -> dict[str, Pose]:
-        self.data.qpos[:] = seed
-        mujoco.mj_kinematics(self.model, self.data)
         poses = {}
         for side, arm in self.arms.items():
-            quaternion = np.empty(4)
-            mujoco.mju_mat2Quat(quaternion, self.data.site_xmat[arm.site])
-            poses[side] = Pose(position=self.data.site_xpos[arm.site], quaternion=quaternion)
+            position, orientation, _, _ = arm.forward(seed[arm.qpos])
+            poses[side] = Pose(position=position, quaternion=orientation)
         return poses
 
     def solve(self, arm: KinematicArm, pose: Pose, *, seed: np.ndarray) -> np.ndarray | None:
-        data = self.data
-        data.qpos[:] = seed
-        pos_jac = np.empty((3, self.model.nv))
-        rot_jac = np.empty_like(pos_jac)
-        current = np.empty(4)
-        inverse = np.empty(4)
-        delta = np.empty(4)
-        rotation = np.empty(3)
+        lower, upper = arm.limits.T
+        joints = np.clip(seed[arm.qpos], lower, upper)
         for _ in range(100):
-            mujoco.mj_kinematics(self.model, data)
-            mujoco.mj_comPos(self.model, data)
-            translation = pose.position - data.site_xpos[arm.site]
-            mujoco.mju_mat2Quat(current, data.site_xmat[arm.site])
-            mujoco.mju_negQuat(inverse, current)
-            mujoco.mju_mulQuat(delta, np.asarray(pose.quaternion), inverse)
-            mujoco.mju_quat2Vel(rotation, delta if delta[0] >= 0 else -delta, 1.0)
-            if np.linalg.norm(translation) < 0.001 and np.linalg.norm(rotation) < 0.01:
-                return data.qpos[arm.qpos].copy()
-            mujoco.mj_jacSite(self.model, data, pos_jac, rot_jac, arm.site)
-            jac = np.vstack((pos_jac[:, arm.dofs], 0.2 * rot_jac[:, arm.dofs]))
+            position, orientation, anchors, axes = arm.forward(joints)
+            translation = pose.position - position
+            delta = quaternion_multiply(pose.quaternion, orientation * [1, -1, -1, -1])
+            if delta[0] < 0:
+                delta = -delta
+            sine = np.linalg.norm(delta[1:])
+            angle = 2 * math.atan2(sine, delta[0])
+            if np.linalg.norm(translation) < 0.001 and angle < 0.01:
+                return joints
+            rotation = delta[1:] * (angle / sine if sine else 2.0)
+            jac = np.vstack((np.cross(axes, position - anchors).T, 0.2 * axes.T))
             error = np.r_[translation, 0.2 * rotation]
             step = jac.T @ np.linalg.solve(jac @ jac.T + 0.0001 * np.eye(6), error)
-            data.qpos[arm.qpos] = np.clip(data.qpos[arm.qpos] + np.clip(step, -0.15, 0.15),
-                                         arm.limits[:, 0], arm.limits[:, 1])
+            joints = np.clip(joints + np.clip(step, -0.15, 0.15), lower, upper)
         return None
 
     def check_path(self, waypoints: list[dict[str, Pose]], seed: np.ndarray) -> PosePathFailure | None:
@@ -90,24 +111,28 @@ class PosePathIK:
         return None
 
 
+def _vector(element: ET.Element | None, attribute: str, default: str) -> np.ndarray:
+    raw = default if element is None else element.get(attribute, default)
+    values = np.array([float(item) for item in raw.split()])
+    if values.shape != (3,) or not np.isfinite(values).all():
+        raise ValueError(f"Expected three finite URDF values for {attribute}, got {raw!r}")
+    return values
+
+
 def load_hardware_kinematics(
     urdf: Path,
     base_link: str,
     tip_links: dict[str, str],
     joint_names: dict[str, list[str]],
 ) -> PosePathIK:
-    """Import fixed-base arm chains and place sites at the SDK pose origins."""
+    """Read the rigid mounts, revolute axes and SDK tip frames from an expanded URDF."""
     robot = ET.parse(urdf).getroot()
     links = {link.attrib["name"] for link in robot.findall("link")}
     if base_link not in links or not set(tip_links.values()) <= links:
         raise ValueError("The kinematics URDF must define the configured base and tip links")
     by_child = {joint.find("child").attrib["link"]: joint for joint in robot.findall("joint")}
-    model_urdf = ET.Element("robot", name="r1_lite_kinematics")
-    # Keep named fixed bodies while compiling a model without visual or inertial assets.
-    ET.SubElement(ET.SubElement(model_urdf, "mujoco"), "compiler", fusestatic="false",
-                  boundmass="0.001", boundinertia="0.000001")
-    ET.SubElement(model_urdf, "link", name=base_link)
-    included_links = {base_link}
+    arms = {}
+    offset = 0
     for side, tip_link in tip_links.items():
         chain = {}
         child = tip_link
@@ -121,19 +146,30 @@ def load_hardware_kinematics(
         if ([joint.attrib["name"] for joint in active] != joint_names[side]
                 or any(joint.attrib["type"] != "revolute" or joint.find("mimic") is not None for joint in active)):
             raise ValueError(f"The {side} tip chain must contain the six SDK arm joints in order, with fixed mounts")
-        for child, joint in reversed(chain.items()):
-            if child not in included_links:
-                ET.SubElement(model_urdf, "link", name=child)
-                model_urdf.append(joint)
-                included_links.add(child)
-    spec = mujoco.MjSpec.from_string(ET.tostring(model_urdf, encoding="unicode"))
-    sites = {side: f"evoab_{side}_sdk_tip" for side in tip_links}
-    for side, link in tip_links.items():
-        spec.body(link).add_site(name=sites[side])
-    model = spec.compile()
-    arms = {side: KinematicArm.from_joints(model, sites[side], names) for side, names in joint_names.items()}
-    for side, arm in arms.items():
-        if (not np.all(np.isfinite(arm.limits)) or np.any(arm.limits[:, 0] >= arm.limits[:, 1])
-                or not all(model.joint(name).limited[0] for name in joint_names[side])):
-            raise ValueError(f"The {side} SDK arm joints require finite position limits in the kinematics URDF")
-    return PosePathIK(model, arms)
+
+        position = np.zeros(3)
+        orientation = np.array([1., 0., 0., 0.])
+        anchors, axes, limits = [], [], []
+        for joint in reversed(chain.values()):
+            origin = joint.find("origin")
+            position = position + _rotation_matrix(orientation) @ _vector(origin, "xyz", "0 0 0")
+            orientation = quaternion_multiply(orientation, rpy_to_quaternion(_vector(origin, "rpy", "0 0 0")))
+            if joint.attrib["type"] == "fixed":
+                continue
+            axis = _vector(joint.find("axis"), "xyz", "1 0 0")
+            length = np.linalg.norm(axis)
+            if length == 0:
+                raise ValueError(f"The {side} joint {joint.attrib['name']} has a zero axis")
+            limit = joint.find("limit")
+            if limit is None or not {"lower", "upper"} <= limit.attrib.keys():
+                raise ValueError(f"The {side} SDK arm joints require finite position limits in the kinematics URDF")
+            lower, upper = float(limit.attrib["lower"]), float(limit.attrib["upper"])
+            if not (math.isfinite(lower) and math.isfinite(upper) and lower < upper):
+                raise ValueError(f"The {side} SDK arm joints require finite position limits in the kinematics URDF")
+            anchors.append(position)
+            axes.append(_rotation_matrix(orientation) @ (axis / length))
+            limits.append((lower, upper))
+        qpos = np.arange(offset, offset + len(active))
+        arms[side] = KinematicArm.from_reference(qpos, limits, anchors, axes, position, orientation)
+        offset += len(active)
+    return PosePathIK(np.zeros(offset), arms)

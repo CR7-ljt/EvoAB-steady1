@@ -28,7 +28,8 @@ class SceneOptions(BaseModel):
 def unavailable_sensor_and_motion_tools(info: EpisodeInfo) -> list[str]:
     """Optional prepared-episode tools unavailable with the default perception configuration."""
     specs = scene.camera_tool_specs(info.environment, segmentation_enabled=False)
-    optional = {"get_robot_status": LIVE_ROBOT_STATE in info.capabilities,
+    optional = {"move": not info.environment.metadata.get("read_only", False),
+                "get_robot_status": LIVE_ROBOT_STATE in info.capabilities,
                 "locate": any(spec.name == "locate" for spec in specs),
                 CHECK_MOVE_FEASIBILITY: supports_move_check(info.capabilities)}
     return [name for name, available in optional.items() if not available]
