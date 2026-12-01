@@ -63,8 +63,8 @@ def _parse_proxy(url: str):
     if not text or any(ch.isspace() for ch in text):
         return None
     has_scheme = "://" in text
-    parsed = urlsplit(text if has_scheme else f"http://{text}")
     try:
+        parsed = urlsplit(text if has_scheme else f"http://{text}")
         port = parsed.port
     except ValueError:
         return None
@@ -191,11 +191,12 @@ def resolve_build_network(
     Precedence:
     1. Explicit ``BUILD_VARIABLES`` in ``environ`` are always kept.
     2. ``EVOAB_CONTAINER_BUILD_PROXY=1`` forwards host proxy variables; ``=0`` disables them.
-    3. Otherwise, verify unauthenticated HTTPS (and separately HTTP) host proxies against
+    3. Otherwise, independently verify unauthenticated HTTPS and HTTP host proxies against
        Hugging Face and forward only the protocol proxies that passed; dead, bypassed, or
        credentialed proxies are not auto-forwarded.
-    4. Without a forwarded proxy and without an explicit mirror override, probe direct access
-       to Hugging Face and fall back to mainland China mirrors when unreachable.
+    4. When no HTTPS proxy is forwarded and no explicit mirror override is set, probe direct
+       access to Hugging Face and fall back to mainland China mirrors when unreachable, while
+       preserving any verified HTTP proxy.
     """
     env = os.environ if environ is None else environ
     explicit_build = {key: env[key] for key in BUILD_VARIABLES if env.get(key)}
@@ -203,16 +204,20 @@ def resolve_build_network(
     override = _proxy_override(env)
 
     forwarded_proxy: dict[str, str] = {}
+    proxy_mode = False
     if override is True:
-        forwarded_proxy = host_proxy
+        if any(key in host_proxy for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")):
+            forwarded_proxy = host_proxy
+            proxy_mode = True
     elif override is None:
         verified_https = _verified_scheme_vars(host_proxy, "https", probe)
-        if verified_https:
-            verified_http = _verified_scheme_vars(host_proxy, "http", probe)
+        verified_http = _verified_scheme_vars(host_proxy, "http", probe)
+        if verified_https or verified_http:
             no_proxy = {key: host_proxy[key] for key in ("no_proxy", "NO_PROXY") if key in host_proxy}
             forwarded_proxy = {**verified_http, **verified_https, **no_proxy}
+            proxy_mode = bool(verified_https)
 
-    if forwarded_proxy:
+    if proxy_mode:
         primary = (
             forwarded_proxy.get("https_proxy")
             or forwarded_proxy.get("HTTPS_PROXY")
@@ -227,25 +232,34 @@ def resolve_build_network(
             build_vars=explicit_build,
         )
 
+    http_suffix = ""
+    if forwarded_proxy:
+        http_primary = (
+            forwarded_proxy.get("http_proxy")
+            or forwarded_proxy.get("HTTP_PROXY")
+            or next(iter(forwarded_proxy.values()))
+        )
+        http_suffix = f"; HTTP proxy ({_redact_proxy(http_primary)})"
+
     if any(key in explicit_build for key in CHINA_MIRRORS):
         return BuildNetwork(
             mode="custom",
-            label="configured package and model mirrors",
-            proxy_vars={},
+            label=f"configured package and model mirrors{http_suffix}",
+            proxy_vars=forwarded_proxy,
             build_vars=explicit_build,
         )
 
     if probe({}):
         return BuildNetwork(
             mode="direct",
-            label="public package and model hubs",
-            proxy_vars={},
+            label=f"public package and model hubs{http_suffix}",
+            proxy_vars=forwarded_proxy,
             build_vars=explicit_build,
         )
 
     return BuildNetwork(
         mode="mirrors",
-        label="mainland China mirrors (Tsinghua, hf-mirror)",
-        proxy_vars={},
+        label=f"mainland China mirrors (Tsinghua, hf-mirror){http_suffix}",
+        proxy_vars=forwarded_proxy,
         build_vars={**CHINA_MIRRORS, **explicit_build},
     )

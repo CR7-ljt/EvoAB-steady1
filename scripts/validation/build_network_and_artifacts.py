@@ -64,6 +64,69 @@ class BuildNetworkTests(unittest.TestCase):
         self.assertEqual(net.proxy_vars, {"https_proxy": "http://172.16.0.13:5848", "no_proxy": "localhost"})
         self.assertNotIn("http_proxy", net.proxy_vars)
 
+    def test_verifies_http_proxy_independently_of_https_proxy(self):
+        http_only_env = {
+            "http_proxy": "http://172.16.0.13:5848",
+            "no_proxy": "localhost",
+        }
+        direct = resolve_build_network(
+            http_only_env,
+            probe=lambda proxies: not proxies or proxies.get("http") == "http://172.16.0.13:5848",
+        )
+        self.assertEqual(direct.mode, "direct")
+        self.assertEqual(direct.label, "public package and model hubs; HTTP proxy (http://172.16.0.13:5848)")
+        self.assertEqual(direct.proxy_vars, {"http_proxy": "http://172.16.0.13:5848", "no_proxy": "localhost"})
+        self.assertEqual(direct.build_vars, {})
+
+        dead_https_env = {
+            "http_proxy": "http://172.16.0.13:5848",
+            "https_proxy": "http://127.0.0.1:7890",
+            "no_proxy": "localhost",
+        }
+        mirrors = resolve_build_network(
+            dead_https_env,
+            probe=lambda proxies: proxies.get("http") == "http://172.16.0.13:5848",
+        )
+        self.assertEqual(mirrors.mode, "mirrors")
+        self.assertEqual(
+            mirrors.label,
+            "mainland China mirrors (Tsinghua, hf-mirror); HTTP proxy (http://172.16.0.13:5848)",
+        )
+        self.assertEqual(mirrors.proxy_vars, {"http_proxy": "http://172.16.0.13:5848", "no_proxy": "localhost"})
+        self.assertNotIn("https_proxy", mirrors.proxy_vars)
+        self.assertEqual(mirrors.build_vars, CHINA_MIRRORS)
+
+        custom = resolve_build_network(
+            {
+                "http_proxy": "http://172.16.0.13:5848",
+                "HF_ENDPOINT": "https://mirror.example.com",
+            },
+            probe=lambda proxies: proxies.get("http") == "http://172.16.0.13:5848",
+        )
+        self.assertEqual(custom.mode, "custom")
+        self.assertEqual(custom.proxy_vars, {"http_proxy": "http://172.16.0.13:5848"})
+        self.assertEqual(custom.build_vars, {"HF_ENDPOINT": "https://mirror.example.com"})
+
+    def test_malformed_ipv6_proxy_is_ignored_and_valid_ipv6_works(self):
+        self.assertEqual(_redact_proxy("http://[::1"), "<redacted>")
+        self.assertEqual(_redact_proxy("[::1"), "<redacted>")
+        self.assertEqual(_redact_proxy("http://[::1]:8080"), "http://[::1]:8080")
+
+        malformed = resolve_build_network(
+            {"https_proxy": "http://[::1"},
+            probe=lambda proxies: not proxies,
+        )
+        self.assertEqual(malformed.mode, "direct")
+        self.assertEqual(malformed.proxy_vars, {})
+
+        valid_ipv6 = resolve_build_network(
+            {"https_proxy": "http://[::1]:8080"},
+            probe=lambda proxies: proxies.get("https") == "http://[::1]:8080",
+        )
+        self.assertEqual(valid_ipv6.mode, "proxy")
+        self.assertEqual(valid_ipv6.label, "host proxy (http://[::1]:8080)")
+        self.assertEqual(valid_ipv6.proxy_vars, {"https_proxy": "http://[::1]:8080"})
+
     def test_skips_auto_probe_for_credentialed_proxy_and_redacts_all_forms(self):
         probed: list[dict[str, str]] = []
 
