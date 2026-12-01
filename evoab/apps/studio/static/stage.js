@@ -352,7 +352,8 @@
         preload: "metadata",
       }));
     } else if (viewFrame && Object.keys(viewFrame.cameras).length) {
-      const camEntries = Object.entries(viewFrame.cameras);
+      const camRank = (n) => ({ agentview: 0, static: 0, frontview: 1, sideview: 2, wrist: 5, gripper: 5, robot0_eye_in_hand: 5 }[n] ?? 3);
+      const camEntries = Object.entries(viewFrame.cameras).sort(([a], [b]) => camRank(a) - camRank(b));
       const camsGrid = el("div", { class: "stage-cams", style: `--cams:${Math.min(camEntries.length, 3)}` });
       camEntries.forEach(([camName, relPath], idx) => {
         const previewSrc = traceFileUrl(run.id, relPath, 960);

@@ -167,7 +167,7 @@ function methodLabel(value) {
 
 function cameraLabel(name, idx) {
   return ({
-    agentview: "全景视角", wrist: "腕部相机", robot0_eye_in_hand: "腕部相机",
+    agentview: "全景视角", wrist: "腕部相机", gripper: "腕部相机", robot0_eye_in_hand: "腕部相机",
     static: "固定视角", frontview: "正面视角", sideview: "侧面视角",
   })[name] || `相机 ${idx + 1}`;
 }
@@ -1413,7 +1413,11 @@ async function renderSettingsOverview(body) {
 // ── Routing & Boot ──────────────────────────────────────────────────────────
 
 function parseHash() {
-  const raw = location.hash.slice(1) || "new";
+  const full = location.hash.slice(1) || "new";
+  const [raw, qs = ""] = full.split("?");
+  const params = new URLSearchParams(qs);
+  const tab = params.get("tab");
+  if (tab === "steps" || tab === "details") Stage.tab = tab;
   const [head, ...rest] = raw.split("/");
   if (head === "run" || head === "launch") {
     return { page: "run", arg: head === "launch" ? raw : rest.join("/") };
