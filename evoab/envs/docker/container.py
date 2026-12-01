@@ -63,12 +63,11 @@ from importlib import resources
 from pathlib import Path
 from typing import NamedTuple
 
+from .network import BUILD_VARIABLES, PROXY_VARIABLES, resolve_build_network
+
 PREFIX = "docker://"
 #: Where the host's ``evoab`` package is mounted read-only in every container (``|code``).
 CODE_ROOT = "/opt/evoab-runtime"
-#: Host variables forwarded into the local layer's build (package and model mirrors).
-BUILD_VARIABLES = ("PIP_INDEX_URL", "UV_INDEX_URL", "UV_DEFAULT_INDEX", "HF_ENDPOINT", "UBUNTU_MIRROR")
-PROXY_VARIABLES = ("http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
 
 
 @dataclass(frozen=True)
@@ -289,19 +288,6 @@ def _stream(command, report, *, cwd=None, environment=None, stdin=None) -> None:
         raise RuntimeError(f"{Path(str(command[0])).name} {command[1]} failed with exit code {process.returncode}")
 
 
-def _build_args() -> list[str]:
-    """Builds use the host network; a proxy is forwarded only when EVOAB_CONTAINER_BUILD_PROXY=1."""
-    arguments = ["--network", "host"]
-    if os.environ.get("EVOAB_CONTAINER_BUILD_PROXY") == "1":
-        for key in PROXY_VARIABLES:
-            if os.environ.get(key):
-                arguments += ["--build-arg", f"{key}={os.environ[key]}"]
-    for key in BUILD_VARIABLES:
-        if os.environ.get(key):
-            arguments += ["--build-arg", f"{key}={os.environ[key]}"]
-    return arguments
-
-
 def _fetch_sources(spec: ContainerSpec, report) -> Path:
     """Shallow-fetch the recipe's pinned git sources on the host; return the build context.
 
@@ -360,6 +346,10 @@ def build_runtime_image(spec: ContainerSpec, wheel: Path | None, version: str, r
         if report is not None:
             report(f"Reusing {tag}: recipe and dependencies are unchanged")
         return tag
+    network = resolve_build_network()
+    if report is not None:
+        report(f"Build network: {network.label}")
+    build_args = network.docker_build_args()
     # Only now provide the base the layer builds on.
     if local_image:
         # Docker builders resolve FROM by name; give the verified content ID a local tag.
@@ -370,10 +360,10 @@ def build_runtime_image(spec: ContainerSpec, wheel: Path | None, version: str, r
     elif spec.build == "native":
         forwarded = [arg for key in spec.build_args if os.environ.get(key)
                      for arg in ("--build-arg", f"{key}={os.environ[key]}")]
-        _stream([docker(), "build", "-t", base, *_build_args(), *forwarded, str(context)], report)
+        _stream([docker(), "build", "-t", base, *build_args, *forwarded, str(context)], report)
     elif not _image_present(base):
         build_context = _fetch_sources(spec, report) if spec.sources else recipe.parent
-        _stream([docker(), "build", "-t", base, "-f", recipe, *_build_args(), build_context], report)
+        _stream([docker(), "build", "-t", base, "-f", recipe, *build_args, build_context], report)
     with tempfile.TemporaryDirectory(prefix="evoab-image-") as context:
         context_path = Path(context)
         python = shlex.quote(spec.python)
@@ -405,7 +395,7 @@ def build_runtime_image(spec: ContainerSpec, wheel: Path | None, version: str, r
                  "ENTRYPOINT []", "CMD []", f'LABEL org.evoab.integration="{spec.integration}" '
                  + (f'org.evoab.version="{version}"' if wheel else 'org.evoab.code="mounted"')]
         (context_path / "Dockerfile").write_text("\n".join(line for line in lines if line) + "\n", encoding="utf-8")
-        _stream([docker(), "build", "-t", tag, *_build_args(), context_path], report)
+        _stream([docker(), "build", "-t", tag, *build_args, context_path], report)
     return tag
 
 

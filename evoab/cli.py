@@ -10,6 +10,7 @@ from pathlib import Path
 
 from evoab import __version__
 from evoab.config import (
+    REASONING_EFFORTS,
     _nonnegative,
     public_config,
     resolve_config,
@@ -115,7 +116,7 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
         "--experience-dir",
         help="Directory carrying skills/programs between episodes of a method that carries experience")
     agent.add_argument("--model", help="Model preset for the entry role (evoab models; unless the recipe pins one)")
-    agent.add_argument("--reasoning-effort", choices=("none", "minimal", "low", "medium", "high", "xhigh", "max"),
+    agent.add_argument("--reasoning-effort", choices=REASONING_EFFORTS,
                        default=None, help="Reasoning effort of the entry role's model (default: the preset's)")
     services = common.add_argument_group("Services")
     services.add_argument("--env-url", dest="env_url",

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Unify Docker build network resolution across `evoab images pull`, Studio, the
+  SDK and `evoab benchmarks check` (`evoab/envs/docker/network.py`): reachable
+  unauthenticated HTTP(S) host proxies are verified per protocol and forwarded
+  automatically, stale or unreachable proxies are ignored, and mainland China
+  mirrors are selected when direct access to Hugging Face fails
+  (`EVOAB_CONTAINER_BUILD_PROXY=0|1` overrides, including proxies with
+  credentials). Align Studio and `evoab runs launch` reasoning effort choices
+  with `evoab run` (`evoab/config.py:REASONING_EFFORTS`).
+
+- Create `ArtifactStore` `images/` and `artifacts/` directories lazily on write
+  and store managed environment outputs directly under `environment/images/`
+  and `environment/artifacts/` instead of nested `environment/artifacts/...`.
+  Existing readers continue to resolve previously recorded archives.
+
 - The SimpleMemVLA actor can serve the RMBench policy profile. The source
   checkout includes its pinned reference simulator and baseline recorder in
   `scripts/validation/` for external policy validation. Managed benchmark

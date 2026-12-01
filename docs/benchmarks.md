@@ -22,11 +22,13 @@ number of native steps and uses that stride throughout the episode.
 CALVIN uses a stride of 12 steps and the LIBERO family uses 8. Custom
 benchmarks set their stride through `control_hz`.
 
-The environment artifact store saves one PNG per available camera in `images/`.
-Snapshot manifests in `artifacts/` identify the archived groups by
-`sampled_step` and `captured_at`. Fresh camera observations for policy inference
-and tools use temporary storage. Rebuild and restart existing environment
-services to use this policy.
+The environment artifact store saves one PNG per available camera in `images/`
+and snapshot manifests in `artifacts/` under the environment's output directory
+(`environment/images/` and `environment/artifacts/` inside a managed run
+directory). The manifests identify the archived groups by `sampled_step` and
+`captured_at`. Fresh camera observations for policy inference and tools use
+temporary storage. Rebuild and restart existing environment services to use this
+policy.
 
 ## Benchmark images
 
@@ -67,10 +69,15 @@ evoab benchmarks tasks libero --suite libero_spatial
 evoab run --benchmark libero --task libero_spatial/TASK …   # starts the container, runs, stops it
 ```
 
-Builds pick package and model mirrors automatically when Hugging Face is
-unreachable; set `PIP_INDEX_URL`, `HF_ENDPOINT` and similar variables to
-override, or `EVOAB_CONTAINER_BUILD_PROXY=1` to forward the host proxy. An
-image archive made with `docker save` can be imported instead of pulling
+Image builds (`evoab images pull`, Studio, and the SDK) share one build-network
+resolver: reachable unauthenticated HTTP(S) host proxies are verified per protocol
+and forwarded automatically, stale or unreachable proxies are ignored, and
+package/model mirrors (Tsinghua and `hf-mirror.com`) are injected automatically
+when direct access to Hugging Face fails. Set `PIP_INDEX_URL`, `HF_ENDPOINT` and similar variables to override mirrors, or
+set `EVOAB_CONTAINER_BUILD_PROXY=0` to disable host proxy forwarding. Setting
+`EVOAB_CONTAINER_BUILD_PROXY=1` forwards the full host proxy URLs as
+`docker build --build-arg` values, including any embedded credentials (visible
+in the host process list and potentially in image metadata). An image archive made with `docker save` can be imported instead of pulling
 (`evoab images pull BENCHMARK --archive FILE`, or Studio). `evoab images rm` (Studio: 卸载) removes a Docker deployment.
 LIBERO-PRO's optional expert preview videos are downloaded separately with
 `evoab benchmarks previews libero_pro`. `--wheel`
