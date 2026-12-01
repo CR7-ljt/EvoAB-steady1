@@ -1733,6 +1733,119 @@ class ArchiveAndProviderTests(unittest.TestCase):
             self.assertTrue(info["usage_complete"])
             self.assertEqual(info["usage"]["total_tokens"], 9)
 
+    def test_model_client_default_sdk_transport_handles_httpx2_and_endpoint_fallback(self):
+        """Exercise the real unmocked nanobot + AsyncOpenAI client (httpx and httpx2) over local HTTP."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+        from nanobot.config.schema import Config
+        from openai import DefaultAsyncHttpxClient
+        from evoab.agent.models.catalog import ModelClient
+        from evoab.records.artifacts.usage import read_run_calls
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                if self.path.rstrip("/").endswith("/responses"):
+                    body = json.dumps({"error": {"message": "responses unsupported"}}).encode()
+                    self.send_response(404)
+                    self.send_header("Content-Type", "application/json")
+                elif payload.get("stream"):
+                    chunks = [
+                        {"id": "chatcmpl-stream-1", "object": "chat.completion.chunk", "created": 1,
+                         "model": "stub-model", "choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": None}]},
+                        {"id": "chatcmpl-stream-1", "object": "chat.completion.chunk", "created": 1,
+                         "model": "stub-model", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                         "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30,
+                                   "completion_tokens_details": {"reasoning_tokens": 17}}},
+                    ]
+                    body = ("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                else:
+                    body = json.dumps({
+                        "id": "chatcmpl-local-1",
+                        "object": "chat.completion",
+                        "created": 1,
+                        "model": "stub-model",
+                        "choices": [{"index": 0, "finish_reason": "stop",
+                                     "message": {"role": "assistant", "content": "ok"}}],
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30,
+                                  "completion_tokens_details": {"reasoning_tokens": 17}},
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        clean_env = {k: v for k, v in os.environ.items()
+                     if k.lower() not in {"http_proxy", "https_proxy", "all_proxy"}}
+        try:
+            cfg = Config.model_validate({
+                "providers": {
+                    "custom-local": {
+                        "api_key": "test-key",
+                        "api_base": f"http://127.0.0.1:{port}/v1",
+                        "api": {"supported_apis": ["responses", "chat_completions"], "preferred_api": "responses"},
+                    },
+                },
+                "model_presets": {
+                    "local-stub": {"provider": "custom-local", "model": "stub-model", "max_tokens": 64},
+                },
+            })
+            # Exercise both nanobot's cloud default (http_client=None -> AsyncOpenAI DefaultAsyncHttpxClient,
+            # which uses httpx2 on openai>=3) and nanobot's local httpx.AsyncClient path.
+            for is_local in (False, True):
+                with self.subTest(is_local=is_local), tempfile.TemporaryDirectory() as name, \
+                        patch.dict(os.environ, clean_env, clear=True), \
+                        patch("evoab.agent.models.catalog.load_config", return_value=cfg), \
+                        patch("nanobot.llm_usage.service.record_llm_call"):
+                    root = Path(name)
+                    client = ModelClient("local-stub")
+                    client._provider._is_local = is_local
+                    try:
+                        with llm_call_scope(root, role="main", phase="direct", preset="local-stub"):
+                            comp = client.complete([{"role": "user", "content": "ping"}])
+                            streamed = client._loop.run_until_complete(
+                                client._provider.chat_stream_with_retry(
+                                    messages=[{"role": "user", "content": "ping"}],
+                                    model="stub-model",
+                                    max_tokens=64,
+                                )
+                            )
+                        if not is_local:
+                            self.assertIsInstance(client._provider._client._client, DefaultAsyncHttpxClient)
+                    finally:
+                        client.close()
+                    self.assertIsNone(comp.error)
+                    self.assertEqual((comp.finish_reason, comp.content), ("stop", "ok"))
+                    self.assertEqual((streamed.finish_reason, streamed.content), ("stop", "ok"))
+                    calls, intact = read_run_calls(root, check_measurements=False)
+                    self.assertTrue(intact)
+                    self.assertEqual(len(calls), 4)
+                    self.assertEqual((calls[0]["error_kind"], calls[0]["error_status_code"]), ("endpoint_fallback", 404))
+                    self.assertEqual((calls[1]["finish_reason"], calls[1]["stream"]), ("stop", False))
+                    self.assertTrue(calls[1].get("accounting_complete", True))
+                    self.assertEqual(calls[1]["usage"]["reasoning_tokens"], 17)
+                    self.assertEqual(calls[1]["usage"]["total_tokens"], 30)
+                    self.assertEqual((calls[2]["error_kind"], calls[2]["error_status_code"]), ("endpoint_fallback", 404))
+                    self.assertEqual((calls[3]["finish_reason"], calls[3]["stream"]), ("stop", True))
+                    self.assertTrue(calls[3].get("accounting_complete", True))
+                    self.assertEqual(calls[3]["usage"]["reasoning_tokens"], 17)
+                    self.assertEqual(calls[3]["usage"]["total_tokens"], 30)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
