@@ -34,6 +34,11 @@ def within_pose_step(measured: Pose, target: Pose, max_step_m: float, max_step_r
             and 2 * math.acos(min(1.0, dot)) <= max_step_rad)
 
 
+def same_pose(first: Pose, second: Pose) -> bool:
+    """Allow only numeric roundoff and the equivalent quaternion sign when recognizing a hold."""
+    return within_pose_step(first, second, max_step_m=1e-10, max_step_rad=1e-7)
+
+
 def validate_path_start(start: EnvironmentState, measured: EnvironmentState) -> None:
     if start.arms.keys() != measured.arms.keys() or any(len(arm.joints) != 6 for arm in start.arms.values()):
         raise RequestRejected("The pose path start must include measured poses and joints for both arms")

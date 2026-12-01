@@ -19,8 +19,8 @@ from evoab.envs.protocol.contracts import ArmDescription, CameraDescription, Env
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 from evoab.embody.r1_lite import MUJOCO
 from evoab.embody.r1_lite.interface import (
-    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, RGB_CAMERAS, arm_joints, robot_description,
-    rejected_ik_step, select_cameras, validate_path_start, validate_pose_commands, within_pose_step,
+    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, RGB_CAMERAS, arm_joints, rejected_ik_step, robot_description,
+    same_pose, select_cameras, validate_path_start, validate_pose_commands, within_pose_step,
 )
 from evoab.embody.r1_lite.kinematics import IKGuards, KinematicArm, KinematicsConfig, PosePathIK
 from evoab.envs.simulation import serve_episode, server_parser, source_root
@@ -219,7 +219,7 @@ class R1Lite:
                 measured = state.arms[side].control_pose
                 if not within_pose_step(measured, target.pose, MAX_STEP_M, MAX_STEP_RAD):
                     raise RequestRejected(f"{side} requested pose exceeds the control limits")
-                pose = None if target.pose == measured else target.pose
+                pose = None if same_pose(target.pose, measured) else target.pose
                 opening = target.gripper
             q = self.ik.solve(side, pose, seed=seed)
             if isinstance(q, PosePathFailure):
@@ -303,7 +303,7 @@ class R1LiteWithPoseCheck(R1Lite):
         measured = self.read_state()
         validate_path_start(request.start.state, measured)
         seed = self.ik.seed_from_joints({side: arm.joints for side, arm in measured.arms.items()})
-        start_poses = {side: arm.control_pose for side, arm in request.start.state.arms.items()}
+        start_poses = {side: arm.control_pose for side, arm in measured.arms.items()}
         return self.ik.check_path(request.waypoints, seed, start_poses)
 
 

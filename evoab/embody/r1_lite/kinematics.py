@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from evoab.envs.protocol.contracts import FiniteFloat, Pose, PosePathFailure, RequestRejected
 from evoab.tools.gripper.pose import quaternion_multiply, rpy_to_quaternion
 
-from .interface import ARMS, arm_joints
+from .interface import ARMS, arm_joints, same_pose
 
 
 class IKGuards(BaseModel):
@@ -170,9 +170,6 @@ class PosePathIK:
                 jump = self._joint_jump(side, waypoint_index, measured, joints)
                 if jump is not None:
                     return jump
-                if (iteration == 0 and np.array_equal(joints, measured)
-                        and position_error < 1e-10 and angle < 1e-10):
-                    return joints
             if iteration == 0 or reached:
                 singular_values = np.linalg.svd(jac, compute_uv=False)
                 ratio = float(singular_values[-1] / singular_values[0])
@@ -206,7 +203,7 @@ class PosePathIK:
                 raise RequestRejected("Each pose waypoint must include both arms")
             next_seed = seed.copy()
             for side, arm in self.arms.items():
-                target = None if waypoint[side] == previous[side] else waypoint[side]
+                target = None if same_pose(waypoint[side], previous[side]) else waypoint[side]
                 joints = self.solve(side, target, seed=seed, waypoint_index=index)
                 if isinstance(joints, PosePathFailure):
                     return joints

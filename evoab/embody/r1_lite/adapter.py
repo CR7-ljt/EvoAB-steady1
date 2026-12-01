@@ -201,7 +201,7 @@ class R1LiteHardware:
         except (RuntimeError, ValueError, OSError) as error:
             raise RequestRejected(f"Fresh robot state is unavailable: {error}") from error
         validate_path_start(request.start.state, self._state(feedback))
-        start_poses = {side: arm.control_pose for side, arm in request.start.state.arms.items()}
+        start_poses = {side: arm.pose for side, arm in feedback.arms.items()}
         return self._ik.check_path(request.waypoints, self._kinematics_seed(feedback), start_poses)
 
     def validate_commands(self, commands: list[ActionCommand], mode: str) -> None:
