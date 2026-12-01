@@ -107,9 +107,9 @@ def summarize_run(
     if finished:
         if result.get("task_success"):
             status = "success"
-        elif result.get("error") or (target and result.get("accepted") is False):
+        elif result.get("error") or result.get("accepted") is False:
             status = "error"
-        elif target and result.get("task_success") is None and not result.get("failure_category"):
+        elif result.get("task_success") is None and not result.get("failure_category"):
             status = "unverified"
         else:
             status = "failure"
@@ -135,6 +135,18 @@ def summarize_run(
         accounting = {"usage": empty_usage(), "usage_complete": False}
     if LLM_CALLS_FILE in ((result or {}).get("storage_errors") or {}):
         accounting["usage_complete"] = False
+    identity = (result or {}).get("episode_identity") or {}
+    default_instruction = (
+        launch.get("default_instruction")
+        or monitor.get("default_instruction")
+        or (identity.get("metadata") or {}).get("instruction")
+        or identity.get("task")
+    )
+    custom_instruction = bool(
+        launch.get("custom_instruction")
+        or outcome.get("scene_outcome") is not None
+        or (default_instruction and instruction and str(instruction).strip() != str(default_instruction).strip())
+    )
     return {
         "id": run_dir.name,
         # Same id as the replay monitor's ``#run/<id>`` route.
@@ -143,6 +155,8 @@ def summarize_run(
         "status": status,
         "recording_only": movie_archive and not launch.get("alive"),
         "instruction": instruction,
+        "default_instruction": default_instruction,
+        "custom_instruction": custom_instruction,
         "task": (result or {}).get("task_id") or launch.get("task"),
         "integration": integration,
         "profile": launch.get("profile") or config.get("runtime_profile"),
@@ -190,6 +204,8 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "status": "starting" if alive else "failed",
         "task": launch.get("task"),
         "instruction": launch.get("instruction"),
+        "default_instruction": launch.get("default_instruction"),
+        "custom_instruction": bool(launch.get("custom_instruction")),
         "integration": launch.get("integration"),
         "profile": launch.get("profile"),
         "robot": target.robot if target else None,

@@ -366,10 +366,17 @@ class Workbench:
         self._run_dirs = directories
         items = scan_runs(self.runs_root, directories)
         for run in items:
-            if not run["instruction"] and run.get("task") and run.get("profile"):
-                entry = benchmarks.task_info(run["integration"], run["profile"], run["task"])
-                if entry:
-                    run["instruction"] = entry.get("instruction")
+            if run.get("task") and run.get("integration"):
+                profile = run.get("profile") or "default"
+                entry = benchmarks.task_info(run["integration"], profile, run["task"])
+                if entry and entry.get("instruction"):
+                    if not run["instruction"]:
+                        run["instruction"] = entry["instruction"]
+                    if not run.get("default_instruction"):
+                        run["default_instruction"] = entry["instruction"]
+                    if (run.get("default_instruction") and run.get("instruction")
+                            and str(run["instruction"]).strip() != str(run["default_instruction"]).strip()):
+                        run["custom_instruction"] = True
             if live and run["status"] == "running" and run.get("monitor_id"):
                 run["live"] = live(run["monitor_id"])
         return items
