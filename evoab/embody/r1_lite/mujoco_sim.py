@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import tomllib
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,9 +20,9 @@ from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 from evoab.embody.r1_lite import MUJOCO
 from evoab.embody.r1_lite.interface import (
     ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, RGB_CAMERAS, arm_joints, robot_description,
-    select_cameras, validate_path_start, validate_pose_commands, within_pose_step,
+    rejected_ik_step, select_cameras, validate_path_start, validate_pose_commands, within_pose_step,
 )
-from evoab.embody.r1_lite.kinematics import KinematicArm, PosePathIK
+from evoab.embody.r1_lite.kinematics import IKGuards, KinematicArm, KinematicsConfig, PosePathIK
 from evoab.envs.simulation import serve_episode, server_parser, source_root
 
 GALAXEA_REVISION = "abe7f5161eeaa150e6eaffdf443af5df7f23f356"
@@ -145,7 +146,7 @@ class R1Lite:
     tabletop = True
     image_size = (CAMERA_HEIGHT, CAMERA_WIDTH)
 
-    def __init__(self, asset_dir: Path, episode_id: str, seed: int, max_steps: int):
+    def __init__(self, asset_dir: Path, episode_id: str, seed: int, max_steps: int, *, guards: IKGuards | None = None):
         self.model = build_model(asset_dir, seed, tabletop=self.tabletop)
         self.model.vis.global_.offwidth = CAMERA_WIDTH
         self.model.vis.global_.offheight = CAMERA_HEIGHT
@@ -154,7 +155,7 @@ class R1Lite:
         mujoco.mj_kinematics(self.model, self.data)
         self.ik = PosePathIK(self.model.qpos0, {
             side: arm.chain_at_reference(self.model, self.data) for side, arm in self.arms.items()
-        })
+        }, guards)
         self.episode_id = episode_id
         self.seed = seed
         self.max_steps = max_steps
@@ -211,19 +212,19 @@ class R1Lite:
         seed = self.ik.seed_from_joints({side: arm.joints for side, arm in state.arms.items()})
         targets = {}
         for side, target in command.arms.items():
-            arm = self.arms[side]
             if isinstance(target, HoldTarget):
                 opening = state.arms[side].gripper_command if target.gripper is None else target.gripper
-                targets[side] = (state.arms[side].joints, opening)
-                continue
-            measured = state.arms[side].control_pose
-            if not within_pose_step(measured, target.pose, MAX_STEP_M, MAX_STEP_RAD):
-                raise RequestRejected(f"{side} requested pose exceeds the control limits")
-            q = self.ik.solve(self.ik.arms[side], target.pose, seed=seed)
-            if q is None:
-                return StepReceipt(accepted=False, state=state, execution_outcome="none",
-                                   diagnostics={"reason": f"{side} grasp pose is unreachable"})
-            targets[side] = (q, target.gripper)
+                pose = None
+            else:
+                measured = state.arms[side].control_pose
+                if not within_pose_step(measured, target.pose, MAX_STEP_M, MAX_STEP_RAD):
+                    raise RequestRejected(f"{side} requested pose exceeds the control limits")
+                pose = None if target.pose == measured else target.pose
+                opening = target.gripper
+            q = self.ik.solve(side, pose, seed=seed)
+            if isinstance(q, PosePathFailure):
+                return rejected_ik_step(q, state)
+            targets[side] = (q, opening)
         for side, (joints, opening) in targets.items():
             arm = self.arms[side]
             self.data.ctrl[arm.drives] = joints
@@ -302,7 +303,8 @@ class R1LiteWithPoseCheck(R1Lite):
         measured = self.read_state()
         validate_path_start(request.start.state, measured)
         seed = self.ik.seed_from_joints({side: arm.joints for side, arm in measured.arms.items()})
-        return self.ik.check_path(request.waypoints, seed)
+        start_poses = {side: arm.control_pose for side, arm in request.start.state.arms.items()}
+        return self.ik.check_path(request.waypoints, seed, start_poses)
 
 
 class KinematicsEpisode(R1LiteWithPoseCheck):
@@ -341,6 +343,7 @@ def main():
     parser = server_parser(__doc__, 18790)
     parser.add_argument("--max-steps", type=int, default=1200)
     parser.add_argument("--pose-path-ik", action="store_true", help="Enable the same read-only path IK check as hardware with configured kinematics")
+    parser.add_argument("--hardware-config", type=Path, help="Use the IK guards from the hardware TOML's [kinematics] section")
     args = parser.parse_args()
     if args.task not in {TASK, KINEMATICS_TASK} or args.seed < 0 or args.max_steps < 1 or args.depth:
         parser.error(f"Use task {TASK} or {KINEMATICS_TASK}, a nonnegative seed, a positive step limit and RGB observations")
@@ -350,7 +353,14 @@ def main():
     capabilities = ("pose", "published_observations")
     if args.task == KINEMATICS_TASK:
         backend, capabilities = KinematicsEpisode, ("published_observations",)
-    serve_episode(lambda: backend(assets, args.run_id, args.seed, args.max_steps), args, MUJOCO.integration,
+    guards = IKGuards()
+    if args.hardware_config is not None:
+        with args.hardware_config.open("rb") as file:
+            config = tomllib.load(file)
+        if "kinematics" not in config:
+            parser.error("--hardware-config must contain a [kinematics] section")
+        guards = KinematicsConfig.model_validate(config["kinematics"]).guards
+    serve_episode(lambda: backend(assets, args.run_id, args.seed, args.max_steps, guards=guards), args, MUJOCO.integration,
                   capabilities=capabilities)
 
 

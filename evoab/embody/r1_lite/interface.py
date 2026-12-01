@@ -5,7 +5,8 @@ from collections.abc import Collection
 
 from evoab.envs.protocol.contracts import (
     ActionCommand, ArmCommand, ArmControlCapabilities, ArmDescription, CameraDescription,
-    EnvironmentDescription, EnvironmentState, HoldTarget, Pose, PoseCommand, RequestRejected,
+    EnvironmentDescription, EnvironmentState, HoldTarget, Pose, PoseCommand, PosePathFailure, RequestRejected,
+    StepReceipt,
 )
 
 ARMS = ("left", "right")
@@ -17,6 +18,14 @@ MAX_STEP_RAD = 0.15
 
 def arm_joints(side: str) -> list[str]:
     return [f"{side}_arm_joint{i}" for i in range(1, 7)]
+
+
+def rejected_ik_step(failure: PosePathFailure, state: EnvironmentState) -> StepReceipt:
+    arm_evidence = failure.model_dump(exclude={"arm", "waypoint_index", "reason"}, exclude_none=True)
+    return StepReceipt(accepted=False, state=state, execution_outcome="none", diagnostics={
+        "arm": failure.arm, "reason": failure.reason,
+        "arms": {failure.arm: {"ik_status": failure.reason, **arm_evidence}},
+    })
 
 
 def within_pose_step(measured: Pose, target: Pose, max_step_m: float, max_step_rad: float) -> bool:

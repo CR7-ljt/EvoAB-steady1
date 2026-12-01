@@ -6,12 +6,47 @@ import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from evoab.envs.protocol.contracts import Pose, PosePathFailure, RequestRejected
+from evoab.envs.protocol.contracts import FiniteFloat, Pose, PosePathFailure, RequestRejected
 from evoab.tools.gripper.pose import quaternion_multiply, rpy_to_quaternion
+
+from .interface import ARMS, arm_joints
+
+
+class IKGuards(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    max_joint_delta_rad: float = Field(default=0.35, gt=0, allow_inf_nan=False)
+    min_jacobian_ratio: float = Field(default=0.01, gt=0, lt=1, allow_inf_nan=False)
+    controller_joint_limits_rad: dict[str, tuple[FiniteFloat, FiniteFloat]] = Field(default_factory=dict)
+
+    @field_validator("controller_joint_limits_rad")
+    @classmethod
+    def ordered_limits(cls, limits: dict[str, tuple[float, float]]) -> dict[str, tuple[float, float]]:
+        for name, (lower, upper) in limits.items():
+            if lower >= upper:
+                raise ValueError(f"Invalid controller joint limits for {name}")
+        return limits
+
+
+class KinematicsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    urdf: Path
+    base_link: str = Field(min_length=1)
+    tip_links: dict[Literal["left", "right"], str]
+    guards: IKGuards = Field(default_factory=IKGuards)
+
+    @model_validator(mode="after")
+    def check_links(self) -> KinematicsConfig:
+        if set(self.tip_links) != set(ARMS) or len({self.base_link, *self.tip_links.values()}) != 3:
+            raise ValueError("Configure a distinct SDK tip link for each arm and a common base link")
+        return self
 
 
 def _rotation_matrix(quat: np.ndarray) -> np.ndarray:
@@ -58,9 +93,23 @@ class KinematicArm:
 
 
 class PosePathIK:
-    def __init__(self, reference: np.ndarray, arms: dict[str, KinematicArm]):
+    def __init__(self, reference: np.ndarray, arms: dict[str, KinematicArm], guards: IKGuards | None = None):
         self.reference = reference.copy()
         self.arms = arms
+        self.guards = guards or IKGuards()
+        self.limits = {side: arm.limits.copy() for side, arm in arms.items()}
+        self.controller_limits = {side: np.tile([-np.inf, np.inf], (len(arm.qpos), 1))
+                                  for side, arm in arms.items()}
+        joint_indices = {name: (side, i) for side in arms for i, name in enumerate(arm_joints(side))}
+        for name, (lower, upper) in self.guards.controller_joint_limits_rad.items():
+            if name not in joint_indices:
+                raise ValueError(f"Unknown R1 Lite controller joint {name}")
+            side, i = joint_indices[name]
+            lo, hi = self.limits[side][i]
+            if max(lo, lower) >= min(hi, upper):
+                raise ValueError(f"Controller and URDF joint limits do not overlap for {name}")
+            self.controller_limits[side][i] = (lower, upper)
+            self.limits[side][i] = (max(lo, lower), min(hi, upper))
 
     def seed_from_joints(self, joints: dict[str, list[float]]) -> np.ndarray:
         seed = self.reference.copy()
@@ -75,10 +124,38 @@ class PosePathIK:
             poses[side] = Pose(position=position, quaternion=orientation)
         return poses
 
-    def solve(self, arm: KinematicArm, pose: Pose, *, seed: np.ndarray) -> np.ndarray | None:
-        lower, upper = arm.limits.T
-        joints = np.clip(seed[arm.qpos], lower, upper)
-        for _ in range(100):
+    def _joint_jump(
+        self, side: str, index: int, measured: np.ndarray, candidate: np.ndarray,
+    ) -> PosePathFailure | None:
+        delta = np.abs(candidate - measured)
+        exceeded = delta > self.guards.max_joint_delta_rad
+        if not np.any(exceeded):
+            return None
+        return PosePathFailure(
+            arm=side, waypoint_index=index, reason="joint_jump_rejected", max_joint_delta_rad=float(delta.max()),
+            joint_delta_limit_rad=self.guards.max_joint_delta_rad, exceeded_joint_indices=np.flatnonzero(exceeded).tolist(),
+        )
+
+    def solve(
+        self, side: str, pose: Pose | None, *, seed: np.ndarray, waypoint_index: int = 0,
+    ) -> np.ndarray | PosePathFailure:
+        """Validate one arm transition from measured joints or the last accepted waypoint."""
+        arm = self.arms[side]
+        measured = seed[arm.qpos]
+        lower, upper = self.limits[side].T
+        controller_lower, controller_upper = self.controller_limits[side].T
+        blocked = (measured < controller_lower) | (measured > controller_upper)
+        if np.any(blocked):
+            return PosePathFailure(arm=side, waypoint_index=waypoint_index, reason="joint_limits",
+                                   exceeded_joint_indices=np.flatnonzero(blocked).tolist())
+        joints = np.clip(measured, lower, upper)
+        if pose is None:
+            jump = self._joint_jump(side, waypoint_index, measured, joints)
+            return joints if jump is None else jump
+        controller_at_lower = controller_lower >= arm.limits[:, 0]
+        controller_at_upper = controller_upper <= arm.limits[:, 1]
+        start_sign = 0.0
+        for iteration in range(100):
             position, orientation, anchors, axes = arm.forward(joints)
             translation = pose.position - position
             delta = quaternion_multiply(pose.quaternion, orientation * [1, -1, -1, -1])
@@ -86,28 +163,56 @@ class PosePathIK:
                 delta = -delta
             sine = np.linalg.norm(delta[1:])
             angle = 2 * math.atan2(sine, delta[0])
-            if np.linalg.norm(translation) < 0.001 and angle < 0.01:
+            position_error = np.linalg.norm(translation)
+            reached = position_error < 0.001 and angle < 0.01
+            jac = np.vstack((np.cross(axes, position - anchors).T, 0.2 * axes.T))
+            if reached:
+                jump = self._joint_jump(side, waypoint_index, measured, joints)
+                if jump is not None:
+                    return jump
+                if (iteration == 0 and np.array_equal(joints, measured)
+                        and position_error < 1e-10 and angle < 1e-10):
+                    return joints
+            if iteration == 0 or reached:
+                singular_values = np.linalg.svd(jac, compute_uv=False)
+                ratio = float(singular_values[-1] / singular_values[0])
+                sign = np.linalg.slogdet(jac)[0]
+                if iteration == 0:
+                    start_sign = sign
+                elif sign != start_sign:
+                    # A continuous joint segment joining opposite determinant signs crosses a singularity.
+                    ratio = 0.0
+                if ratio < self.guards.min_jacobian_ratio:
+                    return PosePathFailure(arm=side, waypoint_index=waypoint_index, reason="singular_configuration",
+                                           jacobian_ratio=ratio, min_jacobian_ratio=self.guards.min_jacobian_ratio)
+            if reached:
                 return joints
             rotation = delta[1:] * (angle / sine if sine else 2.0)
-            jac = np.vstack((np.cross(axes, position - anchors).T, 0.2 * axes.T))
             error = np.r_[translation, 0.2 * rotation]
             step = jac.T @ np.linalg.solve(jac @ jac.T + 0.0001 * np.eye(6), error)
-            joints = np.clip(joints + np.clip(step, -0.15, 0.15), lower, upper)
-        return None
+            proposed = joints + np.clip(step, -0.15, 0.15)
+            blocked = ((proposed < lower) & controller_at_lower) | ((proposed > upper) & controller_at_upper)
+            joints = np.clip(proposed, lower, upper)
+        if np.any(blocked):
+            return PosePathFailure(arm=side, waypoint_index=waypoint_index, reason="joint_limits",
+                                   exceeded_joint_indices=np.flatnonzero(blocked).tolist())
+        return PosePathFailure(arm=side, waypoint_index=waypoint_index, reason="ik_no_solution")
 
-    def check_path(self, waypoints: list[dict[str, Pose]], seed: np.ndarray) -> PosePathFailure | None:
+    def check_path(self, waypoints: list[dict[str, Pose]], seed: np.ndarray,
+                   start_poses: dict[str, Pose]) -> PosePathFailure | None:
+        previous = start_poses
         for index, waypoint in enumerate(waypoints):
             if waypoint.keys() != self.arms.keys():
                 raise RequestRejected("Each pose waypoint must include both arms")
             next_seed = seed.copy()
             for side, arm in self.arms.items():
-                joints = self.solve(arm, waypoint[side], seed=seed)
-                if joints is None:
-                    return PosePathFailure(arm=side, waypoint_index=index, reason="ik_no_solution")
-                if np.any(joints < arm.limits[:, 0]) or np.any(joints > arm.limits[:, 1]):
-                    return PosePathFailure(arm=side, waypoint_index=index, reason="joint_limits")
+                target = None if waypoint[side] == previous[side] else waypoint[side]
+                joints = self.solve(side, target, seed=seed, waypoint_index=index)
+                if isinstance(joints, PosePathFailure):
+                    return joints
                 next_seed[arm.qpos] = joints
             seed = next_seed
+            previous = waypoint
         return None
 
 
@@ -124,6 +229,7 @@ def load_hardware_kinematics(
     base_link: str,
     tip_links: dict[str, str],
     joint_names: dict[str, list[str]],
+    guards: IKGuards | None = None,
 ) -> PosePathIK:
     """Read the rigid mounts, revolute axes and SDK tip frames from an expanded URDF."""
     robot = ET.parse(urdf).getroot()
@@ -172,4 +278,4 @@ def load_hardware_kinematics(
         qpos = np.arange(offset, offset + len(active))
         arms[side] = KinematicArm.from_reference(qpos, limits, anchors, axes, position, orientation)
         offset += len(active)
-    return PosePathIK(np.zeros(offset), arms)
+    return PosePathIK(np.zeros(offset), arms, guards)

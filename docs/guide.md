@@ -201,8 +201,10 @@ instruction keeps that score in `scene_outcome` and leaves `task_success` unveri
 Both backends support the same optional read-only `check_move_feasibility`.
 Enable it in MuJoCo with `--pose-path-ik` when testing a hardware setup with
 `[kinematics]` configured as described below. Leave it off when the hardware
-bridge has no verified model. The check uses arm joint feedback and the robot
-model to test the nominal `move` waypoints. It supplies no object coordinates.
+bridge has no verified model. Pass the same hardware TOML with
+`--hardware-config FILE` to apply its kinematic guards and controller joint
+limits to the simulator's robot model. The check uses measured arm joints
+and the nominal `move` waypoints.
 
 On the remote Linux simulation runner, install Python 3.11 or newer and an
 offscreen OpenGL provider. For example, use `libosmesa6` on Debian or Ubuntu.
@@ -301,19 +303,21 @@ left = "/hdas/camera_wrist_left/color/image_raw/compressed"
 right = "/hdas/camera_wrist_right/color/image_raw/compressed"
 ```
 
-To expose `check_move_feasibility` during a hardware episode, add the
+To enable per-step IK and expose `check_move_feasibility` on hardware, add the
 installed robot's calibrated, expanded URDF to the hardware configuration.
 EvoAB reads the arm geometry and joint limits directly from the URDF and
 checks waypoints using NumPy, which is included in the base installation.
-The path is relative to the TOML file unless absolute. When rolling back to the previous
-MuJoCo-based hardware adapter, reinstall its pinned MuJoCo dependency before
-restarting the read-only feasibility service.
+The path is relative to the TOML file unless absolute.
 
 ```toml
 [kinematics]
 urdf = "r1-installed.urdf"
 base_link = "sdk_reference_link"
 tip_links = { left = "left_sdk_tip", right = "right_sdk_tip" }
+
+[kinematics.guards]
+max_joint_delta_rad = 0.35
+min_jacobian_ratio = 0.01
 ```
 
 Use the URDF link aligned with `frame_id` and the two links at the origins
@@ -326,11 +330,29 @@ measured SDK poses to within 5 mm and 0.05 rad. The service repeats that
 comparison before each check and rejects a start that drifts by more than
 1 mm or 0.01 rad in pose, or 0.01 rad in any arm joint.
 
-The hardware tool accepts the same `move` arguments and reports the first
-waypoint where the modeled joints cannot reach the requested pose. It reads
-feedback without publishing commands and checks kinematics only. Configured
-workspaces, collisions, dynamics, and SDK execution are outside its scope.
-The tool is available when the service starts with a verified model.
+The values above are the default software thresholds. Set controller position
+limits under `[kinematics.guards.controller_joint_limits_rad]`, keyed by SDK
+joint name with a `[lower, upper]` array in radians for each override. EvoAB
+intersects these ranges with the URDF and rejects probes or launches with
+unknown joints or empty intersections. A measured joint outside its configured
+controller range blocks the step.
+
+The read-only tool accepts the same arguments as `move` and reports the first
+failing arm and zero-based waypoint. Each moving waypoint must have an IK
+solution within the effective limits and within `max_joint_delta_rad` of its
+seed on every joint. The solver checks the smallest-to-largest singular-value
+ratio of its Jacobian at the start and solution, with angular rows scaled by
+0.2 m/rad. A ratio below `min_jacobian_ratio`, or a change of determinant
+sign between the two configurations, rejects the transition. A stationary
+hold can retain its pose at a singularity.
+
+With calibrated kinematics, hardware `move` also checks each individual step
+from fresh measured joints before publishing either arm or gripper target.
+A refusal returns `accepted=false` and `execution_outcome="none"` for that
+step. Earlier accepted steps may already have moved the robot. The actor can
+request a whole-path preview separately. Galaxea still chooses the executed
+joint trajectory for each accepted pose. Collision detection and runtime
+encoder monitoring are outside this check.
 
 
 ```bash

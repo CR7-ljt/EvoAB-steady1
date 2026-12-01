@@ -6,8 +6,7 @@ import base64
 import io
 import math
 from collections.abc import Callable
-from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 from PIL import Image
@@ -33,13 +32,11 @@ from evoab.envs.protocol.contracts import (
 )
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 
-if TYPE_CHECKING:
-    from .kinematics import PosePathIK
-
 from .interface import (
-    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, robot_description, select_cameras, validate_pose_commands,
-    validate_path_start, within_pose_step,
+    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, rejected_ik_step, robot_description, select_cameras,
+    validate_path_start, validate_pose_commands, within_pose_step,
 )
+from .kinematics import KinematicsConfig, load_hardware_kinematics
 
 
 class Workspace(BaseModel):
@@ -56,20 +53,6 @@ class Workspace(BaseModel):
 
     def contains(self, position: Vector3) -> bool:
         return all(lo <= value <= hi for lo, value, hi in zip(self.lower_m, position, self.upper_m))
-
-
-class KinematicsConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    urdf: Path
-    base_link: str = Field(min_length=1)
-    tip_links: dict[Literal["left", "right"], str]
-
-    @model_validator(mode="after")
-    def check_links(self):
-        if set(self.tip_links) != set(ARMS) or len({self.base_link, *self.tip_links.values()}) != 3:
-            raise ValueError("Configure a distinct SDK tip link for each arm and a common base link")
-        return self
 
 
 class HardwareConfig(BaseModel):
@@ -150,12 +133,10 @@ class R1LiteHardware:
             cameras=config.camera_topics,
         )
         if config.kinematics is not None:
-            from .kinematics import load_hardware_kinematics
-
             model = config.kinematics
-            self._ik: PosePathIK = load_hardware_kinematics(
+            self._ik = load_hardware_kinematics(
                 model.urdf, model.base_link, model.tip_links,
-                {arm.name: arm.joint_names for arm in self.description.arms},
+                {arm.name: arm.joint_names for arm in self.description.arms}, model.guards,
             )
             self._kinematics_seed(self.feedback)
             self.check_pose_path = self._check_pose_path
@@ -220,7 +201,8 @@ class R1LiteHardware:
         except (RuntimeError, ValueError, OSError) as error:
             raise RequestRejected(f"Fresh robot state is unavailable: {error}") from error
         validate_path_start(request.start.state, self._state(feedback))
-        return self._ik.check_path(request.waypoints, self._kinematics_seed(feedback))
+        start_poses = {side: arm.control_pose for side, arm in request.start.state.arms.items()}
+        return self._ik.check_path(request.waypoints, self._kinematics_seed(feedback), start_poses)
 
     def validate_commands(self, commands: list[ActionCommand], mode: str) -> None:
         for command in validate_pose_commands(commands, mode):
@@ -236,7 +218,7 @@ class R1LiteHardware:
             raise RequestRejected("This hardware episode no longer accepts motion")
         self.validate_commands([command], "pose")
         try:
-            self.feedback = self._read()
+            self.feedback = self._read(fresh=self.config.kinematics is not None)
         except (RuntimeError, ValueError, OSError) as error:
             raise RequestRejected(f"Fresh robot state is unavailable: {error}") from error
         payload, held_poses = {}, {}
@@ -266,10 +248,10 @@ class R1LiteHardware:
 
         if self.config.kinematics is not None:
             seed = self._kinematics_seed(self.feedback)
-            failure = self._ik.check_path([waypoint], seed)
+            measured_poses = {side: arm.pose for side, arm in self.feedback.arms.items()}
+            failure = self._ik.check_path([waypoint], seed, measured_poses)
             if failure is not None:
-                return StepReceipt(accepted=False, state=self._state(), execution_outcome="none",
-                                   diagnostics=failure.model_dump())
+                return rejected_ik_step(failure, self._state())
 
         try:
             feedback = self._decode(self.transport.request("step", targets=payload, frame_id=self.config.frame_id))
