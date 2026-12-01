@@ -145,7 +145,7 @@ class GripperTools(ToolProvider):
         if CHECK_MOVE_FEASIBILITY in self.names:
             specs.append(ToolSpec(
                 CHECK_MOVE_FEASIBILITY,
-                "Check IK and joint limits along the nominal arm waypoints of a move, starting at "
+                "Check IK and the robot's configured kinematic guards along the nominal arm waypoints of a move, starting at "
                 "the measured pose and assuming ideal tracking. Accepts the same arguments as move. "
                 "Returns kinematically_feasible and the checked state_version. On IK failure, "
                 "failure identifies the arm, zero-based waypoint index, and reason. If the step "
@@ -337,7 +337,7 @@ class GripperTools(ToolProvider):
             "solved_waypoints": result.solved_waypoints,
         }
         if result.failure is not None:
-            evidence["failure"] = result.failure.model_dump(mode="json")
+            evidence["failure"] = result.failure.model_dump(mode="json", exclude_none=True)
         elif not reaches_goal:
             evidence["failure"] = {"reason": "step_budget_exhausted"}
         return ToolOutput(extra=evidence)

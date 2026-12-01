@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- R1 Lite hardware with calibrated kinematics now checks each pose step before
+  SDK dispatch. Hardware and MuJoCo use the same IK joint-jump, singularity
+  and optional controller-limit guards. Existing `[kinematics]` configurations
+  pick up the documented defaults. Upgrade episode clients and services
+  together to read the new `joint_jump_rejected` and `singular_configuration`
+  path failures, then restart the service with the installed controller bounds.
+
 - Unify Docker build network resolution across `evoab images pull`, Studio, the
   SDK and `evoab benchmarks check` (`evoab/envs/docker/network.py`): reachable
   unauthenticated HTTP(S) host proxies are verified per protocol and forwarded
