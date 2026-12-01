@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+import logging
 import os
 import urllib.error
 from urllib.parse import urlsplit, urlunsplit
 import urllib.request
+
+_log = logging.getLogger(__name__)
 
 #: Host variables forwarded into image builds (package and model mirrors).
 BUILD_VARIABLES: tuple[str, ...] = (
@@ -25,6 +28,12 @@ PROXY_VARIABLES: tuple[str, ...] = (
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
+)
+_PROXY_URL_KEYS: tuple[str, ...] = (
+    "http_proxy",
+    "https_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
 )
 #: Default mirrors used when neither a working host proxy nor direct Hugging Face access is available.
 CHINA_MIRRORS: dict[str, str] = {
@@ -73,6 +82,15 @@ def _parse_proxy(url: str):
     if has_scheme and parsed.scheme.lower() not in ("http", "https"):
         return None
     return parsed, has_scheme, port
+
+
+def _has_credentials(url: str) -> bool:
+    """Return True when a proxy URL contains userinfo or unparseable '@' authority syntax."""
+    info = _parse_proxy(url)
+    if info is None:
+        return "@" in url
+    parsed, _has_scheme, _port = info
+    return parsed.username is not None or parsed.password is not None
 
 
 def _is_auto_probe_safe(url: str) -> bool:
@@ -206,9 +224,18 @@ def resolve_build_network(
     forwarded_proxy: dict[str, str] = {}
     proxy_mode = False
     if override is True:
-        if any(key in host_proxy for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")):
+        if any(key in host_proxy for key in _PROXY_URL_KEYS):
             forwarded_proxy = host_proxy
             proxy_mode = True
+            credentialed_keys = [
+                key for key in _PROXY_URL_KEYS if key in host_proxy and _has_credentials(host_proxy[key])
+            ]
+            if credentialed_keys:
+                _log.warning(
+                    "EVOAB_CONTAINER_BUILD_PROXY=1 forwards %s with embedded credentials as docker build "
+                    "arguments (visible in the host process list and potentially image build metadata).",
+                    ", ".join(credentialed_keys),
+                )
     elif override is None:
         verified_https = _verified_scheme_vars(host_proxy, "https", probe)
         verified_http = _verified_scheme_vars(host_proxy, "http", probe)

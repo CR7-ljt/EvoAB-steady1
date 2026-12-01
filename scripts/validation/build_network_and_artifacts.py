@@ -142,17 +142,31 @@ class BuildNetworkTests(unittest.TestCase):
         self.assertEqual(auto.proxy_vars, {})
         self.assertEqual(probed, [{}])
 
-        forced_schemeless = resolve_build_network(
-            {
-                "EVOAB_CONTAINER_BUILD_PROXY": "1",
-                "https_proxy": "alice:token@proxy.example:8080",
-            },
-            probe=lambda _: (_ for _ in ()).throw(AssertionError("probe should not run when forced")),
-        )
+        with self.assertLogs("evoab.envs.docker.network", level="WARNING") as logs:
+            forced_schemeless = resolve_build_network(
+                {
+                    "EVOAB_CONTAINER_BUILD_PROXY": "1",
+                    "https_proxy": "alice:token@proxy.example:8080",
+                },
+                probe=lambda _: (_ for _ in ()).throw(AssertionError("probe should not run when forced")),
+            )
         self.assertEqual(forced_schemeless.mode, "proxy")
         self.assertEqual(forced_schemeless.label, "host proxy (proxy.example:8080)")
         self.assertNotIn("alice", forced_schemeless.label)
         self.assertNotIn("token", forced_schemeless.label)
+        warning_text = "\n".join(logs.output)
+        self.assertIn("https_proxy", warning_text)
+        self.assertNotIn("alice", warning_text)
+        self.assertNotIn("token", warning_text)
+
+        with self.assertNoLogs("evoab.envs.docker.network", level="WARNING"):
+            resolve_build_network(
+                {
+                    "EVOAB_CONTAINER_BUILD_PROXY": "1",
+                    "https_proxy": "http://proxy.example:8080",
+                },
+                probe=lambda _: (_ for _ in ()).throw(AssertionError("probe should not run when forced")),
+            )
 
         self.assertEqual(_redact_proxy("http://alice:token@proxy.example:8080/x?k=v"), "http://proxy.example:8080/x")
         self.assertEqual(_redact_proxy("alice:token@proxy.example:8080"), "proxy.example:8080")

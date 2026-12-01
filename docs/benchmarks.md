@@ -73,9 +73,11 @@ Image builds (`evoab images pull`, Studio, and the SDK) share one build-network
 resolver: reachable unauthenticated HTTP(S) host proxies are verified per protocol
 and forwarded automatically, stale or unreachable proxies are ignored, and
 package/model mirrors (Tsinghua and `hf-mirror.com`) are injected automatically
-when direct access to Hugging Face fails. Set `PIP_INDEX_URL`, `HF_ENDPOINT` and
-similar variables to override mirrors, or set `EVOAB_CONTAINER_BUILD_PROXY=1` / `0`
-to force (including proxies with credentials) or disable host proxy forwarding. An image archive made with `docker save` can be imported instead of pulling
+when direct access to Hugging Face fails. Set `PIP_INDEX_URL`, `HF_ENDPOINT` and similar variables to override mirrors, or
+set `EVOAB_CONTAINER_BUILD_PROXY=0` to disable host proxy forwarding. Setting
+`EVOAB_CONTAINER_BUILD_PROXY=1` forwards the full host proxy URLs as
+`docker build --build-arg` values, including any embedded credentials (visible
+in the host process list and potentially in image metadata). An image archive made with `docker save` can be imported instead of pulling
 (`evoab images pull BENCHMARK --archive FILE`, or Studio). `evoab images rm` (Studio: 卸载) removes a Docker deployment.
 LIBERO-PRO's optional expert preview videos are downloaded separately with
 `evoab benchmarks previews libero_pro`. `--wheel`
