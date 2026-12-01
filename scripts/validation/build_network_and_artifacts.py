@@ -19,34 +19,119 @@ from evoab.apps.workbench import launcher
 from evoab.apps.workbench.service import Workbench
 from evoab.cli import build_parser
 from evoab.config import REASONING_EFFORTS
-from evoab.envs.docker.network import CHINA_MIRRORS, resolve_build_network
+from evoab.envs.docker.network import CHINA_MIRRORS, _probe_hub, _redact_proxy, resolve_build_network
 from evoab.records.artifacts.store import ArtifactStore
 
 
 class BuildNetworkTests(unittest.TestCase):
-    def test_auto_forwards_reachable_host_proxy_and_redacts_credentials(self):
+    def test_auto_forwards_verified_unauthenticated_proxies_per_protocol(self):
         probed: list[dict[str, str]] = []
 
         def probe(proxies: dict[str, str]) -> bool:
             probed.append(dict(proxies))
-            return bool(proxies)
+            return proxies.get("https") == "http://172.16.0.13:5848" or proxies.get("http") == "http://172.16.0.13:5848"
 
         net = resolve_build_network(
             {
-                "http_proxy": "http://user:secret@172.16.0.13:5848",
-                "https_proxy": "http://user:secret@172.16.0.13:5848",
+                "http_proxy": "http://172.16.0.13:5848",
+                "https_proxy": "http://172.16.0.13:5848",
                 "no_proxy": "localhost,127.0.0.1",
             },
             probe=probe,
         )
         self.assertEqual(net.mode, "proxy")
         self.assertEqual(net.label, "host proxy (http://172.16.0.13:5848)")
-        self.assertNotIn("secret", net.label)
-        self.assertEqual(probed, [{"http": "http://user:secret@172.16.0.13:5848",
-                                   "https": "http://user:secret@172.16.0.13:5848"}])
+        self.assertEqual(
+            probed,
+            [{"https": "http://172.16.0.13:5848"}, {"http": "http://172.16.0.13:5848"}],
+        )
         args = net.docker_build_args()
-        self.assertIn("https_proxy=http://user:secret@172.16.0.13:5848", args)
+        self.assertIn("https_proxy=http://172.16.0.13:5848", args)
+        self.assertIn("http_proxy=http://172.16.0.13:5848", args)
+        self.assertIn("no_proxy=localhost,127.0.0.1", args)
         self.assertEqual(net.build_vars, {})
+
+    def test_drops_dead_http_proxy_when_only_https_proxy_passes(self):
+        net = resolve_build_network(
+            {
+                "http_proxy": "http://127.0.0.1:7890",
+                "https_proxy": "http://172.16.0.13:5848",
+                "no_proxy": "localhost",
+            },
+            probe=lambda proxies: proxies.get("https") == "http://172.16.0.13:5848",
+        )
+        self.assertEqual(net.mode, "proxy")
+        self.assertEqual(net.proxy_vars, {"https_proxy": "http://172.16.0.13:5848", "no_proxy": "localhost"})
+        self.assertNotIn("http_proxy", net.proxy_vars)
+
+    def test_skips_auto_probe_for_credentialed_proxy_and_redacts_all_forms(self):
+        probed: list[dict[str, str]] = []
+
+        def probe(proxies: dict[str, str]) -> bool:
+            probed.append(dict(proxies))
+            return not proxies
+
+        auto = resolve_build_network(
+            {"https_proxy": "http://alice:secret@proxy.example:8080"},
+            probe=probe,
+        )
+        self.assertEqual(auto.mode, "direct")
+        self.assertEqual(auto.proxy_vars, {})
+        self.assertEqual(probed, [{}])
+
+        forced_schemeless = resolve_build_network(
+            {
+                "EVOAB_CONTAINER_BUILD_PROXY": "1",
+                "https_proxy": "alice:token@proxy.example:8080",
+            },
+            probe=lambda _: (_ for _ in ()).throw(AssertionError("probe should not run when forced")),
+        )
+        self.assertEqual(forced_schemeless.mode, "proxy")
+        self.assertEqual(forced_schemeless.label, "host proxy (proxy.example:8080)")
+        self.assertNotIn("alice", forced_schemeless.label)
+        self.assertNotIn("token", forced_schemeless.label)
+
+        self.assertEqual(_redact_proxy("http://alice:token@proxy.example:8080/x?k=v"), "http://proxy.example:8080/x")
+        self.assertEqual(_redact_proxy("alice:token@proxy.example:8080"), "proxy.example:8080")
+        self.assertEqual(_redact_proxy("alice:token@[::1]:8080"), "[::1]:8080")
+        self.assertEqual(_redact_proxy("alice:token@bad:notaport"), "<redacted>")
+        self.assertEqual(_redact_proxy("not a url"), "<redacted>")
+
+    def test_probe_ignores_no_proxy_bypass_and_handles_http_redirect(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import os
+        import socket
+        import threading
+
+        # Reserve an unused loopback port so the dead-proxy probe fails immediately.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            dead_port = sock.getsockname()[1]
+
+        with patch.dict(os.environ, {"no_proxy": "huggingface.co", "NO_PROXY": "huggingface.co"}):
+            self.assertFalse(_probe_hub({"https": f"http://127.0.0.1:{dead_port}"}))
+            self.assertFalse(_probe_hub({"https": f"http://alice:secret@127.0.0.1:{dead_port}"}))
+
+        class ProxyStub(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_HEAD(self):
+                self.send_response(307)
+                self.send_header("Location", "https://huggingface.co/api/health")
+                self.end_headers()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), ProxyStub)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.dict(os.environ, {"no_proxy": "huggingface.co", "NO_PROXY": "huggingface.co"}):
+                self.assertTrue(_probe_hub({"http": f"http://127.0.0.1:{port}"}))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_ignores_dead_host_proxy_and_falls_back_to_direct_or_mirrors(self):
         dead_env = {"http_proxy": "http://127.0.0.1:7890", "https_proxy": "http://127.0.0.1:7890"}
@@ -94,7 +179,7 @@ class BuildNetworkTests(unittest.TestCase):
                 self.assertNotIn("environment", kwargs)
 
             fake_net = resolve_build_network(
-                {"http_proxy": "http://172.16.0.13:5848"},
+                {"https_proxy": "http://172.16.0.13:5848"},
                 probe=lambda proxies: bool(proxies),
             )
             with patch("evoab.envs.docker.network.resolve_build_network", return_value=fake_net):

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import os
+import urllib.error
 from urllib.parse import urlsplit, urlunsplit
 import urllib.request
 
@@ -33,7 +34,8 @@ CHINA_MIRRORS: dict[str, str] = {
     "HF_ENDPOINT": "https://hf-mirror.com",
 }
 
-_PROBE_URL = "https://huggingface.co/api/health"
+_HTTPS_PROBE_URL = "https://huggingface.co/api/health"
+_HTTP_PROBE_URL = "http://huggingface.co/api/health"
 _PROBE_TIMEOUT_S = 3.0
 
 
@@ -55,29 +57,96 @@ class BuildNetwork:
         return arguments
 
 
-def _proxy_map(proxy_vars: Mapping[str, str]) -> dict[str, str]:
-    proxies: dict[str, str] = {}
-    for scheme in ("http", "https"):
-        value = proxy_vars.get(f"{scheme}_proxy") or proxy_vars.get(f"{scheme.upper()}_PROXY")
-        if value:
-            proxies[scheme] = value
-    return proxies
+def _parse_proxy(url: str):
+    """Parse a full proxy URL or scheme-less authority; return ``None`` if unsafe or invalid."""
+    text = url.strip()
+    if not text or any(ch.isspace() for ch in text):
+        return None
+    has_scheme = "://" in text
+    parsed = urlsplit(text if has_scheme else f"http://{text}")
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if not parsed.hostname:
+        return None
+    if has_scheme and parsed.scheme.lower() not in ("http", "https"):
+        return None
+    return parsed, has_scheme, port
+
+
+def _is_auto_probe_safe(url: str) -> bool:
+    """Allow automatic probing only for valid proxies without embedded credentials."""
+    info = _parse_proxy(url)
+    if info is None:
+        return False
+    parsed, _has_scheme, _port = info
+    return parsed.username is None and parsed.password is None
 
 
 def _redact_proxy(url: str) -> str:
-    parsed = urlsplit(url)
-    if not parsed.scheme or not parsed.netloc:
-        return url
-    host = parsed.netloc.rsplit("@", 1)[-1]
-    return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
+    """Remove any userinfo from a proxy URL or scheme-less authority for display."""
+    info = _parse_proxy(url)
+    if info is None:
+        return "<redacted>"
+    parsed, has_scheme, port = info
+    host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+    netloc = f"{host}:{port}" if port is not None else host
+    if has_scheme:
+        return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+    return netloc
+
+
+class _ForcedProxyHandler(urllib.request.ProxyHandler):
+    """Route probe requests through the candidate proxy, ignoring host ``no_proxy`` rules."""
+
+    def proxy_open(self, req, proxy, type):
+        orig_type = req.type
+        info = _parse_proxy(proxy)
+        if info is None:
+            raise ValueError("invalid proxy URL")
+        parsed, has_scheme, port = info
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("refusing to auto-probe proxy with embedded credentials")
+        proxy_type = parsed.scheme.lower() if has_scheme else "http"
+        host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+        hostport = f"{host}:{port}" if port is not None else host
+        req.set_proxy(hostport, proxy_type)
+        if orig_type == proxy_type or orig_type == "https":
+            return None
+        return self.parent.open(req, timeout=req.timeout)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Stop on 3xx responses so HTTP proxy probes never follow redirects to HTTPS."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _probe_hub(proxies: dict[str, str]) -> bool:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
-    request = urllib.request.Request(_PROBE_URL, method="HEAD")
+    if not proxies:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        url = _HTTPS_PROBE_URL
+    elif "https" in proxies:
+        if not _is_auto_probe_safe(proxies["https"]):
+            return False
+        opener = urllib.request.build_opener(_ForcedProxyHandler({"https": proxies["https"]}))
+        url = _HTTPS_PROBE_URL
+    elif "http" in proxies:
+        if not _is_auto_probe_safe(proxies["http"]):
+            return False
+        opener = urllib.request.build_opener(_ForcedProxyHandler({"http": proxies["http"]}), _NoRedirectHandler())
+        url = _HTTP_PROBE_URL
+    else:
+        return False
+
+    request = urllib.request.Request(url, method="HEAD")
     try:
         with opener.open(request, timeout=_PROBE_TIMEOUT_S):
             return True
+    except urllib.error.HTTPError as err:
+        return url == _HTTP_PROBE_URL and 300 <= err.code < 400
     except Exception:
         return False
 
@@ -93,6 +162,25 @@ def _proxy_override(environ: Mapping[str, str]) -> bool | None:
     raise ValueError("EVOAB_CONTAINER_BUILD_PROXY must be '0' or '1'")
 
 
+def _verified_scheme_vars(
+    host_proxy: Mapping[str, str],
+    scheme: str,
+    probe: Callable[[dict[str, str]], bool],
+) -> dict[str, str]:
+    keys = (f"{scheme}_proxy", f"{scheme.upper()}_PROXY")
+    cache: dict[str, bool] = {}
+    verified: dict[str, str] = {}
+    for key in keys:
+        value = host_proxy.get(key)
+        if not value or not _is_auto_probe_safe(value):
+            continue
+        if value not in cache:
+            cache[value] = probe({scheme: value})
+        if cache[value]:
+            verified[key] = value
+    return verified
+
+
 def resolve_build_network(
     environ: Mapping[str, str] | None = None,
     *,
@@ -103,29 +191,39 @@ def resolve_build_network(
     Precedence:
     1. Explicit ``BUILD_VARIABLES`` in ``environ`` are always kept.
     2. ``EVOAB_CONTAINER_BUILD_PROXY=1`` forwards host proxy variables; ``=0`` disables them.
-    3. Otherwise, when an HTTP(S) host proxy is set and reaches Hugging Face, forward it;
-       stale or unreachable proxies are ignored.
+    3. Otherwise, verify unauthenticated HTTPS (and separately HTTP) host proxies against
+       Hugging Face and forward only the protocol proxies that passed; dead, bypassed, or
+       credentialed proxies are not auto-forwarded.
     4. Without a forwarded proxy and without an explicit mirror override, probe direct access
        to Hugging Face and fall back to mainland China mirrors when unreachable.
     """
     env = os.environ if environ is None else environ
     explicit_build = {key: env[key] for key in BUILD_VARIABLES if env.get(key)}
     host_proxy = {key: env[key] for key in PROXY_VARIABLES if env.get(key)}
-    proxies = _proxy_map(host_proxy)
     override = _proxy_override(env)
 
-    use_proxy = False
+    forwarded_proxy: dict[str, str] = {}
     if override is True:
-        use_proxy = bool(host_proxy)
-    elif override is None and proxies:
-        use_proxy = probe(proxies)
+        forwarded_proxy = host_proxy
+    elif override is None:
+        verified_https = _verified_scheme_vars(host_proxy, "https", probe)
+        if verified_https:
+            verified_http = _verified_scheme_vars(host_proxy, "http", probe)
+            no_proxy = {key: host_proxy[key] for key in ("no_proxy", "NO_PROXY") if key in host_proxy}
+            forwarded_proxy = {**verified_http, **verified_https, **no_proxy}
 
-    if use_proxy:
-        display = _redact_proxy(proxies.get("https") or proxies.get("http") or next(iter(host_proxy.values())))
+    if forwarded_proxy:
+        primary = (
+            forwarded_proxy.get("https_proxy")
+            or forwarded_proxy.get("HTTPS_PROXY")
+            or forwarded_proxy.get("http_proxy")
+            or forwarded_proxy.get("HTTP_PROXY")
+            or next(iter(forwarded_proxy.values()))
+        )
         return BuildNetwork(
             mode="proxy",
-            label=f"host proxy ({display})",
-            proxy_vars=host_proxy,
+            label=f"host proxy ({_redact_proxy(primary)})",
+            proxy_vars=forwarded_proxy,
             build_vars=explicit_build,
         )
 
