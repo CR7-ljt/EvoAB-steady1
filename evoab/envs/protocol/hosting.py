@@ -19,7 +19,7 @@ def serve_episode(factory, args, integration, *, capabilities=("pose", "publishe
     service = None
     try:
         instruction, metadata = adapter.episode_identity()
-        artifacts = ArtifactStore(output / "artifacts")
+        artifacts = ArtifactStore(output)
         info = EpisodeInfo(episode_id=args.run_id, task=instruction, integration=integration,
                            environment=adapter.description, metadata=metadata,
                            capabilities=list(capabilities))

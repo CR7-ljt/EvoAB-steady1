@@ -16,14 +16,13 @@ from typing import TYPE_CHECKING
 
 from evoab.agent.contracts import AgentLaunch
 from evoab.agent.loop import agent_launch, list_agent_launches
+from evoab.config import REASONING_EFFORTS
 from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench import benchmarks, jobs
 from evoab.apps.workbench.runs import STUDIO_DIR
 
 if TYPE_CHECKING:
     from evoab.recipe.schema import Recipe
-
-REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh")
 
 
 @dataclass(frozen=True)

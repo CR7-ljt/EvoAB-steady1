@@ -24,9 +24,6 @@ class ArtifactStore:
     def __init__(self, root: str | Path | None = None, *, persistence=None,
                  max_memory_bytes: int = 64 * 1024 * 1024):
         self.root = Path(root).resolve() if root is not None else None
-        if self.root is not None:
-            (self.root / "artifacts").mkdir(parents=True, exist_ok=True)
-            (self.root / "images").mkdir(exist_ok=True)
         self._writer = persistence
         self._owns_writer = self.root is not None and persistence is None
         if self._owns_writer:
@@ -179,7 +176,9 @@ class ArtifactStore:
             self._atomic_write(path, data)
             ref = {**pending, "persistence": "persisted"}
             if not temporary:
-                self._atomic_write(self.root / "artifacts" / f"{artifact_id}.json", json.dumps(ref).encode())
+                meta = self.root / "artifacts" / f"{artifact_id}.json"
+                meta.parent.mkdir(parents=True, exist_ok=True)
+                self._atomic_write(meta, json.dumps(ref).encode())
             with self._lock:
                 if self._metadata[artifact_id] is not pending:
                     return

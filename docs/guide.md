@@ -534,7 +534,8 @@ The `type` field identifies the event schema. For `AgentActivity`, the original
 activity title is stored as `activity_label` in new records. Older runs may
 store it in `label`. The directory also contains `recipe.json`,
 `effective_prompt.md` and `tools.json` (the agent's prompt and tools), content-addressed `images/` and
-`artifacts/`, `roles/NNN_<role>/` for delegations and `direct/` for action-chunk
+`artifacts/` when the harness persists artifacts (managed simulation camera samples live under
+`environment/images/` and `environment/artifacts/`), `roles/NNN_<role>/` for delegations and `direct/` for action-chunk
 requests. `evoab replay "${EVOAB_RUNS_ROOT:-$HOME/evoab-runs}"` replays saved runs in the browser without a model.
 
 To exercise the verifier transport, start the stub in a separate terminal with
