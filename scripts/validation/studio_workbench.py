@@ -226,12 +226,9 @@ class StudioWorkbenchTests(unittest.TestCase):
             for idx in ("11111111", "22222222"):
                 run_dir = root / f"libero_179600000{idx[0]}_{idx}"
                 run_dir.mkdir(parents=True)
-                (run_dir / "config.json").write_text(json.dumps({
-                    "integration": "libero",
-                    "runtime_profile": "default",
-                }), encoding="utf-8")
                 (run_dir / "result.json").write_text(json.dumps({
                     "integration": "libero",
+                    "config": {"integration": "libero", "runtime_profile": "default"},
                     "task_id": "libero_spatial/pick_bowl",
                     "task_success": True,
                 }), encoding="utf-8")
@@ -239,12 +236,9 @@ class StudioWorkbenchTests(unittest.TestCase):
             # Run that already has both instruction and default_instruction should skip catalog lookup.
             complete_dir = root / "libero_1796000003_33333333"
             complete_dir.mkdir(parents=True)
-            (complete_dir / "config.json").write_text(json.dumps({
-                "integration": "libero",
-                "runtime_profile": "default",
-            }), encoding="utf-8")
             (complete_dir / "result.json").write_text(json.dumps({
                 "integration": "libero",
+                "config": {"integration": "libero", "runtime_profile": "default"},
                 "task_id": "libero_spatial/other_task",
                 "instruction": "Custom task",
                 "task_success": None,
