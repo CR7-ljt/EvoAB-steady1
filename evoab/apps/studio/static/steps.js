@@ -67,7 +67,8 @@
     if (name === "release") return "release · 张开夹爪释放";
     if (name === "hold") return `hold · 保持当前位姿${args.steps ? ` (${args.steps} 步)` : ""}`;
     if (name === "actor_act") {
-      const sub = args.instruction || args.subgoal || args.goal || "";
+      const rawSub = args.instruction ?? args.subgoal ?? args.goal ?? "";
+      const sub = String(rawSub).trim();
       return sub ? `actor_act · ${sub.slice(0, 44)}` : "actor_act · 执行底层动作策略";
     }
     if (name === "run_program") {
@@ -518,7 +519,7 @@
         items.push({
           id: s.id,
           kind: "step",
-          work: bucket === "observe",
+          work: bucket === "observe" && !s.failed,
           icon: s.icon,
           gutterTone: s.gutterTone,
           timeAt: s.timeAt,
@@ -534,7 +535,7 @@
         items.push({
           id: `a-grp-${bucket}-${groupCounter}`,
           kind: "group",
-          work: bucket === "observe",
+          work: bucket === "observe" && !anyFailed,
           icon: bucket === "observe" ? "eye" : "wrench",
           gutterTone: anyFailed ? "red" : "",
           timeAt: runSteps[runSteps.length - 1].timeAt,

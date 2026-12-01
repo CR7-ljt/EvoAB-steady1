@@ -277,7 +277,19 @@ const S = {
   route: { page: "new", arg: "" },
   pollTimer: null,
   buildWatch: null,
+  newRunRev: 0,
+  submitting: false,
 };
+
+function pruneAgentOptions(method) {
+  const allowed = new Set((method?.agents?.[0]?.options || []).map((o) => o.name));
+  const cleaned = {};
+  for (const [k, v] of Object.entries(S.draft.agentOptions || {})) {
+    if (allowed.has(k)) cleaned[k] = v;
+  }
+  S.draft.agentOptions = cleaned;
+  return cleaned;
+}
 
 function launchableTargets() {
   const out = [];
@@ -424,7 +436,9 @@ function groupRuns(runs) {
 }
 
 function renderSidebar() {
-  $("sidebar").classList.toggle("collapsed", S.sidebarCollapsed);
+  const sb = $("sidebar");
+  sb.classList.toggle("collapsed", S.sidebarCollapsed);
+  sb.inert = S.sidebarCollapsed;
   $("btnOpenSidebar").hidden = !S.sidebarCollapsed;
   $("btnNewRun").classList.toggle("active", S.route.page === "new");
 
@@ -477,6 +491,7 @@ function renderSidebar() {
 // ── New Run Launch Screen (#new) ────────────────────────────────────────────
 
 async function renderNewRun() {
+  const rev = ++S.newRunRev;
   StageUI.closeRun();
   $("inspector").hidden = true;
   const head = $("centerHeader");
@@ -497,16 +512,21 @@ async function renderNewRun() {
   if (!isRobot) {
     activeTarget = targets.find((t) => t.integration === S.draft.integration && t.profile === S.draft.profile) || targets[0] || null;
     if (activeTarget) {
-      S.draft.integration = activeTarget.integration;
-      S.draft.profile = activeTarget.profile;
-      const cacheKey = `${activeTarget.integration}/${activeTarget.profile}`;
-      if (!S.tasksCache.has(cacheKey) || !S.methodsCache.has(activeTarget.integration)) {
+      const reqIntegration = activeTarget.integration;
+      const reqProfile = activeTarget.profile;
+      S.draft.integration = reqIntegration;
+      S.draft.profile = reqProfile;
+      const cacheKey = `${reqIntegration}/${reqProfile}`;
+      if (!S.tasksCache.has(cacheKey) || !S.methodsCache.has(reqIntegration)) {
         put(body, el("div", { class: "new-run-wrap" }, el("div", { class: "s-muted", text: "加载场景与方法…" })));
         await Promise.all([
-          ensureTasks(activeTarget.integration, activeTarget.profile).catch(() => []),
-          ensureMethods(activeTarget.integration).catch(() => []),
+          ensureTasks(reqIntegration, reqProfile).catch(() => []),
+          ensureMethods(reqIntegration).catch(() => []),
         ]);
-        if (S.route.page !== "new") return;
+        if (rev !== S.newRunRev || S.route.page !== "new" || S.draft.mode !== "benchmark"
+            || S.draft.integration !== reqIntegration || S.draft.profile !== reqProfile) {
+          return;
+        }
       }
       tasks = S.tasksCache.get(cacheKey) || [];
       activeTask = tasks.find((t) => t.task === S.draft.taskId) || tasks[0] || null;
@@ -516,16 +536,22 @@ async function renderNewRun() {
       } else {
         S.draft.seed = null;
       }
-      availMethods = (S.methodsCache.get(activeTarget.integration) || S.config?.methods || []).filter((m) => m.agents?.length);
+      availMethods = (S.methodsCache.get(reqIntegration) || S.config?.methods || []).filter((m) => m.agents?.length);
     }
   } else if (S.draft.robot) {
-    availMethods = (await ensureMethods(S.draft.robot.integration)).filter((m) => m.agents?.length);
+    const reqIntegration = S.draft.robot.integration;
+    availMethods = (await ensureMethods(reqIntegration)).filter((m) => m.agents?.length);
+    if (rev !== S.newRunRev || S.route.page !== "new" || S.draft.mode !== "robot"
+        || S.draft.robot?.integration !== reqIntegration) {
+      return;
+    }
   }
 
   if (availMethods.length && !availMethods.some((m) => m.id === S.draft.method)) {
     S.draft.method = (availMethods.find((m) => m.id === "tools") || availMethods[0]).id;
   }
   const activeMethod = availMethods.find((m) => m.id === S.draft.method) || availMethods[0] || null;
+  pruneAgentOptions(activeMethod);
   const presets = S.models?.presets || [];
   if (presets.length && !presets.some((p) => p.name === S.draft.model)) {
     S.draft.model = presets[0].name;
@@ -656,7 +682,11 @@ async function renderNewRun() {
         tag: (m.act || []).join("+"),
       })),
       activeMethod?.id,
-      (id) => { S.draft.method = id; renderNewRun(); }),
+      (id) => {
+        S.draft.method = id;
+        pruneAgentOptions(availMethods.find((m) => m.id === id));
+        renderNewRun();
+      }),
   },
     ico("sliders"),
     el("span", { class: "pill-text" },
@@ -689,7 +719,8 @@ async function renderNewRun() {
   ta.value = S.draft.instruction;
 
   const canSubmit = () => Boolean(
-    ta.value.trim()
+    !S.submitting
+    && ta.value.trim()
     && activeMethod
     && activePreset
     && (isRobot ? Boolean(S.draft.robot) : Boolean(activeTarget && activeTask)),
@@ -698,6 +729,7 @@ async function renderNewRun() {
   const sendBtn = el("button", {
     class: `send-btn${canSubmit() ? " ready" : ""}`,
     type: "button",
+    disabled: S.submitting,
     title: "启动运行",
     "aria-label": "启动运行",
     onclick: () => submitLaunch(sendBtn, activeTarget, activeTask, activeMethod, activePreset),
@@ -710,7 +742,7 @@ async function renderNewRun() {
   ta.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (canSubmit()) submitLaunch(sendBtn, activeTarget, activeTask, activeMethod, activePreset);
+      submitLaunch(sendBtn, activeTarget, activeTask, activeMethod, activePreset);
     }
   });
 
@@ -784,11 +816,17 @@ async function renderNewRun() {
 }
 
 async function submitLaunch(button, activeTarget, activeTask, activeMethod, activePreset) {
+  if (S.submitting) return;
   const instruction = S.draft.instruction.trim();
   if (!instruction) { toast("请先输入任务指令，或点上方「填入默认指令」", true); return; }
+  if (!activeMethod) { toast("请先选择有效的执行方法", true); return; }
   if (!activePreset) { toast("请先在「模型设置」中添加模型预设", true); return; }
-
   const isRobot = S.draft.mode === "robot";
+  if (isRobot ? !S.draft.robot : (!activeTarget || !activeTask)) {
+    toast("请先选择有效的场景或连接机器人服务", true);
+    return;
+  }
+
   const payload = {
     integration: isRobot ? S.draft.robot.integration : activeTarget.integration,
     profile: isRobot ? S.draft.robot.backend : activeTarget.profile,
@@ -805,10 +843,12 @@ async function submitLaunch(button, activeTarget, activeTask, activeMethod, acti
   } else if (S.draft.seed != null) {
     payload.seed = S.draft.seed;
   }
-  const agentOpts = S.draft.agentOptions;
-  if (agentOpts && Object.keys(agentOpts).length) payload.agent_options = { ...agentOpts };
+  const agentOpts = pruneAgentOptions(activeMethod);
+  if (Object.keys(agentOpts).length) payload.agent_options = { ...agentOpts };
 
+  S.submitting = true;
   button.disabled = true;
+  button.classList.remove("ready");
   try {
     const res = await api("/api/runs", { method: "POST", json: payload });
     toast(`已启动运行 #${res.short_id}`);
@@ -816,8 +856,12 @@ async function submitLaunch(button, activeTarget, activeTask, activeMethod, acti
     location.hash = `#launch/${res.launch_id}`;
   } catch (err) {
     toast(`启动失败：${err.message}`, true);
+    S.submitting = false;
     button.disabled = false;
+    button.classList.toggle("ready", Boolean(S.draft.instruction.trim()));
+    return;
   }
+  S.submitting = false;
 }
 
 // ── Popovers ────────────────────────────────────────────────────────────────
@@ -1058,6 +1102,7 @@ function openRobotConnectModal() {
             const info = await api("/api/episodes/probe", {
               method: "POST", json: { integration: entry.integration, profile: entry.backend, env_url: url },
             });
+            if (!statusBox.isConnected) return;
             if (info.lifecycle !== "active") throw new Error("此回合已结束，请先准备新回合。");
             S.draft.mode = "robot";
             S.draft.robot = { ...entry, url, info };
@@ -1066,6 +1111,7 @@ function openRobotConnectModal() {
             toast(`已连接 ${entry.robot} 回合 ${info.episode_id}`);
             renderNewRun();
           } catch (err) {
+            if (!statusBox.isConnected) return;
             put(statusBox, el("div", { class: "notice error", text: `检测失败：${err.message}` }));
             probeBtn.disabled = false;
           }
@@ -1185,7 +1231,8 @@ function buildImageImportCard() {
             await api(`/api/benchmarks/${picked.bench.integration}/${picked.profile.profile}/setup?${qs}`, { method: "POST" });
             toast("已开始导入并校验，进度见下方评测集日志");
             S.benchmarks = await api("/api/benchmarks");
-            renderSettings("benchmarks");
+            renderSidebar();
+            if (S.route.page === "settings" && S.route.arg === "benchmarks") renderSettings("benchmarks");
           } catch (err) {
             toast(`无法导入：${err.message}`, true);
             importBtn.disabled = false;
@@ -1261,16 +1308,18 @@ function drawBenchmarkCards(holder) {
                   class: "chip-btn primary", type: "button",
                   disabled: dockerMissing || status === "preparing",
                   onclick: async (e) => {
+                    const btn = e.currentTarget;
                     const lic = b.container?.license;
                     if (!confirm(`部署 ${b.title}？${lic ? `\n需要接受 ${lic}。` : ""}`)) return;
-                    e.currentTarget.disabled = true;
+                    btn.disabled = true;
                     try {
                       const qs = lic ? `?accept_license=${encodeURIComponent(lic)}` : "";
                       await api(`/api/benchmarks/${b.integration}/${p.profile}/setup${qs}`, { method: "POST" });
                       toast(`已开始部署 ${b.title}`);
                       S.benchmarks = await api("/api/benchmarks");
-                      drawBenchmarkCards(holder);
-                    } catch (err) { toast(`无法部署：${err.message}`, true); e.currentTarget.disabled = false; }
+                      if (holder.isConnected) drawBenchmarkCards(holder);
+                      renderSidebar();
+                    } catch (err) { toast(`无法部署：${err.message}`, true); btn.disabled = false; }
                   },
                   text: status === "preparing" ? "部署中…" : "部署 (Docker)",
                 }),
@@ -1278,16 +1327,17 @@ function drawBenchmarkCards(holder) {
               class: "chip-btn", type: "button",
               disabled: !p.installed || dockerMissing || status === "preparing",
               onclick: async (e) => {
+                const btn = e.currentTarget;
                 if (!confirm(`卸载 ${b.title} 的 Docker 运行镜像？\n已有运行记录、轨迹和导入归档都会保留。`)) return;
-                e.currentTarget.disabled = true;
+                btn.disabled = true;
                 try {
                   await api(`/api/benchmarks/${b.integration}/${p.profile}/setup`, { method: "DELETE" });
                   toast(`已卸载 ${b.title}`);
                   S.benchmarks = await api("/api/benchmarks");
                   S.tasksCache.delete(`${b.integration}/${p.profile}`);
-                  drawBenchmarkCards(holder);
+                  if (holder.isConnected) drawBenchmarkCards(holder);
                   renderSidebar();
-                } catch (err) { toast(`卸载失败：${err.message}`, true); e.currentTarget.disabled = false; }
+                } catch (err) { toast(`卸载失败：${err.message}`, true); btn.disabled = false; }
               },
               text: "卸载",
             }) : null,
@@ -1432,7 +1482,9 @@ function parseHash() {
 async function route() {
   const prev = S.route;
   S.route = parseHash();
-  if (prev.page === "settings" && prev.arg === "models" && S.route.page !== "settings") {
+  const leavingModels = prev.page === "settings" && prev.arg === "models"
+    && !(S.route.page === "settings" && S.route.arg === "models");
+  if (leavingModels) {
     S.models = await api("/api/models").catch(() => S.models);
   }
   renderSidebar();
@@ -1462,6 +1514,8 @@ function prefillFromRun(run) {
   S.draft.integration = run.integration;
   S.draft.profile = run.profile || "default";
   S.draft.taskId = run.task || null;
+  S.draft.seed = run.seed ?? null;
+  S.draft.agentOptions = {};
   if (run.method_id) S.draft.method = run.method_id;
   if (run.model) S.draft.model = run.model;
   if (run.reasoning_effort) S.draft.effort = run.reasoning_effort;

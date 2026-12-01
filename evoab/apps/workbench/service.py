@@ -365,10 +365,17 @@ class Workbench:
         directories = run_directories(self.runs_root)
         self._run_dirs = directories
         items = scan_runs(self.runs_root, directories)
+        task_cache: dict[tuple[str, str, str], dict[str, Any] | None] = {}
         for run in items:
-            if run.get("task") and run.get("integration"):
-                profile = run.get("profile") or "default"
-                entry = benchmarks.task_info(run["integration"], profile, run["task"])
+            needs_catalog = not run["instruction"] or not run.get("default_instruction")
+            if needs_catalog and run.get("task") and run.get("integration") and run.get("profile"):
+                key = (run["integration"], run["profile"], run["task"])
+                if key not in task_cache:
+                    try:
+                        task_cache[key] = benchmarks.task_info(*key)
+                    except Exception:  # noqa: BLE001 - optional catalog provenance must not fail run listing
+                        task_cache[key] = None
+                entry = task_cache[key]
                 if entry and entry.get("instruction"):
                     if not run["instruction"]:
                         run["instruction"] = entry["instruction"]

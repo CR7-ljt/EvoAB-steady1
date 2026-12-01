@@ -11,7 +11,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from evoab.apps.workbench import cli as wb_cli
-from evoab.apps.workbench import direct_trace, launcher, runs, trace
+from evoab.apps.workbench import direct_trace, launcher, runs, service, trace
 
 
 class StudioWorkbenchTests(unittest.TestCase):
@@ -219,6 +219,55 @@ class StudioWorkbenchTests(unittest.TestCase):
             self.assertEqual(len(a_trace["frames"]), 1)
             self.assertEqual(a_trace["frames"][0]["cameras"]["agentview"], "environment/images/cam_0.png")
             self.assertEqual(a_trace["frames"][0]["arms"]["default"]["position"], [0.2, -0.1, 0.85])
+
+    def test_workbench_runs_memoizes_and_tolerates_catalog_errors(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for idx in ("11111111", "22222222"):
+                run_dir = root / f"libero_179600000{idx[0]}_{idx}"
+                run_dir.mkdir(parents=True)
+                (run_dir / "config.json").write_text(json.dumps({
+                    "integration": "libero",
+                    "runtime_profile": "default",
+                }), encoding="utf-8")
+                (run_dir / "result.json").write_text(json.dumps({
+                    "integration": "libero",
+                    "task_id": "libero_spatial/pick_bowl",
+                    "task_success": True,
+                }), encoding="utf-8")
+
+            # Run that already has both instruction and default_instruction should skip catalog lookup.
+            complete_dir = root / "libero_1796000003_33333333"
+            complete_dir.mkdir(parents=True)
+            (complete_dir / "config.json").write_text(json.dumps({
+                "integration": "libero",
+                "runtime_profile": "default",
+            }), encoding="utf-8")
+            (complete_dir / "result.json").write_text(json.dumps({
+                "integration": "libero",
+                "task_id": "libero_spatial/other_task",
+                "instruction": "Custom task",
+                "task_success": None,
+                "episode_identity": {"task": "Default task"},
+            }), encoding="utf-8")
+
+            wb = service.Workbench(root)
+            calls: list[tuple[str, str, str]] = []
+
+            def fake_task_info(integration: str, profile: str, task: str):
+                calls.append((integration, profile, task))
+                return {"instruction": "Pick up the bowl"}
+
+            with patch.object(service.benchmarks, "task_info", side_effect=fake_task_info):
+                listed = wb.runs()
+            self.assertEqual(calls, [("libero", "default", "libero_spatial/pick_bowl")])
+            by_short = {r["short_id"]: r for r in listed}
+            self.assertEqual(by_short["11111111"]["instruction"], "Pick up the bowl")
+            self.assertEqual(by_short["22222222"]["default_instruction"], "Pick up the bowl")
+
+            with patch.object(service.benchmarks, "task_info", side_effect=RuntimeError("catalog offline")):
+                degraded = wb.runs()
+            self.assertEqual(len(degraded), 3)
 
     def test_studio_serves_v2_shell_and_static_assets(self):
         from fastapi.testclient import TestClient

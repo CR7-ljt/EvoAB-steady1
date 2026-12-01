@@ -20,6 +20,7 @@
     expanded: new Set(),
     selectedStepId: null,
     launchLog: "",
+    traceSeq: 0,
   };
 
   function stopPlayback() {
@@ -115,26 +116,38 @@
       }
       renderCenterStage();
     } catch {
-      if (Stage.run?.id === run.id) Stage.videos = [];
+      // Leave Stage.videos null so a later refresh can retry transient failures.
+    }
+  }
+
+  function scheduleTracePoll(run, liveFlag) {
+    clearInterval(Stage.pollTimer);
+    Stage.pollTimer = null;
+    if (Stage.run?.id !== run.id) return;
+    if (liveFlag || isLive(Stage.run)) {
+      Stage.pollTimer = setInterval(() => {
+        if (!document.hidden && Stage.run?.id) loadTraceForRun(Stage.run);
+      }, 3000);
     }
   }
 
   async function loadTraceForRun(run) {
+    const seq = ++Stage.traceSeq;
     const first = !Stage.trace;
-    let data;
+    let data = null;
     try {
       data = await api(`/api/trace/${encodeURIComponent(run.id)}`);
     } catch (err) {
-      if (Stage.run?.id === run.id) {
-        const body = $("centerBody");
-        if (body && !Stage.trace) {
-          put(body, el("div", { class: "run-stage" },
-            el("div", { class: "notice error", text: `运行记录读取失败：${err.message}` })));
-        }
+      if (seq !== Stage.traceSeq || Stage.run?.id !== run.id) return;
+      const body = $("centerBody");
+      if (body && !Stage.trace) {
+        put(body, el("div", { class: "run-stage" },
+          el("div", { class: "notice error", text: `运行记录读取失败：${err.message}` })));
       }
+      scheduleTracePoll(run, isLive(Stage.run));
       return;
     }
-    if (Stage.run?.id !== run.id) return;
+    if (seq !== Stage.traceSeq || Stage.run?.id !== run.id) return;
     Stage.trace = data;
     const frames = data.frames || [];
     if (data.kind === "direct") {
@@ -151,13 +164,7 @@
     }
 
     renderActiveRun();
-
-    clearInterval(Stage.pollTimer);
-    if (data.live || isLive(Stage.run)) {
-      Stage.pollTimer = setInterval(() => {
-        if (!document.hidden && Stage.run?.id) loadTraceForRun(Stage.run);
-      }, 3000);
-    }
+    scheduleTracePoll(run, Boolean(data.live));
   }
 
   function renderActiveRun() {
@@ -399,7 +406,12 @@
           onclick: () => {
             const order = [1, 2, 4];
             Stage.speed = order[(order.indexOf(Stage.speed) + 1) % order.length];
-            renderCenterStage();
+            if (Stage.playing) {
+              stopPlayback();
+              togglePlayback();
+            } else {
+              renderCenterStage();
+            }
           },
           text: `${Stage.speed}×`,
         });
@@ -462,7 +474,11 @@
         : `运行中：${tr?.kind === "direct" ? `已完成 ${tr.calls?.length || 0} 轮推理 · ${tr.totals?.steps || 0} 步` : `已进行 ${tr?.rounds?.length || 0} 轮模型调用`}`;
       verdictTag = run.live?.steps != null ? `步数 ${run.live.steps}${run.live.max_steps ? `/${run.live.max_steps}` : ""}` : "实时同步中";
       if (run.live?.phase) lines.push(`当前阶段：${run.live.phase}`);
-      else lines.push("页面每 3 秒自动同步最新画面、执行步骤与 Token 用量；可随时点右上角「停止」安全中断。");
+      else if (run.simulated === false) {
+        lines.push("页面每 3 秒自动同步最新画面与执行记录；「停止」仅中断本地运行进程，真机请使用硬件停止控件并确认机器人已停止运动。");
+      } else {
+        lines.push("页面每 3 秒自动同步最新画面、执行步骤与 Token 用量；可随时点右上角「停止」中断运行进程。");
+      }
     } else if (run.status === "success") {
       tone = "ok";
       headline = "执行完成：任务成功";
@@ -583,7 +599,8 @@
         type: "button",
         onclick: async (e) => {
           const btn = e.currentTarget;
-          if (!confirm(`停止运行 #${run.short_id}？\n将发送中断信号，已记录的轨迹和画面会保留。`)) return;
+          const hwNote = run.simulated === false ? "\n注意：此操作仅中断本地运行进程，请使用硬件控件确认真机已停止运动。" : "";
+          if (!confirm(`中断运行 #${run.short_id}？\n将向运行进程发送中断信号，已记录的轨迹和画面会保留。${hwNote}`)) return;
           btn.disabled = true;
           try {
             await api(`/api/runs/${encodeURIComponent(run.launch_id)}/stop`, { method: "POST" });
@@ -634,6 +651,7 @@
         if (syncStage && tr.frames?.length) {
           stopPlayback();
           Stage.follow = false;
+          Stage.videoTrack = "";
           if (tr.kind === "direct" && item.stepNum != null) {
             let bestIdx = tr.frames.findIndex((f) => f.step >= item.stepNum);
             if (bestIdx < 0) bestIdx = tr.frames.length - 1;

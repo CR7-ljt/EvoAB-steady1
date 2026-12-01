@@ -997,3 +997,8 @@ a { color: inherit; text-decoration: none; }
 .recipe-graph .edge { fill: none; stroke: var(--subtle); stroke-width: 1.3; }
 .recipe-graph .edge-delegates { stroke-dasharray: 4 3; stroke: var(--accent); }
 .recipe-graph .edge-head { fill: var(--subtle); }
+
+@media (max-width: 1200px) {
+  .sidebar { width: 224px; flex: 0 0 224px; }
+  .inspector { width: 380px; flex: 0 0 380px; }
+}
