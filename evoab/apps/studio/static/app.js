@@ -849,19 +849,26 @@ async function submitLaunch(button, activeTarget, activeTask, activeMethod, acti
   S.submitting = true;
   button.disabled = true;
   button.classList.remove("ready");
+  let launched = false;
   try {
     const res = await api("/api/runs", { method: "POST", json: payload });
+    launched = true;
     toast(`已启动运行 #${res.short_id}`);
-    await refreshRuns();
+    await refreshRuns().catch(() => {});
     location.hash = `#launch/${res.launch_id}`;
   } catch (err) {
     toast(`启动失败：${err.message}`, true);
+  } finally {
     S.submitting = false;
-    button.disabled = false;
-    button.classList.toggle("ready", Boolean(S.draft.instruction.trim()));
-    return;
+    if (!launched && S.route.page === "new") {
+      if (button.isConnected) {
+        button.disabled = false;
+        button.classList.toggle("ready", Boolean(S.draft.instruction.trim()));
+      } else {
+        renderNewRun();
+      }
+    }
   }
-  S.submitting = false;
 }
 
 // ── Popovers ────────────────────────────────────────────────────────────────

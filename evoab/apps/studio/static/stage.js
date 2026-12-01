@@ -21,7 +21,15 @@
     selectedStepId: null,
     launchLog: "",
     traceSeq: 0,
+    traceLoadingId: null,
   };
+
+  function clearTracePoll() {
+    if (Stage.pollTimer) {
+      clearTimeout(Stage.pollTimer);
+      Stage.pollTimer = null;
+    }
+  }
 
   function stopPlayback() {
     if (Stage.playTimer) {
@@ -33,10 +41,9 @@
 
   function closeRun() {
     stopPlayback();
-    if (Stage.pollTimer) {
-      clearInterval(Stage.pollTimer);
-      Stage.pollTimer = null;
-    }
+    clearTracePoll();
+    Stage.traceSeq += 1;
+    Stage.traceLoadingId = null;
     Stage.run = null;
     Stage.trace = null;
     Stage.videos = null;
@@ -121,32 +128,42 @@
   }
 
   function scheduleTracePoll(run, liveFlag) {
-    clearInterval(Stage.pollTimer);
-    Stage.pollTimer = null;
+    clearTracePoll();
     if (Stage.run?.id !== run.id) return;
     if (liveFlag || isLive(Stage.run)) {
-      Stage.pollTimer = setInterval(() => {
-        if (!document.hidden && Stage.run?.id) loadTraceForRun(Stage.run);
+      Stage.pollTimer = setTimeout(() => {
+        Stage.pollTimer = null;
+        if (Stage.run?.id !== run.id) return;
+        if (document.hidden) {
+          scheduleTracePoll(Stage.run, liveFlag);
+          return;
+        }
+        loadTraceForRun(Stage.run);
       }, 3000);
     }
   }
 
   async function loadTraceForRun(run) {
+    if (Stage.traceLoadingId === run.id) return;
+    clearTracePoll();
     const seq = ++Stage.traceSeq;
+    Stage.traceLoadingId = run.id;
     const first = !Stage.trace;
     let data = null;
     try {
       data = await api(`/api/trace/${encodeURIComponent(run.id)}`);
     } catch (err) {
+      if (seq === Stage.traceSeq) Stage.traceLoadingId = null;
       if (seq !== Stage.traceSeq || Stage.run?.id !== run.id) return;
       const body = $("centerBody");
       if (body && !Stage.trace) {
         put(body, el("div", { class: "run-stage" },
           el("div", { class: "notice error", text: `运行记录读取失败：${err.message}` })));
       }
-      scheduleTracePoll(run, isLive(Stage.run));
+      scheduleTracePoll(run, isLive(Stage.run) || Boolean(Stage.trace?.live));
       return;
     }
+    if (seq === Stage.traceSeq) Stage.traceLoadingId = null;
     if (seq !== Stage.traceSeq || Stage.run?.id !== run.id) return;
     Stage.trace = data;
     const frames = data.frames || [];
