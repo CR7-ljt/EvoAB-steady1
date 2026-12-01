@@ -85,7 +85,7 @@ async def _request_started(request):
         request.extensions["evoab_model_attempt"] = attempt
 
 
-class _TimedResponseStream(AsyncByteStream):
+class _TimedStreamMixin:
     """Time consumption or closure of the existing body without changing its reads."""
     def __init__(self, stream, attempt):
         self.stream = stream
@@ -109,6 +109,19 @@ class _TimedResponseStream(AsyncByteStream):
             self.attempt.finished_ns = time.monotonic_ns()
 
 
+_TIMED_STREAM_TYPES: dict[type, type] = {}
+
+
+def _wrap_response_stream(stream, attempt):
+    """Preserve the response stream's own AsyncByteStream base (httpx or httpx2)."""
+    base = next((cls for cls in type(stream).__mro__ if cls.__name__ == "AsyncByteStream"), AsyncByteStream)
+    wrapper = _TIMED_STREAM_TYPES.get(base)
+    if wrapper is None:
+        wrapper = type("_TimedResponseStream", (_TimedStreamMixin, base), {})
+        _TIMED_STREAM_TYPES[base] = wrapper
+    return wrapper(stream, attempt)
+
+
 async def _response_headers(response):
     attempt = response.request.extensions.get("evoab_model_attempt")
     if attempt is None:
@@ -117,7 +130,7 @@ async def _response_headers(response):
     if response.is_closed:
         attempt.finished_ns = time.monotonic_ns()
     else:
-        response.stream = _TimedResponseStream(response.stream, attempt)
+        response.stream = _wrap_response_stream(response.stream, attempt)
 
 
 def physical_run_calls(final):
