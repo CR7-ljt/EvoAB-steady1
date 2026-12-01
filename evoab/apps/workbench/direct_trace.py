@@ -77,11 +77,15 @@ def _ending(result: dict | None, native: dict, calls: list[dict], policy: dict, 
 def build(run_dir: Path) -> dict[str, Any]:
     root = run_dir / "direct"
     policy = base._read_json(root / "policy.json") or {}
-    run = read_run_records(run_dir)
+    events = base._jsonl(run_dir / "trajectory.jsonl")
+    run = read_run_records(run_dir, events=events)
     result = run.result
     monitor = base._read_json(run_dir / "monitor.json") or {}
+    deployment = base._read_json(run_dir / "deployment.json") or {}
+    identity = (result or {}).get("episode_identity") or {}
+    sampled = base.sampled_image_map(run_dir, events=events)
     frames = [{"step": f["step"], "t": f.get("captured_at"), "proprio": f.get("proprio"),
-               "images": f["images"]}
+               "images": f.get("images") or sampled.get(int(f["step"]), {})}
               for f in base._jsonl(root / "frames.jsonl")]
     calls = []
     groups = _attempt_usage(run_dir)
@@ -107,14 +111,21 @@ def build(run_dir: Path) -> dict[str, Any]:
         "repairs": sum(max(0, (c["output_attempts"] or 1) - 1) for c in calls),
         "safe_holds": sum(1 for c in calls if c["safe_hold"]),
         "clamped_calls": sum(1 for c in calls if c["safety_clamped"]),
-        **{key: sum(c["usage"][key] for c in calls) if all(c["usage"] is not None for c in calls) else None
-           for key in ("input_tokens", "output_tokens", "total_tokens")},
+        **{key: sum(c["usage"].get(key, 0) for c in calls) if all(c["usage"] is not None for c in calls) else None
+           for key in ("input_tokens", "cached_input_tokens", "cache_write_tokens",
+                       "output_tokens", "reasoning_tokens", "total_tokens")},
     }
     t0 = monitor.get("started_at") or policy.get("started_at")
     t_end = monitor.get("finished_at") or (result or {}).get("finished_at")
     return {
         "kind": "direct", "t0": t0, "t_end": t_end, "live": result is None and not recording_only(run_dir, result),
-        "instruction": policy.get("instruction") or monitor.get("instruction"),
+        "instruction": policy.get("instruction") or (result or {}).get("instruction") or monitor.get("instruction"),
+        "default_instruction": (
+            monitor.get("default_instruction")
+            or (identity.get("metadata") or {}).get("instruction")
+            or identity.get("task")
+        ),
+        "deployment": {"image": deployment.get("image"), "runtime": deployment.get("runtime")} if deployment else None,
         "max_steps": policy.get("max_episode_steps"), "policy": {k: v for k, v in policy.items() if k != "blocks"},
         "prompt_blocks": policy.get("blocks") or {}, "frames": frames, "calls": calls, "totals": totals,
         "ending": _ending(result, run.native_outcome or {}, calls, policy, steps),

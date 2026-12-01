@@ -365,11 +365,25 @@ class Workbench:
         directories = run_directories(self.runs_root)
         self._run_dirs = directories
         items = scan_runs(self.runs_root, directories)
+        task_cache: dict[tuple[str, str, str], dict[str, Any] | None] = {}
         for run in items:
-            if not run["instruction"] and run.get("task") and run.get("profile"):
-                entry = benchmarks.task_info(run["integration"], run["profile"], run["task"])
-                if entry:
-                    run["instruction"] = entry.get("instruction")
+            needs_catalog = not run["instruction"] or not run.get("default_instruction")
+            if needs_catalog and run.get("task") and run.get("integration") and run.get("profile"):
+                key = (run["integration"], run["profile"], run["task"])
+                if key not in task_cache:
+                    try:
+                        task_cache[key] = benchmarks.task_info(*key)
+                    except Exception:  # noqa: BLE001 - optional catalog provenance must not fail run listing
+                        task_cache[key] = None
+                entry = task_cache[key]
+                if entry and entry.get("instruction"):
+                    if not run["instruction"]:
+                        run["instruction"] = entry["instruction"]
+                    if not run.get("default_instruction"):
+                        run["default_instruction"] = entry["instruction"]
+                    if (run.get("default_instruction") and run.get("instruction")
+                            and str(run["instruction"]).strip() != str(run["default_instruction"]).strip()):
+                        run["custom_instruction"] = True
             if live and run["status"] == "running" and run.get("monitor_id"):
                 run["live"] = live(run["monitor_id"])
         return items

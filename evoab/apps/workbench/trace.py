@@ -389,7 +389,95 @@ def _robot_summary(output: Any) -> dict[str, Any]:
 # -- frames -------------------------------------------------------------------
 
 
-def _frames(run_dir: Path) -> list[dict[str, Any]]:
+def _frame_arms(state: dict[str, Any] | None) -> dict[str, Any]:
+    """Per-arm end-effector position and gripper reading from a snapshot state."""
+    arms = {}
+    for name, arm in ((state or {}).get("arms") or {}).items():
+        if not isinstance(arm, dict):
+            continue
+        pose = (arm.get("control_pose") or {}).get("position")
+        arms[name] = {"position": pose, "gripper": arm.get("gripper")}
+    return arms
+
+
+def _safe_run_relpath(run_dir: Path, candidate: str) -> str | None:
+    """Resolve a run-local path (relative or absolute inside run_dir) to a safe run-relative POSIX path."""
+    if not isinstance(candidate, str) or not candidate:
+        return None
+    root = run_dir.resolve()
+    raw = Path(candidate)
+    if not raw.is_absolute() and ".." in raw.parts:
+        return None
+    path = raw.resolve() if raw.is_absolute() else (root / raw).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        if raw.is_absolute() and "environment" in raw.parts:
+            idx = raw.parts.index("environment")
+            relocated = (root / Path(*raw.parts[idx:])).resolve()
+            if relocated.is_relative_to(root) and relocated.is_file():
+                return relocated.relative_to(root).as_posix()
+        return None
+    return path.relative_to(root).as_posix()
+
+
+def sampled_image_map(run_dir: Path, events: list[dict[str, Any]] | None = None) -> dict[int, dict[str, str]]:
+    """Map sampled native_step -> verified run-relative camera paths from trajectory.jsonl."""
+    rows = _jsonl(run_dir / "trajectory.jsonl") if events is None else events
+    by_step: dict[int, dict[str, str]] = {}
+    for event in rows:
+        if event.get("type") != "observation_sampled":
+            continue
+        step = event.get("native_step")
+        raw = event.get("image_paths")
+        if step is None or not isinstance(raw, dict):
+            continue
+        cameras = {}
+        for name, item in raw.items():
+            rel = _safe_run_relpath(run_dir, item)
+            if rel is not None:
+                cameras[name] = rel
+        if cameras:
+            by_step[int(step)] = cameras
+    return by_step
+
+
+def _sampled_frames(run_dir: Path, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    frames = []
+    for event in events:
+        if event.get("type") != "observation_sampled":
+            continue
+        raw = event.get("image_paths")
+        if not isinstance(raw, dict):
+            continue
+        cameras = {}
+        for name, item in raw.items():
+            rel = _safe_run_relpath(run_dir, item)
+            if rel is not None:
+                cameras[name] = rel
+        if not cameras:
+            continue
+        captured_at = event.get("captured_at") or event.get("timestamp")
+        if captured_at is None:
+            continue
+        arms = {}
+        snap_ref = event.get("snapshot_ref")
+        snap_rel = _safe_run_relpath(run_dir, snap_ref) if isinstance(snap_ref, str) else None
+        if snap_rel is not None:
+            snap = _read_json(run_dir / snap_rel)
+            if isinstance(snap, dict):
+                arms = _frame_arms(snap.get("state"))
+        frames.append({
+            "t": captured_at,
+            "cameras": cameras,
+            "steps": event.get("native_step"),
+            "state_version": None,
+            "snapshot_id": None,
+            "arms": arms,
+        })
+    frames.sort(key=lambda f: f["t"])
+    return frames
+
+
+def _frames(run_dir: Path, events: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Published snapshots: one entry per capture with every camera image."""
     frames = []
     for record in _jsonl(run_dir / "monitor_frames.jsonl"):
@@ -399,8 +487,12 @@ def _frames(run_dir: Path) -> list[dict[str, Any]]:
             continue
         state = record.get("state") or {}
         frames.append({"t": record["captured_at"], "cameras": cameras, "steps": state.get("native_steps"),
-                       "state_version": record.get("state_version"), "snapshot_id": record.get("snapshot_id")})
+                       "state_version": record.get("state_version"), "snapshot_id": record.get("snapshot_id"),
+                       "arms": _frame_arms(state)})
     frames.sort(key=lambda f: f["t"])
+    if not frames:
+        rows = _jsonl(run_dir / "trajectory.jsonl") if events is None else events
+        frames = _sampled_frames(run_dir, rows)
     return frames
 
 
@@ -621,10 +713,12 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
 def build_trace(run_dir: Path) -> dict[str, Any]:
     events = _jsonl(run_dir / "trajectory.jsonl")
     spans = _spans(run_dir)
-    frames = _frames(run_dir)
+    frames = _frames(run_dir, events=events)
     run = read_run_records(run_dir, events=events)
     result = run.result
     monitor = _read_json(run_dir / "monitor.json") or {}
+    deployment = _read_json(run_dir / "deployment.json") or {}
+    identity = (result or {}).get("episode_identity") or {}
 
     agent, model = _identity(run_dir, result or {}, monitor)
     executions, links = _robot_executions(events, native=agent == "native")
@@ -641,8 +735,15 @@ def build_trace(run_dir: Path) -> dict[str, Any]:
         "t0": t0,
         "t_end": end_at,
         "live": result is None and not recording_only(run_dir, result),
-        "instruction": monitor.get("instruction"),
-        "max_steps": monitor.get("max_episode_steps"),
+        "instruction": (result or {}).get("instruction") or monitor.get("instruction"),
+        "default_instruction": (
+            monitor.get("default_instruction")
+            or (identity.get("metadata") or {}).get("instruction")
+            or identity.get("task")
+        ),
+        "max_steps": monitor.get("max_episode_steps") or ((result or {}).get("config") or {}).get("max_steps"),
+        "control_hz": (identity.get("environment") or {}).get("control_frequency_hz"),
+        "deployment": {"image": deployment.get("image"), "runtime": deployment.get("runtime")} if deployment else None,
         "stages": _stages(run_dir, events, spans, frames, rounds[0]["started_at"] if rounds else None, result),
         "rounds": rounds,
         "calls": calls,
@@ -957,7 +1058,10 @@ def _provider_message(message: dict[str, Any]) -> dict[str, Any]:
 
 
 #: Files a reader may open from a run directory (relative paths, no traversal).
-READABLE = re.compile(r"^(images|monitor_media)/[\w.\-/]+\.(png|jpe?g|webp)$|^(direct/)?[\w.\-]+\.(md|json)$")
+READABLE = re.compile(
+    r"^(?:images|monitor_media|environment/(?:artifacts/)?images)/[\w.\-/]+\.(png|jpe?g|webp)$"
+    r"|^(?:direct/)?[\w.\-]+\.(md|json)$"
+)
 
 
 def run_file(run_dir: Path, relative: str) -> Path:

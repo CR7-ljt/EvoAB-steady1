@@ -1,38 +1,99 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>EvoAB 工作台</title>
-    <link rel="stylesheet" href="/static/studio.css" />
-    <link rel="stylesheet" href="/static/layout.css" />
-  </head>
-  <body>
-    <div class="shell">
-      <header class="app-header">
-        <div class="header-inner">
-          <a class="wordmark" href="#new">EvoAB</a>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EvoAB Studio</title>
+  <link rel="stylesheet" href="/static/studio.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar" id="sidebar" aria-label="运行导航">
+      <div class="sb-top">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <a class="brand-name" href="#new">EvoAB</a>
           <span class="build-badge" id="buildBadge" hidden></span>
-          <nav class="main-nav" aria-label="主导航">
-            <a href="#new" data-page="new">发起任务</a>
-            <a href="#history" data-page="history">运行记录</a>
-            <div class="settings-dropdown" id="settingsDropdown">
-              <button class="settings-trigger" type="button" data-page="settings" aria-expanded="false" aria-controls="settingsLinks">设置</button>
-              <div class="settings-links" id="settingsLinks" hidden>
-                <a href="#settings/overview">概览</a>
-                <a href="#settings/models">模型</a>
-                <a href="#settings/benchmarks">评测集</a>
-              </div>
-            </div>
-          </nav>
         </div>
+        <button class="icon-btn" id="btnToggleSidebar" type="button" title="收起侧栏" aria-label="收起侧栏"></button>
+      </div>
+
+      <button class="sb-new-btn" id="btnNewRun" type="button">
+        <span class="btn-ico" aria-hidden="true"></span>
+        <span>新运行</span>
+      </button>
+
+      <div class="sb-search-wrap">
+        <input class="sb-search" id="sidebarSearch" type="search" placeholder="筛选运行记录…" aria-label="筛选运行记录" />
+      </div>
+
+      <div class="sb-scroll" id="runList"></div>
+
+      <div class="sb-foot">
+        <div class="sb-nav-row" role="navigation" aria-label="工作台管理">
+          <a class="sb-nav-link" href="#settings/models" data-nav="models">
+            <span class="nav-ico" data-icon="spark"></span><span>模型</span>
+          </a>
+          <a class="sb-nav-link" href="#settings/benchmarks" data-nav="benchmarks">
+            <span class="nav-ico" data-icon="cube"></span><span>评测集</span>
+          </a>
+          <a class="sb-nav-link" href="#settings/overview" data-nav="overview">
+            <span class="nav-ico" data-icon="chart"></span><span>用量</span>
+          </a>
+        </div>
+        <button class="sb-foot-btn" id="btnTheme" type="button">
+          <span class="btn-ico" aria-hidden="true"></span>
+          <span id="themeLabel">浅色外观</span>
+        </button>
+        <div class="sb-meta" id="sidebarMeta">连接工作台…</div>
+      </div>
+    </aside>
+
+    <main class="center" id="centerPane">
+      <header class="center-header" id="centerHeader">
+        <div class="center-header-left">
+          <button class="icon-btn" id="btnOpenSidebar" type="button" title="展开侧栏" aria-label="展开侧栏" hidden></button>
+          <div class="center-title-wrap" id="centerTitleWrap"></div>
+        </div>
+        <div class="center-header-right" id="centerHeaderRight"></div>
       </header>
-      <main class="main" id="main"></main>
+      <div class="center-body" id="centerBody"></div>
+    </main>
+
+    <aside class="inspector" id="inspector" aria-label="执行记录与详情" hidden>
+      <div class="insp-header">
+        <div class="insp-title-wrap" id="inspectorTitleWrap"></div>
+        <div class="insp-controls">
+          <span id="inspectorStopWrap"></span>
+          <button class="icon-btn" id="btnFilterKey" type="button" title="只看关键步骤" aria-label="只看关键步骤"></button>
+          <div class="seg-pill" role="tablist" aria-label="执行视图切换">
+            <button class="seg-btn active" id="tabSteps" type="button" role="tab" aria-selected="true">步骤</button>
+            <button class="seg-btn" id="tabDetails" type="button" role="tab" aria-selected="false">详情</button>
+          </div>
+        </div>
+      </div>
+      <div class="insp-status" id="inspectorStatus"></div>
+      <div class="insp-body" id="inspectorBody"></div>
+    </aside>
+  </div>
+
+  <div id="popoverRoot" class="popover-root" hidden></div>
+  <div id="modalRoot" class="modal-root" hidden></div>
+
+  <div id="lightbox" class="lightbox" hidden>
+    <div class="lightbox-card">
+      <div class="lightbox-head">
+        <span id="lightboxTitle"></span>
+        <button id="lightboxClose" class="icon-btn" type="button" aria-label="关闭"></button>
+      </div>
+      <img id="lightboxImg" alt="相机帧放大图" />
     </div>
-    <div class="toast" id="toast" hidden></div>
-    <script src="/static/composition.js"></script>
-    <script src="/static/studio.js"></script>
-    <script src="/static/run.js"></script>
-    <script src="/static/direct.js"></script>
-  </body>
+  </div>
+
+  <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+
+  <script src="/static/steps.js"></script>
+  <script src="/static/stage.js"></script>
+  <script src="/static/app.js"></script>
+</body>
 </html>

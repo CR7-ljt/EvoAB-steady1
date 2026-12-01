@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Rebuild the EvoAB Studio desktop web client (`evoab/apps/studio/static/`) into
+  a three-pane workbench: a searchable run-history sidebar with quick links to
+  models, benchmarks and usage; a single-screen launch canvas (`#new`) with
+  capsule pickers and free-form task instruction input (replacing the old
+  six-step wizard, history table, and split `studio.js`/`run.js`/`direct.js`/
+  `composition.js` scripts); and a run view pairing a large multi-camera stage,
+  physical telemetry bar and outcome card with a full-height semantic
+  `步骤 | 详情` inspector.
+- Unlock optional custom `--instruction` overrides for managed benchmark runs in
+  Studio (`POST /api/runs`) and `evoab runs launch --instruction`. Preserve
+  custom instructions in `LiveMonitor` (`monitor.json`), expose
+  `default_instruction` and `custom_instruction` on run summaries and traces,
+  and report finished custom-instruction benchmark runs whose native verifier
+  returns `task_success: null` as `unverified` instead of `failure`.
+- Hydrate stride-sampled camera images (`observation_sampled` in
+  `trajectory.jsonl`) and per-arm telemetry in both `trace.build_trace` and
+  `direct_trace.build`, allow reading `environment/images/` and legacy
+  `environment/artifacts/images/` frames through Studio's run-file route, and
+  include cached and reasoning token totals in Direct traces.
+
 - R1 Lite hardware with calibrated kinematics now checks each pose step before
   SDK dispatch. Hardware and MuJoCo use the same IK joint-jump, singularity
   and optional controller-limit guards. Existing `[kinematics]` configurations
