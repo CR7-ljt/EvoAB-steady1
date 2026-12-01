@@ -240,6 +240,7 @@ class R1LiteHardware:
         except (RuntimeError, ValueError, OSError) as error:
             raise RequestRejected(f"Fresh robot state is unavailable: {error}") from error
         payload, held_poses = {}, {}
+        waypoint: dict[str, Pose] = {}
         for side, target in command.arms.items():
             measured = self.feedback.arms[side].pose
             if isinstance(target, HoldTarget):
@@ -255,12 +256,20 @@ class R1LiteHardware:
                 raise RequestRejected(f"{side} measured pose is outside its configured workspace")
             if not within_pose_step(measured, pose, self.config.max_step_m, self.config.max_step_rad):
                 raise RequestRejected(f"{side} measured or requested pose exceeds the control limits")
+            waypoint[side] = pose
             payload[side] = {
                 "pose": pose.model_dump(mode="json"),
                 "gripper": gripper,
                 "send_gripper": first_gripper_request or not math.isclose(
                     gripper, self.gripper_targets[side], abs_tol=1e-9),
             }
+
+        if self.config.kinematics is not None:
+            seed = self._kinematics_seed(self.feedback)
+            failure = self._ik.check_path([waypoint], seed)
+            if failure is not None:
+                return StepReceipt(accepted=False, state=self._state(), execution_outcome="none",
+                                   diagnostics=failure.model_dump())
 
         try:
             feedback = self._decode(self.transport.request("step", targets=payload, frame_id=self.config.frame_id))
