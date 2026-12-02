@@ -352,6 +352,18 @@ class StudioWorkbenchTests(unittest.TestCase):
             self.assertEqual(verdict["evidence"], [{"event_seq": 4, "snapshot_ref": "snap_12.json"}])
             self.assertNotIn("scene_outcome", sent_payloads[0])
 
+            # Confirm VLM success payloads with null failure_reason / lesson are accepted cleanly.
+            from evoab.servers.verifier.model import IndependentVerdict
+            parsed_null = IndependentVerdict.model_validate_json(
+                '{"result":"success","evidence":[4],"failure_reason":null,"lesson":null}'
+            )
+            self.assertEqual(parsed_null.failure_reason, "No failure observed.")
+            self.assertEqual(parsed_null.lesson, "")
+            with self.assertRaises(ValueError):
+                IndependentVerdict.model_validate_json(
+                    '{"result":"failure","evidence":[4],"failure_reason":null,"lesson":"try again"}'
+                )
+
             # Persist trajectory with verification_completed and confirm Workbench projects VLM verdict & step link.
             events = [
                 {

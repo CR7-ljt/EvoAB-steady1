@@ -7,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from evoab.agent.models.catalog import ModelClient
 from evoab.records.artifacts.usage import llm_call_scope
@@ -19,8 +19,21 @@ class Verdict(BaseModel):
 
     result: Literal["success", "failure"]
     evidence: list[StrictInt]
-    failure_reason: str = Field(min_length=1)
-    lesson: str = Field(min_length=1)
+    failure_reason: str = ""
+    lesson: str = ""
+
+    @field_validator("failure_reason", "lesson", mode="before")
+    @classmethod
+    def _coerce_null_text(cls, value):
+        return "" if value is None else value
+
+    @model_validator(mode="after")
+    def _normalize_verdict_text(self):
+        if self.result != "success" and not self.failure_reason:
+            raise ValueError("failure_reason must be non-empty when result is not success")
+        if self.result == "success" and not self.failure_reason:
+            self.failure_reason = "No failure observed."
+        return self
 
 
 class IndependentVerdict(BaseModel):
@@ -28,8 +41,21 @@ class IndependentVerdict(BaseModel):
 
     result: Literal["success", "failure", "insufficient_evidence"]
     evidence: list[StrictInt]
-    failure_reason: str = Field(min_length=1)
-    lesson: str = Field(min_length=1)
+    failure_reason: str = ""
+    lesson: str = ""
+
+    @field_validator("failure_reason", "lesson", mode="before")
+    @classmethod
+    def _coerce_null_text(cls, value):
+        return "" if value is None else value
+
+    @model_validator(mode="after")
+    def _normalize_verdict_text(self):
+        if self.result != "success" and not self.failure_reason:
+            raise ValueError("failure_reason must be non-empty when result is not success")
+        if self.result == "success" and not self.failure_reason:
+            self.failure_reason = "No failure observed."
+        return self
 
 
 PROMPT = """Review the recorded robot episode against the task and any given acceptance criteria.
@@ -56,10 +82,10 @@ return result="insufficient_evidence".
 The images are periodic samples and may end before the episode terminates. A missing
 transition cannot establish why an action failed.
 Return only a JSON object with result (success, failure, or insufficient_evidence),
-evidence (an array of supplied integer event_seq IDs), failure_reason, and lesson.
+evidence (an array of supplied integer event_seq IDs), failure_reason (string, never null), and lesson (string, never null).
 Cite the execution events or camera samples supporting your verdict. Use an empty evidence
 array when no relevant event is available. For a success, summarize what visually or physically confirms
-completion and any observed recovery. For a failure, explain what fell short.
+completion and any observed recovery in failure_reason. For a failure, explain what fell short.
 Give one practical lesson supported by these records."""
 
 
