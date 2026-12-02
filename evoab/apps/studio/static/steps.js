@@ -2,8 +2,11 @@
 "use strict";
 
 (function () {
-  const OBSERVE_TOOLS = new Set(["capture_scene", "view_env_state", "locate", "list_skills", "read_skill"]);
-  const ACT_TOOLS = new Set(["move", "grasp", "release", "hold", "actor_act"]);
+  const OBSERVE_TOOLS = new Set([
+    "capture_scene", "view_env_state", "get_robot_status", "locate",
+    "list_skills", "read_skill", "tool_status",
+  ]);
+  const ACT_TOOLS = new Set(["move", "grasp", "release", "hold", "actor_act", "wait_for_tool", "cancel_tool"]);
 
   function nearestDirectImages(trace, targetStep) {
     const frames = trace.frames || [];
@@ -57,6 +60,15 @@
     }
     if (name === "capture_scene") return "capture_scene · 采集多视角画面与本体状态";
     if (name === "view_env_state") return "view_env_state · 读取环境与关节状态";
+    if (name === "get_robot_status") return "get_robot_status · 读取机械臂实时状态";
+    if (name === "list_skills") return "list_skills · 查看可用操作技能清单";
+    if (name === "read_skill") {
+      const sk = args.name || args.skill || args.id || "";
+      return sk ? `read_skill · 阅读技能「${String(sk).slice(0, 40)}」` : "read_skill · 阅读操作技能";
+    }
+    if (name === "wait_for_tool") return "wait_for_tool · 等待后台机器人动作完成";
+    if (name === "tool_status") return "tool_status · 查询后台动作进度";
+    if (name === "cancel_tool") return "cancel_tool · 取消后台机器人动作";
     if (name === "move") {
       const pos = args.position || args.target_position || args.pos;
       const g = args.gripper != null ? ` · 夹爪 ${args.gripper}` : "";
@@ -260,16 +272,28 @@
       }
     });
 
-    // 3. Ending milestone card
+    // 3. Ending milestone & VLM verification card
     if (trace.ending) {
       const chain = trace.ending.chain || [];
+      const v = trace.ending.verification;
+      if (v && ((v.status === "completed" && v.backend === "vlm") || v.status === "failed")) {
+        items.push({
+          id: "d-verdict",
+          kind: "verdict",
+          work: false,
+          icon: "shield",
+          gutterTone: v.result === "success" ? "green" : v.status === "failed" ? "red" : "amber",
+          stepNum: trace.totals?.steps ?? 0,
+          verification: v,
+        });
+      }
       items.push({
         id: "d-end",
         timeSep: trace.t_end ? fmtHourMin(trace.t_end) : null,
         kind: "post",
         work: false,
         icon: "flag",
-        gutterTone: trace.ending.task_success === true ? "green" : trace.ending.task_success === false ? "amber" : "amber",
+        gutterTone: run.status === "success" ? "green" : run.status === "error" ? "red" : "amber",
         stepNum: trace.totals?.steps ?? 0,
         dest: "运行摘要",
         preview: chain.join("\n") || "运行已结束。",
@@ -417,6 +441,7 @@
             text: `${ni + 1}. ${n.name}${n.robot?.steps_executed != null ? ` (${n.robot.steps_executed} 步)` : ""}`,
             dur: secsShort(n.duration_s),
           }));
+          const lastNestedStep = [...nested].reverse().find((n) => n.robot?.native_steps != null)?.robot?.native_steps ?? null;
           rawEntries.push({
             rawKind: "standalone",
             item: {
@@ -426,6 +451,7 @@
               icon: "code",
               gutterTone: c.success === false ? "red" : "accent",
               timeAt: callTime,
+              stepNum: c.robot?.native_steps ?? lastNestedStep,
               lead: c.name,
               tail: nested.length ? ` · 运行控制脚本 · 含 ${nested.length} 次机器人调用` : " · 运行控制脚本",
               meta: secsShort(c.duration_s),
@@ -450,6 +476,7 @@
           icon: groupBucket === "observe" ? "eye" : groupBucket === "act" ? "wrench" : "bolt",
           gutterTone: c.success === false ? "red" : "",
           timeAt: callTime,
+          stepNum: c.robot?.native_steps ?? null,
           name: toolSummaryLine(c),
           dur: secsShort(c.duration_s),
           durationSec: c.duration_s || 0,
@@ -474,6 +501,7 @@
               icon: stepObj.icon,
               gutterTone: stepObj.gutterTone,
               timeAt: stepObj.timeAt,
+              stepNum: stepObj.stepNum,
               summary: stepObj.name,
               meta: stepObj.dur,
               badge: stepObj.failed ? { text: "失败", tone: "red" } : null,
@@ -496,7 +524,7 @@
           work: !cur.isLast,
           icon: "note",
           timeAt: cur.timeAt,
-          text: cur.text.length > 220 ? `${cur.text.slice(0, 219)}…` : cur.text,
+          text: cur.text,
         });
         idx++;
         continue;
@@ -523,6 +551,7 @@
           icon: s.icon,
           gutterTone: s.gutterTone,
           timeAt: s.timeAt,
+          stepNum: s.stepNum,
           summary: s.name,
           meta: s.dur,
           badge: s.failed ? { text: "失败", tone: "red" } : null,
@@ -532,6 +561,7 @@
         groupCounter++;
         const totalDur = runSteps.reduce((acc, s) => acc + (s.durationSec || 0), 0);
         const anyFailed = runSteps.some((s) => s.failed);
+        const lastStepNum = [...runSteps].reverse().find((s) => s.stepNum != null)?.stepNum ?? null;
         items.push({
           id: `a-grp-${bucket}-${groupCounter}`,
           kind: "group",
@@ -539,6 +569,7 @@
           icon: bucket === "observe" ? "eye" : "wrench",
           gutterTone: anyFailed ? "red" : "",
           timeAt: runSteps[runSteps.length - 1].timeAt,
+          stepNum: lastStepNum,
           summary: bucket === "observe"
             ? `观察场景与定位 · 共 ${runSteps.length} 项`
             : `执行机械臂动作 · 共 ${runSteps.length} 次`,
@@ -550,6 +581,21 @@
       idx = j;
     }
 
+    // VLM visual verifier card (when completed or failed)
+    const v = trace.ending?.verification;
+    if (v && ((v.status === "completed" && v.backend === "vlm") || v.status === "failed")) {
+      items.push({
+        id: "a-verdict",
+        kind: "verdict",
+        work: false,
+        icon: "shield",
+        gutterTone: v.result === "success" ? "green" : v.status === "failed" ? "red" : "amber",
+        timeAt: trace.t_end,
+        stepNum: trace.ending?.steps ?? null,
+        verification: v,
+      });
+    }
+
     // Final ending card (if not already emitted via finish, or when errors/verdicts exist)
     const hasFinishPost = items.some((it) => it.kind === "post");
     if (trace.ending && !hasFinishPost) {
@@ -558,8 +604,9 @@
         kind: "post",
         work: false,
         icon: "flag",
-        gutterTone: trace.ending.task_success === true ? "green" : "amber",
+        gutterTone: run.status === "success" ? "green" : run.status === "error" ? "red" : "amber",
         timeAt: trace.t_end,
+        stepNum: trace.ending?.steps ?? null,
         dest: "结束判定",
         preview: (trace.ending.chain || []).join("\n") || trace.ending.agent_message || "运行已结束。",
       });
@@ -677,13 +724,16 @@
       const isSel = uiState.selectedStepId === it.id;
 
       const row = el("div", {
-        class: `tl-item${isLast ? " tl-last" : ""}${isSel ? " is-selected" : ""}`,
+        class: `tl-item${isLast ? " tl-last" : ""}${isSel ? " is-selected" : ""}${it.gutterTone === "red" ? " is-failed" : ""}`,
         "data-step-id": it.id,
       });
       row.append(el("div", { class: `tl-gutter ${it.gutterTone || ""}` }, ico(it.icon || "bolt")));
       const main = el("div", { class: "tl-main" });
 
-      if (it.kind === "post") {
+      if (it.kind === "verdict") {
+        const vBox = window.StageUI?.buildVerificationBox?.(it.verification, run);
+        if (vBox) main.append(vBox);
+      } else if (it.kind === "post") {
         const lines = String(it.preview || "").split("\n");
         const long = lines.length > 3 || String(it.preview || "").length > 160;
         const folded = long && !isOpen;
@@ -693,6 +743,7 @@
             long ? el("button", {
               class: "tl-right",
               type: "button",
+              "aria-expanded": String(isOpen),
               onclick: () => {
                 if (isOpen) uiState.expanded.delete(it.id); else uiState.expanded.add(it.id);
                 onSelectItem(it, false);
@@ -718,12 +769,32 @@
           ));
         }
       } else if (it.kind === "note") {
-        main.append(el("div", {
-          class: "tl-summary muted",
-          style: "cursor:pointer;",
-          onclick: () => onSelectItem(it, true),
-          text: it.text,
-        }));
+        const raw = String(it.text || "").trim();
+        const firstLine = raw.split("\n")[0];
+        const longNote = raw.length > 120 || raw.includes("\n");
+        const preview = firstLine.length > 110 ? `${firstLine.slice(0, 109)}…` : firstLine;
+        if (!longNote) {
+          main.append(el("div", {
+            class: "tl-summary muted",
+            style: "cursor:pointer;",
+            onclick: () => onSelectItem(it, true),
+            text: raw,
+          }));
+        } else {
+          main.append(el("button", {
+            class: "tl-row-btn",
+            type: "button",
+            "aria-expanded": String(isOpen),
+            onclick: () => {
+              if (isOpen) uiState.expanded.delete(it.id); else uiState.expanded.add(it.id);
+              onSelectItem(it, true);
+            },
+          },
+            el("div", { class: "tl-summary-wrap" }, el("div", { class: "tl-summary muted", text: preview })),
+            el("span", { class: "tl-right" }, el("span", { class: `chev${isOpen ? " open" : ""}` }, ico("chevDown"))),
+          ));
+          if (isOpen) main.append(el("div", { class: "tl-note-card", text: raw }));
+        }
       } else if (it.kind === "status") {
         main.append(el("div", {
           class: "tl-summary",
@@ -746,6 +817,9 @@
         if (it.note) summaryWrap.append(el("div", { class: "tl-note-line", text: it.note }));
 
         const right = el("span", { class: "tl-right" });
+        if (it.stepNum != null && it.id !== "d-start" && it.id !== "a-start") {
+          right.append(el("span", { class: "tl-step-chip", text: `步 ${it.stepNum}` }));
+        }
         if (it.badge) right.append(el("span", { class: `tl-badge ${it.badge.tone || ""}`, text: it.badge.text }));
         if (expandable) right.append(el("span", { class: `chev${isOpen ? " open" : ""}` }, ico("chevDown")));
 

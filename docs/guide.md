@@ -72,7 +72,11 @@ open. Under **新运行**, choose a deployed benchmark, scene, method (`tools`,
 pickers, then enter any task instruction (or click **填入默认指令** to load the
 scene's native reference task). Starting the run launches its Docker container
 on the Studio host; custom instructions override the scene's default task via
-`--instruction` and leave `task_success` unverified against the native grader.
+`--instruction` and automatically attach the shared VLM verifier
+(`--verifier-model` using the selected model preset unless `EVOAB_VERIFIER_URL`
+or `EVOAB_VERIFIER_MODEL` is set) so custom-instruction runs receive a visual
+`success` / `failure` / `insufficient_evidence` verdict instead of relying on
+the fixed native detector.
 If no benchmarks are ready yet, deploy or import one under **评测集** in the
 sidebar footer. For robot simulation or hardware, choose **连接外部机器人服务…**
 from the benchmark picker, select the backend, enter its service URL and choose
@@ -91,11 +95,13 @@ as a run reference even when several experiments use the same run folder name.
 Selecting a run opens the center scene stage (user task instruction banner,
 synchronized multi-camera live/replay viewport with physical end-effector
 telemetry, and outcome card, plus **同场景重跑** to relaunch in the same scene)
-paired with a full-height right execution inspector (**步骤 | 详情**) that
-projects `action`, `tools` and `code` traces into a semantic step rail and a
-token/timing/environment ledger. Clicking any step jumps the camera stage to
-that frame; in the viewport header, switch between the frame timeline and any
-recorded MP4/WebM track. Runs with only a recording open directly in video mode.
+paired with a full-height right execution inspector that projects `action`,
+`tools` and `code` traces into a continuous semantic step rail (with key-step
+filtering, per-step frame-sync chips, clickable VLM verification evidence
+frames, and a collapsible **详情** drawer unfolding above the timeline for
+token, verifier and environment telemetry). Clicking any step jumps the camera
+stage to that frame; in the viewport header, switch between the frame timeline
+and any recorded MP4/WebM track. Runs with only a recording open directly in video mode.
 Studio plays MP4 or WebM files in the run directory or its `videos/` folder.
 Open Studio on loopback or through an authenticated SSH tunnel to list and play
 recordings. For runs with camera frames, the first playback creates a seekable
@@ -145,6 +151,7 @@ evoab run --benchmark calvin --task open_drawer --recipe tools --model my-model 
 | `--env-gpu` | Which GPU the environment's container uses |
 | `--sam3-url`, `--action-model-url`, `--action-model-checkpoint-sha256` | Where perception and policy services run, and which checkpoint |
 | `--model`, `--reasoning-effort` | Which model preset, and its effort |
+| `--verifier-model`, `--verifier-url` | Run post-episode VLM visual verification in-process with a model preset (`none` disables automatic verification), or submit to a shared verifier service |
 | `--episode-timeout-s`, `--output-dir`, `--experience-dir`, `--monitor` | Wall-clock budget, outputs, live console |
 | `--debug` | Verbose logs and raw model requests in the run record; never changes what the agent sees or does |
 | `--validate-config`, `--print-config` | Check or print the resolved configuration offline |

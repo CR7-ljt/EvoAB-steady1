@@ -46,6 +46,7 @@ class LaunchRequest:
     episode_id: str | None = None
     episode_instance_id: str | None = None
     instruction: str | None = None
+    verifier_model: str | None = None
 
 
 def _agent_choice(name: str, launch: AgentLaunch) -> dict:
@@ -233,6 +234,8 @@ def _build_command(request: LaunchRequest, method: dict, agent: AgentLaunch, out
     ]
     if request.seed is not None:
         command.extend(("--seed", str(request.seed)))
+    if request.verifier_model:
+        command.extend(("--verifier-model", request.verifier_model))
     return command + [
         "--output-dir", str(output_root),
         # Port 0 picks a free port; the CLI then prints the run directory at start.
@@ -276,6 +279,8 @@ def validate(request: LaunchRequest) -> dict:
 
     if not isinstance(request.model, str) or not request.model:
         raise ValueError("A model preset is required")
+    if request.verifier_model is not None and (not isinstance(request.verifier_model, str) or not request.verifier_model.strip()):
+        raise ValueError("verifier_model must be a non-empty preset name")
     _agent_option_flags(request, agent)
     if request.visible_tools is not None:
         if not isinstance(request.visible_tools, list) or not all(isinstance(name, str) for name in request.visible_tools):
@@ -289,6 +294,8 @@ def validate(request: LaunchRequest) -> dict:
     if request.team and recipe.entry.brain.model_preset not in (None, request.model):
         raise ValueError("The entry Agent preset must match the launch model")
     presets = {request.model}
+    if request.verifier_model and request.verifier_model.strip().lower() != "none":
+        presets.add(request.verifier_model.strip())
     if request.team:
         presets.update(role.brain.model_preset for role in recipe.roles.values() if role.brain.model_preset)
     if agent.validate_preset is not None:
@@ -384,7 +391,23 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: i
     custom_instruction = bool(
         not target and request.instruction and request.instruction != (task.get("instruction") or "").strip()
     )
-    effective_request = request if (target or custom_instruction) else replace(request, instruction=None)
+    raw_verifier = (request.verifier_model or "").strip()
+    env_verifier_model = (env.get("EVOAB_VERIFIER_MODEL") or "").strip()
+    opt_out = raw_verifier.lower() == "none" or (not raw_verifier and env_verifier_model.lower() == "none")
+    if opt_out:
+        # Disable automatic/inherited in-process model verification without overriding an operator verifier URL.
+        env.pop("EVOAB_VERIFIER_MODEL", None)
+    auto_verify = (
+        not opt_out
+        and (target is not None or custom_instruction)
+        and not env.get("EVOAB_VERIFIER_URL")
+        and not env_verifier_model
+    )
+    verifier_model = None if opt_out else (raw_verifier or (request.model if auto_verify else None))
+    effective_request = replace(
+        request if (target or custom_instruction) else replace(request, instruction=None),
+        verifier_model=verifier_model,
+    )
     jobs.start(
         _build_command(effective_request, method, agent, runs_root, recipe_path),
         runs_root / STUDIO_DIR / f"{launch_id}.json",
@@ -400,6 +423,7 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: i
         instruction=request.instruction or task.get("instruction"),
         default_instruction=task.get("instruction"),
         custom_instruction=custom_instruction,
+        verifier_model=verifier_model,
         embodiment=task["embodiment"],
         max_steps=task.get("max_steps"),
         task=request.task,

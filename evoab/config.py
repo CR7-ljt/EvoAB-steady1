@@ -91,6 +91,10 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
 
     if getattr(args, "command", None) == "run":
         args.verifier_url = getattr(args, "verifier_url", None) or runtime_env("VERIFIER_URL")
+        raw_verifier_model = (getattr(args, "verifier_model", None) or runtime_env("VERIFIER_MODEL") or "").strip()
+        args.verifier_model = None if (not raw_verifier_model or raw_verifier_model.lower() == "none") else raw_verifier_model
+        if args.verifier_url and args.verifier_model:
+            raise ValueError("--verifier-url and --verifier-model are mutually exclusive")
         timeout = getattr(args, "verifier_timeout_s", 30)
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("--verifier-timeout-s must be positive and finite")
@@ -232,6 +236,7 @@ class SessionConfig(BaseModel):
     env_url: str | None = None
     episode_instance_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     verifier_url: str | None = None
+    verifier_model: str | None = Field(default=None, min_length=1)
     verifier_timeout_s: float = Field(default=30, gt=0, allow_inf_nan=False)
     agent: AgentConfig | None = None
     # The benchmark's options, e.g. {"task": "libero_spatial/pick_up_...", "seed": 0}.

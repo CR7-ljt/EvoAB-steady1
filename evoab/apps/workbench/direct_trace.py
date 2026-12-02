@@ -15,7 +15,7 @@ from typing import Any
 from evoab.apps.workbench import trace as base
 from evoab.records.artifacts.discovery import recording_only
 from evoab.records.artifacts.trajectory import read_run_records
-from evoab.records.artifacts.usage import read_run_calls, sum_usages
+from evoab.records.artifacts.usage import collect_run_accounting, read_run_calls, sum_usages
 
 
 def is_direct(run_dir: Path) -> bool:
@@ -50,7 +50,8 @@ def _attempts(record: dict, usage_groups: dict) -> list[dict]:
     return attempts
 
 
-def _ending(result: dict | None, native: dict, calls: list[dict], policy: dict, steps: int) -> dict | None:
+def _ending(result: dict | None, native: dict, calls: list[dict], policy: dict, steps: int,
+            events: list[dict] | None = None) -> dict | None:
     if result is None:
         return None
     budget = policy.get("max_episode_steps")
@@ -69,9 +70,10 @@ def _ending(result: dict | None, native: dict, calls: list[dict], policy: dict, 
     if holds:
         chain.append(f"第 {', '.join(map(str, holds))} 次推理没有得到合法动作块，执行了一步原地保持。")
     verdict = result.get("task_success")
-    chain.append("环境验证器判定：" + ("任务成功。" if verdict is True else "任务未完成。" if verdict is False else "无判定。"))
+    verification = base.enrich_verification(result.get("verification"), events or [])
+    chain.append(base.verification_chain_line(verdict, verification))
     return {"task_success": verdict, "failure_category": result.get("failure_category"), "stop_reason": stop,
-            "native_outcome": native, "steps": steps, "step_limit": budget, "chain": chain}
+            "native_outcome": native, "verification": verification, "steps": steps, "step_limit": budget, "chain": chain}
 
 
 def build(run_dir: Path) -> dict[str, Any]:
@@ -117,18 +119,23 @@ def build(run_dir: Path) -> dict[str, Any]:
     }
     t0 = monitor.get("started_at") or policy.get("started_at")
     t_end = monitor.get("finished_at") or (result or {}).get("finished_at")
+    try:
+        accounting = collect_run_accounting(run_dir)
+    except OSError:
+        accounting = {}
     return {
         "kind": "direct", "t0": t0, "t_end": t_end, "live": result is None and not recording_only(run_dir, result),
         "instruction": policy.get("instruction") or (result or {}).get("instruction") or monitor.get("instruction"),
         "default_instruction": (
-            monitor.get("default_instruction")
-            or (identity.get("metadata") or {}).get("instruction")
+            (identity.get("metadata") or {}).get("instruction")
             or identity.get("task")
+            or monitor.get("default_instruction")
         ),
         "deployment": {"image": deployment.get("image"), "runtime": deployment.get("runtime")} if deployment else None,
+        "usage_by_phase": accounting.get("usage_by_phase"),
         "max_steps": policy.get("max_episode_steps"), "policy": {k: v for k, v in policy.items() if k != "blocks"},
         "prompt_blocks": policy.get("blocks") or {}, "frames": frames, "calls": calls, "totals": totals,
-        "ending": _ending(result, run.native_outcome or {}, calls, policy, steps),
+        "ending": _ending(result, run.native_outcome or {}, calls, policy, steps, events),
     }
 
 

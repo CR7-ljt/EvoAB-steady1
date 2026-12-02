@@ -104,15 +104,47 @@ def summarize_run(
     integration = integration or monitor.get("integration") or first.get("integration")
     target = ROBOT_BACKENDS.get(integration)
     finished = result is not None
-    if finished:
-        if result.get("task_success"):
+    verification = (result or {}).get("verification") if isinstance((result or {}).get("verification"), dict) else None
+    v_completed = verification if (verification and verification.get("status") == "completed") else None
+    v_result = v_completed.get("result") if v_completed else None
+    verifying = bool(finished and verification and verification.get("status") == "pending" and launch.get("alive"))
+    verdict_source: str | None = None
+    err_text = str((result or {}).get("error") or "")
+    user_interrupted = bool(
+        "Interrupted by user" in err_text
+        or (result or {}).get("stop_reason") == "cancelled"
+        or (result or {}).get("failure_category") == "cancelled"
+    )
+    if verifying:
+        status = "running"
+    elif finished:
+        if result.get("task_success") is True:
             status = "success"
+            verdict_source = "native"
+        elif user_interrupted:
+            status = "interrupted"
+            if v_completed and v_completed.get("backend") == "vlm":
+                verdict_source = v_completed.get("verdict_source") or "vlm"
         elif result.get("error") or result.get("accepted") is False:
             status = "error"
-        elif result.get("task_success") is None and not result.get("failure_category"):
-            status = "unverified"
+            if v_completed and v_completed.get("backend") == "vlm":
+                verdict_source = v_completed.get("verdict_source") or "vlm"
+        elif result.get("task_success") is None:
+            if v_result == "success":
+                status = "success"
+                verdict_source = v_completed.get("verdict_source") or "vlm"
+            elif v_result == "failure":
+                status = "failure"
+                verdict_source = v_completed.get("verdict_source") or "vlm"
+            elif not result.get("failure_category"):
+                status = "unverified"
+                if v_completed and v_completed.get("backend") == "vlm":
+                    verdict_source = v_completed.get("verdict_source") or "vlm"
+            else:
+                status = "failure"
         else:
             status = "failure"
+            verdict_source = "native"
     elif supervisor.get("state") == "evaluator_failed":
         status = "error"
     elif movie_archive and not launch.get("alive"):
@@ -136,11 +168,13 @@ def summarize_run(
     if LLM_CALLS_FILE in ((result or {}).get("storage_errors") or {}):
         accounting["usage_complete"] = False
     identity = (result or {}).get("episode_identity") or {}
+    # Prefer the environment service's authoritative native instruction over catalog titles
+    # (e.g., LIBERO-10 catalog strings carry a "KITCHEN SCENE*" prefix the container omits).
     default_instruction = (
-        launch.get("default_instruction")
-        or monitor.get("default_instruction")
-        or (identity.get("metadata") or {}).get("instruction")
+        (identity.get("metadata") or {}).get("instruction")
         or identity.get("task")
+        or monitor.get("default_instruction")
+        or launch.get("default_instruction")
     )
     custom_instruction = bool(
         launch.get("custom_instruction")
@@ -184,6 +218,9 @@ def summarize_run(
             None,
         ),
         "task_success": (result or {}).get("task_success"),
+        "verdict_source": verdict_source,
+        "verification": verification,
+        "verifying": verifying,
         "agent_message": (result or {}).get("agent_message"),
         "error": (result or {}).get("error") or (
             supervisor.get("error") if supervisor.get("state") == "evaluator_failed" else None
@@ -227,6 +264,9 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "elapsed_s": round(float(launch.get("finished_at") or now) - float(launch.get("started_at") or now), 1),
         "environment_steps": None,
         "task_success": None,
+        "verdict_source": None,
+        "verification": None,
+        "verifying": False,
         "agent_message": None,
         "error": None if alive else launch.get("error") or launch.get("log_tail"),
         "usage": empty_usage(),

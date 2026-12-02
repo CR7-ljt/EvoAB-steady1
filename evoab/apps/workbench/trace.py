@@ -30,7 +30,7 @@ from typing import Any
 
 from evoab.records.artifacts.discovery import recording_only
 from evoab.records.artifacts.trajectory import read_run_records
-from evoab.records.artifacts.usage import LLM_CALLS_FILE, normalize_usage, read_run_calls, sum_usages
+from evoab.records.artifacts.usage import LLM_CALLS_FILE, collect_run_accounting, normalize_usage, read_run_calls, sum_usages
 
 EXCHANGES = "codex_responses"
 #: Tool namespace under which EvoAB registers its robot tools with Codex.
@@ -469,6 +469,7 @@ def _sampled_frames(run_dir: Path, events: list[dict[str, Any]]) -> list[dict[st
             "t": captured_at,
             "cameras": cameras,
             "steps": event.get("native_step"),
+            "event_seq": event.get("event_seq"),
             "state_version": None,
             "snapshot_id": None,
             "arms": arms,
@@ -710,6 +711,52 @@ def _native_timeline(run_dir: Path, model: str | None, executions: dict, spans: 
     return rounds, calls
 
 
+def enrich_verification(verification: dict[str, Any] | None, events: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Attach trajectory event metadata (native_step, tool_name) to verifier evidence citations."""
+    if not isinstance(verification, dict):
+        return None
+    by_seq = {e["event_seq"]: e for e in events if isinstance(e, dict) and type(e.get("event_seq")) is int}
+    raw_evidence = verification.get("evidence")
+    evidence = []
+    if isinstance(raw_evidence, list):
+        for item in raw_evidence:
+            if not isinstance(item, dict):
+                continue
+            entry = dict(item)
+            seq = item.get("event_seq")
+            ev = by_seq.get(seq) if type(seq) is int else None
+            if ev is not None:
+                entry["event_type"] = ev.get("type")
+                if ev.get("type") == "observation_sampled" and ev.get("native_step") is not None:
+                    entry["native_step"] = ev["native_step"]
+                elif ev.get("tool_name"):
+                    entry["tool_name"] = ev["tool_name"]
+            evidence.append(entry)
+    return {**verification, "evidence": evidence}
+
+
+def verification_chain_line(verdict: bool | None, verification: dict[str, Any] | None) -> str:
+    """Plain-language verdict line combining environment and VLM verifier outcomes."""
+    if verdict is True:
+        return "环境验证器判定：任务成功。"
+    if verdict is False:
+        return "环境验证器判定：任务未完成。"
+    if isinstance(verification, dict):
+        status = verification.get("status")
+        if status == "completed" and verification.get("backend") == "vlm":
+            res = verification.get("result")
+            if res == "success":
+                return "VLM 视觉验证器判定：任务成功。"
+            if res == "failure":
+                return "VLM 视觉验证器判定：任务未完成。"
+            return "VLM 视觉验证器判定：证据不足，无法确认。"
+        if status == "failed":
+            return f"VLM 视觉验证失败：{verification.get('failure_reason') or '未知原因'}。"
+        if status == "pending":
+            return "等待 VLM 视觉验证判定。"
+    return "环境验证器判定：无判定。"
+
+
 def build_trace(run_dir: Path) -> dict[str, Any]:
     events = _jsonl(run_dir / "trajectory.jsonl")
     spans = _spans(run_dir)
@@ -719,6 +766,10 @@ def build_trace(run_dir: Path) -> dict[str, Any]:
     monitor = _read_json(run_dir / "monitor.json") or {}
     deployment = _read_json(run_dir / "deployment.json") or {}
     identity = (result or {}).get("episode_identity") or {}
+    try:
+        accounting = collect_run_accounting(run_dir)
+    except OSError:
+        accounting = {}
 
     agent, model = _identity(run_dir, result or {}, monitor)
     executions, links = _robot_executions(events, native=agent == "native")
@@ -729,7 +780,7 @@ def build_trace(run_dir: Path) -> dict[str, Any]:
     t0 = monitor.get("started_at") or (rounds[0]["started_at"] if rounds else None)
     end_at = monitor.get("finished_at") or next((e.get("timestamp") for e in reversed(events)
                                                   if e.get("type") == "SessionClosed"), None)
-    ending = _ending(run_dir, result, run.native_outcome or {}, rounds, calls, monitor.get("max_episode_steps"))
+    ending = _ending(run_dir, result, run.native_outcome or {}, rounds, calls, monitor.get("max_episode_steps"), events)
     return {
         "agent": agent, "model": model,
         "t0": t0,
@@ -737,13 +788,14 @@ def build_trace(run_dir: Path) -> dict[str, Any]:
         "live": result is None and not recording_only(run_dir, result),
         "instruction": (result or {}).get("instruction") or monitor.get("instruction"),
         "default_instruction": (
-            monitor.get("default_instruction")
-            or (identity.get("metadata") or {}).get("instruction")
+            (identity.get("metadata") or {}).get("instruction")
             or identity.get("task")
+            or monitor.get("default_instruction")
         ),
         "max_steps": monitor.get("max_episode_steps") or ((result or {}).get("config") or {}).get("max_steps"),
         "control_hz": (identity.get("environment") or {}).get("control_frequency_hz"),
         "deployment": {"image": deployment.get("image"), "runtime": deployment.get("runtime")} if deployment else None,
+        "usage_by_phase": accounting.get("usage_by_phase"),
         "stages": _stages(run_dir, events, spans, frames, rounds[0]["started_at"] if rounds else None, result),
         "rounds": rounds,
         "calls": calls,
@@ -931,7 +983,8 @@ def _attach_nested(rounds: list[dict[str, Any]], calls: list[dict[str, Any]],
 
 
 def _ending(run_dir: Path, result: dict[str, Any] | None, native: dict, rounds: list[dict[str, Any]],
-            calls: list[dict[str, Any]], step_limit: int | None) -> dict[str, Any] | None:
+            calls: list[dict[str, Any]], step_limit: int | None,
+            events: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """Why the run ended and what decided the outcome, in plain terms."""
     if result is None:
         return None
@@ -960,14 +1013,36 @@ def _ending(run_dir: Path, result: dict[str, Any] | None, native: dict, rounds: 
     elif budget and steps is not None and steps >= budget:
         chain.append(f"环境步数用尽：{steps} / {budget} 步。")
     if finish_call:
-        chain.append(f"模型在第 {finish_call['round'] + 1} 轮调用了 finish（{json.dumps(finish_call['arguments'], ensure_ascii=False)[:200]}）。")
+        actual_finish = (
+            finish_call
+            if finish_call.get("name") == "finish"
+            else next(
+                (n for n in reversed(finish_call.get("nested") or []) if n.get("name") == "finish"),
+                finish_call,
+            )
+        )
+        args = actual_finish.get("arguments")
+        if isinstance(args, dict):
+            st = args.get("status")
+            st_cn = {"success": "成功", "failure": "未完成", "impossible": "无法完成"}.get(str(st or ""), str(st) if st else None)
+            summary_txt = str(args.get("summary") or args.get("message") or "").strip()
+            head = f"模型在第 {finish_call['round'] + 1} 轮调用了 finish"
+            if summary_txt:
+                if len(summary_txt) > 220:
+                    summary_txt = summary_txt[:219] + "…"
+                chain.append(f"{head}（{st_cn}）：{summary_txt}" if st_cn else f"{head}：{summary_txt}")
+            else:
+                chain.append(f"{head}（{st_cn or '已结束'}）。")
+        else:
+            chain.append(f"模型在第 {finish_call['round'] + 1} 轮调用了 finish（{str(args)[:200]}）。")
     elif last and not last_calls and last["complete"] and not result.get("error"):
         chain.append(f"第 {last['index'] + 1} 轮模型只回复了文字、没有调用任何工具，会话结束，未调用 finish。")
     category = result.get("failure_category")
     if category:
         chain.append(f"失败类别：{category}。")
     verdict = result.get("task_success")
-    chain.append("环境验证器判定：" + ("任务成功。" if verdict is True else "任务未完成。" if verdict is False else "无判定。"))
+    verification = enrich_verification(result.get("verification"), events or [])
+    chain.append(verification_chain_line(verdict, verification))
     return {
         "task_success": verdict,
         "failure_category": category,
@@ -975,6 +1050,7 @@ def _ending(run_dir: Path, result: dict[str, Any] | None, native: dict, rounds: 
         "agent_finished": result.get("agent_finished"),
         "finish_request": finish,
         "native_outcome": native,
+        "verification": verification,
         "steps": steps,
         "step_limit": budget,
         "chain": chain,

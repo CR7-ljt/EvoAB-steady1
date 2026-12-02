@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Add independent VLM visual verification for custom-instruction and robot runs
+  through the shared verifier (`evoab/servers/verifier/`): `Episode.finalize`
+  forwards overridden benchmark instructions so fixed native detectors do not
+  score custom goals, `evoab.servers.verifier.model` issues independent
+  `success` / `failure` / `insufficient_evidence` verdicts when
+  `native.task_success` is `null` without leaking `scene_outcome`, and
+  `evoab run --verifier-model` / `evoab runs launch --verifier-model` runs the
+  verifier in-process after sealing the trajectory (enabled automatically by
+  Studio and the workbench launcher for custom-instruction and robot runs when
+  no external verifier service is configured).
+- Refine the Studio v2 right-hand execution inspector and run-status
+  projection: unfold **详情** as an inline drawer above the always-visible
+  semantic step rail alongside key-step filtering and a floating jump-to-latest
+  button, render VLM verification verdicts with clickable evidence-frame jump
+  chips and per-step frame-sync pills, classify user-cancelled runs as
+  `interrupted`, and prefer authoritative container native instructions when
+  detecting custom-instruction overrides.
+
 - Rebuild the EvoAB Studio desktop web client (`evoab/apps/studio/static/`) into
   a three-pane workbench: a searchable run-history sidebar with quick links to
   models, benchmarks and usage; a single-screen launch canvas (`#new`) with

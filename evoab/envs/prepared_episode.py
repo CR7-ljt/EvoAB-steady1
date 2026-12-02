@@ -152,7 +152,9 @@ class Episode:
         if not self.finished:
             if not self.env.uncertain:
                 self.finish_request = {"reason": reason, "status": status, "summary": summary}
-            instruction = self.instruction if self.description.integration in ROBOT_BACKENDS else None
+            native_instruction = self.description.metadata.get("instruction", self.description.task)
+            custom_instruction = bool(self.instruction and self.instruction != native_instruction)
+            instruction = self.instruction if (self.description.integration in ROBOT_BACKENDS or custom_instruction) else None
             result = self.env.finish(FinishRequest(reason=reason, status=status, instruction=instruction))
             self._record_finish(result)
         return self.outcome
@@ -234,9 +236,12 @@ class PreparedEpisodeSession:
                 if expected is not None and str(expected) != str(actual):
                     raise ValueError(f"Episode {key} does not match the expected configuration value")
             self.episode = Episode(env, info, self.context.session_dir, artifacts=self.context.artifacts)
+            native_instruction = info.metadata.get("instruction", info.task)
+            custom_instruction = False
             if getattr(args, "instruction", None) is not None:
                 self.episode.instruction = args.instruction
-            if self.requirements_loader is not None:
+                custom_instruction = args.instruction != native_instruction
+            if self.requirements_loader is not None and not custom_instruction:
                 self.episode.task_requirements = self.requirements_loader(info.task)
             self.tool_assembly = assemble_tools(self, self.context.tool_modules)
             self.tool_providers = self.tool_assembly.providers

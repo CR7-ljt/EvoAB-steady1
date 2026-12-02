@@ -14,7 +14,7 @@
     playTimer: null,
     pollTimer: null,
     arm: null,
-    tab: "steps", // "steps" | "details"
+    detailsOpen: false,
     filterKey: false,
     inspectorOpen: true,
     expanded: new Set(),
@@ -97,6 +97,11 @@
     } else if (!run.id && run.launch_id) {
       loadLaunchLogText(run);
     } else {
+      const stalePendingVerif = Stage.trace?.ending?.verification?.status === "pending"
+        && run.verification && run.verification.status !== "pending";
+      if (stalePendingVerif) {
+        loadTraceForRun(run);
+      }
       loadVideosForRun(run);
       renderHeaderAndInspector();
     }
@@ -477,8 +482,107 @@
     put(body, el("div", { class: "run-stage" }, banner, stageCard, outcomeCard));
   }
 
+  function jumpToStep(stepNum, eventSeq = null) {
+    const tr = Stage.trace;
+    const frames = tr?.frames || [];
+    if (!frames.length) return;
+    stopPlayback();
+    Stage.follow = false;
+    Stage.videoTrack = "";
+    let bestIdx = -1;
+    if (eventSeq != null) {
+      bestIdx = frames.findIndex((f) => f.event_seq === eventSeq);
+    }
+    if (bestIdx < 0 && stepNum != null) {
+      if (tr.kind === "direct") {
+        bestIdx = frames.findIndex((f) => f.step >= stepNum);
+      } else {
+        bestIdx = frames.findIndex((f) => f.steps != null && f.steps >= stepNum);
+      }
+      if (bestIdx < 0) bestIdx = frames.length - 1;
+    }
+    if (bestIdx >= 0) {
+      Stage.frameIdx = bestIdx;
+      renderCenterStage();
+    }
+  }
+
+  function buildVerificationBox(v, run = null) {
+    if (!v) return null;
+    if (v.status === "pending") {
+      if (run?.verifying) return null;
+      return el("div", { class: "verdict-box warn" },
+        el("div", { class: "verdict-box-head" },
+          el("span", { class: "verdict-title" }, ico("shield"), el("span", { text: "VLM 视觉验证未完成" })),
+        ),
+        el("div", { class: "verdict-lesson", text: "验证任务尚未写入结论，运行进程已退出。" }),
+      );
+    }
+    if (v.status !== "completed" && v.status !== "failed") return null;
+    if (v.status === "completed" && v.backend === "skipped") return null;
+    const labelMap = { success: "判定通过", failure: "判定未完成", insufficient_evidence: "证据不足" };
+    const title = v.status === "failed"
+      ? "VLM 视觉验证失败"
+      : `VLM 视觉验证 · ${labelMap[v.result] || v.result || "已完成"}`;
+    const boxTone = v.status === "failed" || v.result === "failure"
+      ? "bad"
+      : (v.result === "success" ? "ok" : "warn");
+    const meta = [
+      v.model || v.preset || null,
+      v.images_reviewed ? `审阅 ${v.images_reviewed} 图` : null,
+      v.latency_s != null ? `${Number(v.latency_s).toFixed(1)}s` : null,
+    ].filter(Boolean).join(" · ");
+
+    const box = el("div", { class: `verdict-box ${boxTone}` },
+      el("div", { class: "verdict-box-head" },
+        el("span", { class: "verdict-title" }, ico("shield"), el("span", { text: title })),
+        meta ? el("span", { class: "verdict-meta", text: meta }) : null,
+      ),
+      v.failure_reason ? el("div", { class: "verdict-reason", text: v.failure_reason }) : null,
+      v.lesson && v.lesson !== "No lesson generated."
+        ? el("div", { class: "verdict-lesson", text: `建议：${v.lesson}` })
+        : null,
+    );
+
+    const evidence = Array.isArray(v.evidence) ? v.evidence : [];
+    const chips = evidence
+      .filter((ev) => ev && (ev.native_step != null || ev.tool_name || ev.event_seq != null))
+      .filter((ev) => ev.field !== "outcome.task_success")
+      .slice(0, 8);
+    if (chips.length) {
+      box.append(el("div", { class: "verdict-evidence-row" },
+        ...chips.map((ev) => {
+          const isCam = ev.native_step != null;
+          const text = isCam
+            ? `证据帧 · 步 ${ev.native_step}`
+            : (ev.tool_name ? `${ev.tool_name} #${ev.event_seq}` : `事件 #${ev.event_seq}`);
+          if (isCam) {
+            return el("button", {
+              class: "evidence-chip is-frame",
+              type: "button",
+              title: `点击跳转左侧多视角视窗至步 ${ev.native_step}`,
+              onclick: () => jumpToStep(ev.native_step, ev.event_seq),
+            }, ico("eye"), el("span", { text }));
+          }
+          return el("span", {
+            class: "evidence-chip is-static",
+            title: `引用的轨迹事件 #${ev.event_seq}`,
+          }, ico("bolt"), el("span", { text }));
+        }),
+      ));
+    }
+    return box;
+  }
+
   function buildOutcomeCard(run, tr) {
     const ending = tr?.ending;
+    const traceVerif = ending?.verification || null;
+    const runVerif = run.verification || null;
+    const verification = (traceVerif?.status === "pending" && runVerif && runVerif.status !== "pending")
+      ? runVerif
+      : (traceVerif || runVerif);
+    const vlmVerdict = run.verdict_source === "vlm"
+      || (verification?.status === "completed" && verification?.backend === "vlm" && run.task_success == null);
     let tone = "neutral";
     let headline = RUN_STATUS[run.status] || run.status;
     let verdictTag = "";
@@ -486,24 +590,34 @@
 
     if (isLive(run)) {
       tone = "running";
-      headline = run.status === "starting"
-        ? "启动中：正在准备 Benchmark 场景容器与环境服务"
-        : `运行中：${tr?.kind === "direct" ? `已完成 ${tr.calls?.length || 0} 轮推理 · ${tr.totals?.steps || 0} 步` : `已进行 ${tr?.rounds?.length || 0} 轮模型调用`}`;
-      verdictTag = run.live?.steps != null ? `步数 ${run.live.steps}${run.live.max_steps ? `/${run.live.max_steps}` : ""}` : "实时同步中";
-      if (run.live?.phase) lines.push(`当前阶段：${run.live.phase}`);
-      else if (run.simulated === false) {
-        lines.push("页面每 3 秒自动同步最新画面与执行记录；「停止」仅中断本地运行进程，真机请使用硬件停止控件并确认机器人已停止运动。");
+      if (run.verifying) {
+        headline = "VLM 视觉验证中：正在审阅采样画面与执行记录";
+        verdictTag = "自动判分中";
+        lines.push("运行已结束并封存轨迹，共用 VLM 验证器正在根据你的任务指令逐批审阅多视角画面并生成判定结论。");
       } else {
-        lines.push("页面每 3 秒自动同步最新画面、执行步骤与 Token 用量；可随时点右上角「停止」中断运行进程。");
+        headline = run.status === "starting"
+          ? "启动中：正在准备 Benchmark 场景容器与环境服务"
+          : `运行中：${tr?.kind === "direct" ? `已完成 ${tr.calls?.length || 0} 轮推理 · ${tr.totals?.steps || 0} 步` : `已进行 ${tr?.rounds?.length || 0} 轮模型调用`}`;
+        verdictTag = run.live?.steps != null ? `步数 ${run.live.steps}${run.live.max_steps ? `/${run.live.max_steps}` : ""}` : "实时同步中";
+        if (run.live?.phase) lines.push(`当前阶段：${run.live.phase}`);
+        else if (run.simulated === false) {
+          lines.push("页面每 3 秒自动同步最新画面与执行记录；「停止」仅中断本地运行进程，真机请使用硬件停止控件并确认机器人已停止运动。");
+        } else {
+          lines.push("页面每 3 秒自动同步最新画面、执行步骤与 Token 用量；可随时点右上角「停止」中断运行进程。");
+        }
       }
     } else if (run.status === "success") {
       tone = "ok";
-      headline = "执行完成：任务成功";
-      verdictTag = "环境验证通过";
+      headline = vlmVerdict ? "执行完成：任务成功（VLM 视觉判定）" : "执行完成：任务成功";
+      verdictTag = vlmVerdict ? "VLM 视觉判定通过" : "环境原生验证通过";
     } else if (run.status === "unverified") {
-      tone = run.custom_instruction ? "ok" : "warn";
-      headline = run.custom_instruction ? "执行结束（自定义指令）" : "执行结束（未判定）";
-      verdictTag = run.custom_instruction ? "自定义指令 · 原生判分仅供参考" : "无环境判分";
+      tone = verification?.status === "failed" ? "warn" : (run.custom_instruction ? "neutral" : "warn");
+      headline = verification?.status === "failed"
+        ? "执行结束（VLM 验证失败）"
+        : (vlmVerdict ? "执行结束（VLM 判定证据不足）" : (run.custom_instruction ? "执行结束（自定义指令 · 未判定）" : "执行结束（未判定）"));
+      verdictTag = verification?.status === "failed"
+        ? "VLM 验证异常"
+        : (vlmVerdict ? "VLM 判定证据不足" : (run.custom_instruction ? "自定义指令 · 无自动判分" : "无环境判分"));
     } else if (run.status === "error" || run.status === "failed") {
       tone = "bad";
       headline = run.status === "failed" ? "启动失败" : "运行出错";
@@ -511,17 +625,23 @@
     } else if (run.status === "interrupted") {
       tone = "warn";
       headline = "已中断";
-      verdictTag = "人工停止或中断";
+      verdictTag = vlmVerdict
+        ? (verification?.result === "success" ? "已中断 · VLM 判定通过"
+          : verification?.result === "failure" ? "已中断 · VLM 判定未通过"
+            : "已中断 · VLM 证据不足")
+        : "人工停止或中断";
     } else {
       tone = "warn";
       headline = ending?.stop_reason === "call_limit"
         ? `已停止：达到推理次数上限（${tr?.calls?.length || 0} 轮）`
-        : "执行结束：任务未完成";
-      verdictTag = run.custom_instruction ? "自定义指令 · 原生判分仅供参考" : "环境验证未通过";
+        : (vlmVerdict ? "执行结束：任务未完成（VLM 视觉判定）" : "执行结束：任务未完成");
+      verdictTag = vlmVerdict
+        ? "VLM 视觉判定未通过"
+        : (run.custom_instruction ? "自定义指令 · 原生判分仅供参考" : "环境原生验证未通过");
     }
 
-    if (ending?.chain?.length) lines.push(...ending.chain);
-    if (run.agent_message && !lines.some((l) => l.includes(run.agent_message))) {
+    if (!run.verifying && ending?.chain?.length) lines.push(...ending.chain);
+    if (!run.verifying && run.agent_message && !lines.some((l) => l.includes(run.agent_message))) {
       lines.push(run.agent_message);
     }
     if (run.error && !lines.some((l) => l.includes(run.error))) {
@@ -541,6 +661,7 @@
         ),
         verdictTag ? el("span", { class: "outcome-verdict-tag", text: verdictTag }) : null,
       ),
+      buildVerificationBox(verification, run),
       el("div", { class: "outcome-body" }, ...lines.map((l) => el("p", { text: l }))),
     );
 
@@ -634,19 +755,20 @@
     }
 
     const fBtn = $("btnFilterKey");
-    fBtn.hidden = Stage.tab !== "steps";
     fBtn.classList.toggle("active", Stage.filterKey);
+    fBtn.setAttribute("aria-pressed", String(Stage.filterKey));
     fBtn.title = Stage.filterKey ? "当前：只看关键步骤（点击显示全部）" : "只看关键步骤";
-    $("tabSteps").classList.toggle("active", Stage.tab === "steps");
-    $("tabSteps").setAttribute("aria-selected", String(Stage.tab === "steps"));
-    $("tabDetails").classList.toggle("active", Stage.tab === "details");
-    $("tabDetails").setAttribute("aria-selected", String(Stage.tab === "details"));
+
+    const dBtn = $("btnToggleDetails");
+    dBtn.classList.toggle("active", Stage.detailsOpen);
+    dBtn.setAttribute("aria-expanded", String(Stage.detailsOpen));
 
     const stepsCount = run.environment_steps ?? (tr?.kind === "direct" ? tr.totals?.steps : null);
     const statusParts = [
-      RUN_STATUS[run.status] || run.status,
-      stepsCount != null ? `已执行 ${stepsCount} 步` : null,
-      run.elapsed_s != null ? `耗时 ${fmtDuration(run.elapsed_s)}` : null,
+      run.verifying ? "VLM 验证中" : (RUN_STATUS[run.status] || run.status),
+      run.verdict_source === "vlm" ? "VLM 判定" : null,
+      stepsCount != null ? `${stepsCount} 步` : null,
+      run.elapsed_s != null ? fmtDuration(run.elapsed_s) : null,
       run.started_at ? ago(run.started_at) : null,
     ].filter(Boolean);
     put($("inspectorStatus"),
@@ -654,11 +776,18 @@
       el("span", { text: statusParts.join(" · ") }),
     );
 
+    const detailsEl = $("inspectorDetails");
+    if (Stage.detailsOpen) {
+      detailsEl.hidden = false;
+      renderDetailsTab(detailsEl, run, tr);
+    } else {
+      detailsEl.hidden = true;
+      put(detailsEl);
+    }
+
     const body = $("inspectorBody");
     const keepScroll = body.scrollTop;
-    if (Stage.tab === "details") {
-      renderDetailsTab(body, run, tr);
-    } else if (!run.id) {
+    if (!run.id) {
       put(body, el("div", { class: "s-muted", style: "text-align:center;padding:32px 12px;", text: "等待运行目录创建后加载步骤记录…" }));
     } else if (!tr) {
       put(body, el("div", { class: "s-muted", style: "text-align:center;padding:32px 12px;", text: "正在读取执行轨迹…" }));
@@ -669,21 +798,24 @@
           stopPlayback();
           Stage.follow = false;
           Stage.videoTrack = "";
-          if (tr.kind === "direct" && item.stepNum != null) {
-            let bestIdx = tr.frames.findIndex((f) => f.step >= item.stepNum);
-            if (bestIdx < 0) bestIdx = tr.frames.length - 1;
-            Stage.frameIdx = bestIdx;
+          if (item.stepNum != null) {
+            jumpToStep(item.stepNum, item.eventSeq ?? null);
           } else if (tr.kind !== "direct" && item.timeAt != null) {
             let bestIdx = 0;
             tr.frames.forEach((f, idx) => { if (f.t <= item.timeAt + 0.5) bestIdx = idx; });
             Stage.frameIdx = bestIdx;
+            renderCenterStage();
           }
-          renderCenterStage();
         }
         renderInspector();
       });
     }
     body.scrollTop = keepScroll;
+    const toLatest = $("btnToLatest");
+    if (toLatest) {
+      const fromBottom = body.scrollHeight - body.scrollTop - body.clientHeight;
+      toLatest.hidden = fromBottom < 140;
+    }
   }
 
   function renderDetailsTab(container, run, tr) {
@@ -792,6 +924,7 @@
     ].filter(Boolean);
 
     const cacheRate = inputTok > 0 ? `${Math.round((100 * cachedTok) / inputTok)}%` : null;
+    const verifierPhase = (tr?.usage_by_phase || run.usage_by_phase || {}).verifier;
     const usageRows = [
       ["模型调用", requests ? `${requests} 次` : "—"],
       ["输入", inputTok ? fmtTokens(inputTok) : "—"],
@@ -800,6 +933,7 @@
       ["输出", outputTok ? fmtTokens(outputTok) : "—"],
       reasoningTok ? ["其中思考", `${fmtTokens(reasoningTok)}（reasoning）`] : null,
       cacheRate ? ["缓存命中率", cacheRate] : null,
+      verifierPhase?.total_tokens ? ["VLM 验证消耗", `${fmtTokens(verifierPhase.total_tokens)} (${verifierPhase.requests || 1} 次)`] : null,
       ...Object.entries(run.usage_by_model || {}).length > 1
         ? Object.entries(run.usage_by_model).map(([m, mu]) => [m, `${fmtTokens(mu.total_tokens)} (${mu.requests} 次)`])
         : [],
@@ -833,6 +967,20 @@
         class: "tp-action-btn", type: "button",
         onclick: () => openLaunchLogModal(run),
         text: "查看启动日志",
+      }));
+    }
+    if (run.directory) {
+      actionBtns.append(el("button", {
+        class: "tp-action-btn", type: "button",
+        onclick: async () => {
+          try {
+            await navigator.clipboard.writeText(run.directory);
+            toast("已复制运行目录名");
+          } catch {
+            toast(run.directory);
+          }
+        },
+        text: "复制目录",
       }));
     }
 
@@ -955,6 +1103,8 @@
     syncRun,
     closeRun,
     stopPlayback,
+    jumpToStep,
+    buildVerificationBox,
     renderInspector,
     renderHeaderAndInspector,
     openLaunchLogModal,

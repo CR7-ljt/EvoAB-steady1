@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>EvoAB Studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='%23d97757'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/studio.css" />
 </head>
 <body>
@@ -65,15 +66,20 @@
         <div class="insp-title-wrap" id="inspectorTitleWrap"></div>
         <div class="insp-controls">
           <span id="inspectorStopWrap"></span>
-          <button class="icon-btn" id="btnFilterKey" type="button" title="只看关键步骤" aria-label="只看关键步骤"></button>
-          <div class="seg-pill" role="tablist" aria-label="执行视图切换">
-            <button class="seg-btn active" id="tabSteps" type="button" role="tab" aria-selected="true">步骤</button>
-            <button class="seg-btn" id="tabDetails" type="button" role="tab" aria-selected="false">详情</button>
-          </div>
+          <button class="insp-chip" id="btnFilterKey" type="button" aria-pressed="false" title="只看关键步骤">
+            <span class="chip-ico" aria-hidden="true"></span><span>只看关键</span>
+          </button>
+          <button class="insp-chip" id="btnToggleDetails" type="button" aria-expanded="false" title="展开或折叠运行详情">
+            <span>详情</span><span class="chip-chev" aria-hidden="true"></span>
+          </button>
         </div>
       </div>
       <div class="insp-status" id="inspectorStatus"></div>
-      <div class="insp-body" id="inspectorBody"></div>
+      <div class="insp-details" id="inspectorDetails" hidden></div>
+      <div class="insp-body-wrap">
+        <div class="insp-body" id="inspectorBody"></div>
+        <button class="insp-to-latest" id="btnToLatest" type="button" hidden title="回到底部最新步骤" aria-label="回到底部最新步骤"></button>
+      </div>
     </aside>
   </div>
 
