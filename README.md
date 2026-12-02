@@ -13,7 +13,7 @@ An open framework for building, reproducing and composing robot-use agents
 
 </div>
 
-> **Note:** The `stable` branch focuses on functional stability and architectural design; merges require review and requirements are tracked through issues. The `main` branch uses AI review and AI merging for broader collaboration and faster iteration.
+> **Note:** The `stable` branch focuses on functional stability and architectural design; merges require review and requirements are tracked through issues. The `main` branch uses AI review and AI merging for broader collaboration and faster iteration. If a change from `main` is a good fit for `stable`, open an issue with the appropriate tag to propose it.
 
 **EvoAB turns any LLM-agent robotics method into a short YAML recipe** that runs
 on any model, in any supported simulator, and composes freely
