@@ -8,6 +8,6 @@ reviews:
     auto_pause_after_reviewed_commits: 0
   fail_commit_status: true
   auto_approvals:
-    enabled: true
+    enabled: false
     allow_author_approval: false
     approve_on_skipped_review: false
