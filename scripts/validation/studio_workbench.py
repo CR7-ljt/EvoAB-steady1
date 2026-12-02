@@ -401,17 +401,16 @@ class StudioWorkbenchTests(unittest.TestCase):
             # 1) User-interrupted run reports status="interrupted" while preserving VLM verdict_source.
             int_dir = root / "libero_1796000101_aaaa1111"
             int_dir.mkdir(parents=True)
-            (int_dir / "result.json").write_text(json.dumps({
+            int_summary = {
                 "integration": "libero",
                 "task_id": "libero_spatial/pick_bowl",
                 "instruction": "Lift gripper 10cm",
-                "task_success": None,
-                "accepted": False,
                 "error": "Interrupted by user (Ctrl-C)",
                 "episode_identity": {"task": "Default task"},
-            }), encoding="utf-8")
+                "verification": {"request_id": "r1", "status": "pending"},
+            }
             (int_dir / "trajectory.jsonl").write_text("\n".join(json.dumps(e) for e in [
-                {"type": "run_summary", "event_seq": 1, "summary": {"verification": {"request_id": "r1", "status": "pending"}}},
+                {"type": "run_summary", "event_seq": 1, "summary": int_summary},
                 {"type": "SessionClosed", "event_seq": 2, "task_success": None, "accepted": False},
                 {"type": "verification_completed", "event_seq": 3, "verification": {
                     "request_id": "r1", "status": "completed", "backend": "vlm",
@@ -426,16 +425,15 @@ class StudioWorkbenchTests(unittest.TestCase):
             # 2) Pending verification with alive launch shows verifying=True & status="running"; dead launch does not.
             pend_dir = root / "calvin_1796000102_bbbb2222"
             pend_dir.mkdir(parents=True)
-            (pend_dir / "result.json").write_text(json.dumps({
+            pend_summary = {
                 "integration": "calvin",
                 "task_id": "open_drawer",
                 "instruction": "Custom calvin task",
-                "task_success": None,
-                "accepted": True,
                 "episode_identity": {"task": "Open the drawer"},
-            }), encoding="utf-8")
+                "verification": {"request_id": "r2", "status": "pending"},
+            }
             (pend_dir / "trajectory.jsonl").write_text("\n".join(json.dumps(e) for e in [
-                {"type": "run_summary", "event_seq": 1, "summary": {"verification": {"request_id": "r2", "status": "pending"}}},
+                {"type": "run_summary", "event_seq": 1, "summary": pend_summary},
                 {"type": "SessionClosed", "event_seq": 2, "task_success": None, "accepted": True},
             ]) + "\n", encoding="utf-8")
             s_alive = runs.summarize_run(pend_dir, launch={"alive": True, "id": "job-1"})
