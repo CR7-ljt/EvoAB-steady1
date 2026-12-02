@@ -835,8 +835,10 @@ def _finalize_run(
             timing=timing,
         )
     verifier_url = getattr(args, "verifier_url", None)
+    verifier_model = getattr(args, "verifier_model", None)
+    verify_requested = bool(verifier_url or verifier_model)
     job = None
-    if verifier_url:
+    if verify_requested:
         from evoab.servers.verifier.contracts import VerificationJob
         candidate = VerificationJob.for_session(assembly.session_dir, uuid4())
         errors = record.get("storage_errors", {})
@@ -852,7 +854,10 @@ def _finalize_run(
                                       "error": "Execution evidence could not be finalized"}
         else:
             job = candidate
-            record["verification"] = {"request_id": str(job.request_id), "status": "pending"}
+            pending = {"request_id": str(job.request_id), "status": "pending"}
+            if verifier_model:
+                pending["preset"] = verifier_model
+            record["verification"] = pending
     record = normalize_run_result(assembly.session_dir, record)
     try:
         bus.emit(RunSummary(summary=compact_summary(record)))
@@ -879,13 +884,35 @@ def _finalize_run(
         error_msg=error_msg,
     )
     if job is not None and not finally_error:
-        from evoab.servers.verifier.client import submit_verification
-        try:
-            submit_verification(verifier_url, job, args.verifier_timeout_s)
-        except Exception as error:
-            # A lost ACK leaves the worker free to finish its append.
-            logger.error("Verification completion unconfirmed for %s: %s", job.request_id, error)
-            exit_code = exit_code or 1
+        if verifier_url:
+            from evoab.servers.verifier.client import submit_verification
+            try:
+                submit_verification(verifier_url, job, args.verifier_timeout_s)
+            except Exception as error:
+                # A lost ACK leaves the worker free to finish its append.
+                logger.error("Verification completion unconfirmed for %s: %s", job.request_id, error)
+                exit_code = exit_code or 1
+        elif verifier_model:
+            from evoab.servers.verifier.server import process_job
+            try:
+                process_job(job, assembly.session_dir.parent.resolve(), model_preset=verifier_model)
+            except Exception as error:  # noqa: BLE001 - record failed verdict without losing sealed run artifacts.
+                logger.error("In-process verification failed for %s: %s", job.request_id, error)
+                try:
+                    from evoab.records.artifacts.trajectory import append_verification
+                    append_verification(job.trajectory_path, {
+                        "request_id": str(job.request_id),
+                        "status": "failed",
+                        "backend": "vlm",
+                        "preset": verifier_model,
+                        "result": "insufficient_evidence",
+                        "evidence": [],
+                        "failure_reason": f"Verification failed: {error}",
+                        "lesson": "",
+                    })
+                except (OSError, ValueError) as persist_error:
+                    logger.error("Could not persist failed verification status for %s: %s", job.request_id, persist_error)
+                exit_code = exit_code or 1
         try:
             persisted = read_run_records(assembly.session_dir).result or {}
             saved = persisted.get("verification")
@@ -897,7 +924,7 @@ def _finalize_run(
         except (OSError, ValueError) as error:
             logger.error("Incomplete persisted verification: %s", error)
             exit_code = exit_code or 1
-    if (finally_error or (verifier_url and job is None)) and not exit_code:
+    if (finally_error or (verify_requested and job is None)) and not exit_code:
         exit_code = 1
     return RunResult(assembly.session_dir, record, exit_code)
 

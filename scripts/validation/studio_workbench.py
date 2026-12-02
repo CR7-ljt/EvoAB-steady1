@@ -87,13 +87,18 @@ class StudioWorkbenchTests(unittest.TestCase):
             cmd_custom, meta_custom = captured[0]
             self.assertIn("--instruction", cmd_custom)
             self.assertEqual(cmd_custom[cmd_custom.index("--instruction") + 1], "Move the black bowl 8 cm right of the plate")
+            self.assertIn("--verifier-model", cmd_custom)
+            self.assertEqual(cmd_custom[cmd_custom.index("--verifier-model") + 1], "demo-preset")
             self.assertTrue(meta_custom["custom_instruction"])
+            self.assertEqual(meta_custom["verifier_model"], "demo-preset")
             self.assertEqual(meta_custom["default_instruction"], task["instruction"])
             self.assertEqual(meta_custom["instruction"], "Move the black bowl 8 cm right of the plate")
 
             cmd_default, meta_default = captured[1]
             self.assertNotIn("--instruction", cmd_default)
+            self.assertNotIn("--verifier-model", cmd_default)
             self.assertFalse(meta_default["custom_instruction"])
+            self.assertIsNone(meta_default["verifier_model"])
 
     def test_workbench_cli_launch_accepts_instruction(self):
         parser = wb_cli.build_parser()
@@ -262,6 +267,132 @@ class StudioWorkbenchTests(unittest.TestCase):
             with patch.object(service.benchmarks, "task_info", side_effect=RuntimeError("catalog offline")):
                 degraded = wb.runs()
             self.assertEqual(len(degraded), 3)
+
+    def test_prepared_episode_finalize_forwards_custom_benchmark_instruction(self):
+        from evoab.envs.prepared_episode import Episode
+
+        seen: list[str | None] = []
+
+        class _FakeEnv:
+            uncertain = False
+
+            def attach_artifact_store(self, artifacts):
+                return SimpleNamespace(mirror_ref=lambda _: None)
+
+            def record(self, idx):
+                return {"state": {"native_steps": 0, "state_version": 0, "ended": False, "arms": {}}}
+
+            def finish(self, req):
+                seen.append(req.instruction)
+                return {"outcome": {"task_success": None if req.instruction else False, "native_steps": 4}}
+
+        desc = SimpleNamespace(
+            integration="libero",
+            task="Default task",
+            metadata={"instruction": "Default task"},
+            capabilities=(),
+            environment=SimpleNamespace(metadata={}, max_episode_steps=220, cameras=()),
+        )
+        with TemporaryDirectory() as tmp:
+            artifacts = SimpleNamespace(retain_images=True)
+            ep_default = Episode(_FakeEnv(), desc, Path(tmp), artifacts=artifacts)
+            ep_default.finalize(reason="agent_finished")
+
+            ep_custom = Episode(_FakeEnv(), desc, Path(tmp), artifacts=artifacts)
+            ep_custom.instruction = "Move bowl to the left"
+            ep_custom.finalize(reason="agent_finished")
+
+        self.assertEqual(seen, [None, "Move bowl to the left"])
+
+    def test_independent_vlm_verifier_and_workbench_projection(self):
+        from evoab.servers.verifier.model import evaluate as evaluate_verifier
+
+        with TemporaryDirectory() as tmp:
+            run_dir = Path(tmp).resolve() / "libero_1796000099_feed1234"
+            (run_dir / "environment" / "images").mkdir(parents=True)
+            img = run_dir / "environment" / "images" / "agentview_12.png"
+            Image.new("RGB", (32, 32), (80, 120, 160)).save(img)
+
+            sent_payloads: list[str] = []
+
+            class _FakeClient:
+                model = "vlm-judge"
+
+                def __init__(self, preset):
+                    self.preset = preset
+
+                def complete(self, messages):
+                    sent_payloads.append(messages[1]["content"][0]["text"])
+                    return SimpleNamespace(
+                        error=None,
+                        latency_s=0.4,
+                        content='```json\n{"result":"success","evidence":[4],"failure_reason":"Bowl is visibly moved left of plate.","lesson":"Visual check confirmed final placement."}\n```',
+                    )
+
+                def close(self):
+                    return None
+
+            samples = [{"event_seq": 4, "snapshot_ref": "snap_12.json", "native_step": 12, "image_paths": {"agentview": img}}]
+            native = {"task_success": None, "scene_outcome": {"task_success": False}, "native_steps": 12}
+            with patch("evoab.servers.verifier.model.ModelClient", _FakeClient):
+                verdict = evaluate_verifier(
+                    "judge-preset",
+                    {"instruction": "Move bowl left of plate", "episode_identity": {"task": "Default task"}},
+                    native,
+                    [],
+                    samples,
+                    max_camera_groups=4,
+                    images_per_request=12,
+                    native_event_seq=6,
+                    run_dir=run_dir,
+                )
+            self.assertEqual(verdict["result"], "success")
+            self.assertEqual(verdict["verdict_source"], "vlm")
+            self.assertEqual(verdict["backend"], "vlm")
+            self.assertEqual(verdict["evidence"], [{"event_seq": 4, "snapshot_ref": "snap_12.json"}])
+            self.assertNotIn("scene_outcome", sent_payloads[0])
+
+            # Persist trajectory with verification_completed and confirm Workbench projects VLM verdict & step link.
+            events = [
+                {
+                    "type": "observation_sampled",
+                    "event_seq": 4,
+                    "native_step": 12,
+                    "captured_at": 300.0,
+                    "snapshot_ref": "snap_12.json",
+                    "image_paths": {"agentview": str(img)},
+                },
+                {"type": "native_outcome", "event_seq": 6, "outcome": native},
+                {
+                    "type": "run_summary",
+                    "event_seq": 7,
+                    "summary": {
+                        "integration": "libero",
+                        "task_id": "libero_spatial/pick_bowl",
+                        "instruction": "Move bowl left of plate",
+                        "episode_identity": {"task": "Default task"},
+                        "verification": {"request_id": "req-1", "status": "pending"},
+                    },
+                },
+                {"type": "SessionClosed", "event_seq": 8, "task_success": None, "accepted": True, "failure_category": None},
+                {
+                    "type": "verification_completed",
+                    "event_seq": 9,
+                    "verification": {**verdict, "request_id": "req-1", "status": "completed"},
+                },
+            ]
+            (run_dir / "trajectory.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+            summary = runs.summarize_run(run_dir)
+            self.assertIsNotNone(summary)
+            self.assertEqual(summary["status"], "success")
+            self.assertEqual(summary["verdict_source"], "vlm")
+            self.assertTrue(summary["custom_instruction"])
+            self.assertEqual(summary["verification"]["result"], "success")
+
+            tr = trace.build_trace(run_dir)
+            self.assertEqual(tr["ending"]["verification"]["evidence"][0]["native_step"], 12)
+            self.assertEqual(tr["frames"][0]["event_seq"], 4)
 
     def test_studio_serves_v2_shell_and_static_assets(self):
         from fastapi.testclient import TestClient

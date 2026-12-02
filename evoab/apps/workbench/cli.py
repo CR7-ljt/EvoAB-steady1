@@ -260,6 +260,8 @@ def _runs_launch(bench, args) -> None:
         payload["agent"] = agent
     if args.instruction is not None:
         payload["instruction"] = args.instruction
+    if args.verifier_model is not None:
+        payload["verifier_model"] = args.verifier_model
     if params:
         payload["params"] = params
     result = bench.launch(payload)
@@ -496,6 +498,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--benchmark", required=True, help="libero, libero_pro, calvin or a registered custom benchmark")
     p.add_argument("--task", required=True, help="Task ID as listed by `evoab benchmarks tasks`, e.g. libero_object/pick_up_...")
     p.add_argument("--instruction", help="Override the benchmark task's default instruction")
+    p.add_argument("--verifier-model", help="EvoAB model preset for post-run VLM verification (auto-enabled on custom instructions)")
     p.add_argument("--model", help="Model preset (default: the last one launched)")
     p.add_argument("--effort", help="Reasoning effort (default: settings.default_effort or low)")
     p.add_argument("--method", help="Method id from `evoab methods list` (default: the last one launched)")

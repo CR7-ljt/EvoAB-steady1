@@ -104,15 +104,35 @@ def summarize_run(
     integration = integration or monitor.get("integration") or first.get("integration")
     target = ROBOT_BACKENDS.get(integration)
     finished = result is not None
-    if finished:
-        if result.get("task_success"):
+    verification = (result or {}).get("verification") if isinstance((result or {}).get("verification"), dict) else None
+    v_completed = verification if (verification and verification.get("status") == "completed") else None
+    v_result = v_completed.get("result") if v_completed else None
+    verifying = bool(finished and verification and verification.get("status") == "pending" and launch.get("alive"))
+    verdict_source: str | None = None
+    if verifying:
+        status = "running"
+    elif finished:
+        if result.get("task_success") is True:
             status = "success"
+            verdict_source = "native"
         elif result.get("error") or result.get("accepted") is False:
             status = "error"
-        elif result.get("task_success") is None and not result.get("failure_category"):
-            status = "unverified"
+        elif result.get("task_success") is None:
+            if v_result == "success":
+                status = "success"
+                verdict_source = v_completed.get("verdict_source") or "vlm"
+            elif v_result == "failure":
+                status = "failure"
+                verdict_source = v_completed.get("verdict_source") or "vlm"
+            elif not result.get("failure_category"):
+                status = "unverified"
+                if v_completed and v_completed.get("backend") == "vlm":
+                    verdict_source = v_completed.get("verdict_source") or "vlm"
+            else:
+                status = "failure"
         else:
             status = "failure"
+            verdict_source = "native"
     elif supervisor.get("state") == "evaluator_failed":
         status = "error"
     elif movie_archive and not launch.get("alive"):
@@ -184,6 +204,9 @@ def summarize_run(
             None,
         ),
         "task_success": (result or {}).get("task_success"),
+        "verdict_source": verdict_source,
+        "verification": verification,
+        "verifying": verifying,
         "agent_message": (result or {}).get("agent_message"),
         "error": (result or {}).get("error") or (
             supervisor.get("error") if supervisor.get("state") == "evaluator_failed" else None
@@ -227,6 +250,9 @@ def _pending(launch: dict[str, Any], now: float) -> dict[str, Any]:
         "elapsed_s": round(float(launch.get("finished_at") or now) - float(launch.get("started_at") or now), 1),
         "environment_steps": None,
         "task_success": None,
+        "verdict_source": None,
+        "verification": None,
+        "verifying": False,
         "agent_message": None,
         "error": None if alive else launch.get("error") or launch.get("log_tail"),
         "usage": empty_usage(),
