@@ -4,50 +4,49 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import uuid4
 
-from evoab.artifacts.run import build_run_result, write_result_json
-from evoab.artifacts.records import RunResult
+from evoab.records.artifacts.run import build_run_result, normalize_run_result
+from evoab.records.artifacts.records import RunResult
+from evoab.records.artifacts.trajectory import TRAJECTORY, compact_summary, read_run_records, write_start_failure
+from evoab.records.artifacts.usage import LLM_CALLS_FILE, collect_run_timing, flush_run_calls
 from evoab.tools.client import ToolClient
 from evoab.config import SessionConfig
-from evoab.events import SessionOpened, SessionClosed
-from evoab.artifacts.store import ArtifactStore
-from evoab.events.subscribers import (
+from evoab.records.events import SessionOpened, SessionClosed
+from evoab.records.events.core import RunSummary
+from evoab.records.artifacts.store import ArtifactStore
+from evoab.records.events.subscribers import (
     ConsoleSubscriber,
     EventJsonlSubscriber,
     EventSubscriptions,
 )
-from evoab.config import resolve_context_config, resolve_agent_model_config, runtime_env
-from evoab.context.prompt import PromptContext, assemble_prompt, get_prompt_builder
-from evoab.events import ErrorEvent, EventBus, AgentRunFinished, Event
-from evoab.observation import load_observation_profile
-from evoab.agents import AgentResult, create_agent, get_agent_backend
-from evoab.agents.contracts import AgentInterrupted, CodePolicyContext
-from evoab.integrations import load_integration
-from evoab.integrations.base import (
+from evoab.config import runtime_env
+from evoab.agent.context.prompt import PromptContext, assemble_prompt, get_prompt_builder
+from evoab.records.events import ErrorEvent, EventBus, AgentRunFinished, Event
+from evoab.envs.observation import load_observation_profile
+from evoab.agent.loop import NativeAgent
+from evoab.agent.contracts import AgentInterrupted
+from evoab.envs import load_integration
+from evoab.envs.base import (
     IntegrationSession,
     IntegrationContext,
     EpisodeOutcome,
 )
-from evoab.execution import (
+from evoab.runtime import (
     create_executor,
     ToolExecutor,
     connect_execution_events,
 )
-from evoab.telemetry import TelemetrySession, create_telemetry
-from evoab.telemetry.logging import get_logger
+from evoab.records.telemetry import TelemetrySession, create_telemetry
+from evoab.records.telemetry.logging import get_logger
 from evoab.tools.toolkit import Toolkit
-from evoab.execution.views import ToolView, waits_for_output
-from evoab.tools.observation import ObservationTools
-from evoab.tools.selection import select_tools
-from evoab.tools.workspace import WorkspaceProvider
+from evoab.runtime.views import ToolView, waits_for_output
 
 
 @dataclass
@@ -67,6 +66,10 @@ class SessionAssembly:
     entry_executor: ToolExecutor | None = None
     role_tools: dict[str, frozenset[str]] = field(default_factory=dict)
     delegation: "RoleDispatch | None" = None
+    obs_proxy: Any | None = None
+    experience_lock: BinaryIO | None = None
+    # The action-chunk tool agent roles call when they also act through action.
+    chunk_tool: str | None = None
 
 
 class RoleDispatch:
@@ -86,7 +89,7 @@ class RoleDispatch:
 
 def _union_modules(compiled) -> tuple:
     """Instantiate each module once for all roles: the union of their tool subsets."""
-    from evoab.integrations.composition import ModuleSelection, SelectedModule
+    from evoab.envs.composition import ModuleSelection, SelectedModule
     merged: dict[str, SelectedModule] = {}
     order = [compiled.entry, *(role for name, role in compiled.roles.items() if name != compiled.recipe.loop.entry)]
     for role in order:
@@ -106,16 +109,20 @@ def _union_modules(compiled) -> tuple:
 
 def assemble_session(args) -> SessionAssembly:
     """Assemble tools and executor through IntegrationSession without depending on transport details."""
-    from evoab.composition import experience
+    from evoab.agent.memory import experience
     session = None
     executor = None
     observation_profile = None
-    output_dir = args.output_dir or "outputs"
+    obs_proxy = None
+    experience_lock = None
+    output_dir = args.output_dir
     session_id = (
         f"{args.integration}_{args.agent_backend or 'tools'}_{int(time.time())}_{uuid4().hex[:8]}"
     )
     session_dir = Path(getattr(args, "_session_dir", None) or Path(output_dir) / session_id).resolve()
     session_dir.mkdir(parents=True, exist_ok=True)
+    if receipt := os.environ.get("_EVOAB_SEQUENCE_RECEIPT"):
+        Path(receipt).write_text(str(session_dir), encoding="utf-8")
     (session_dir / "scratch").mkdir(exist_ok=True)
     telemetry = create_telemetry(
         session_dir, getattr(args, "telemetry", "off"), component="harness"
@@ -124,6 +131,8 @@ def assemble_session(args) -> SessionAssembly:
     artifacts = ArtifactStore(session_dir)
     try:
         compiled = args.compiled_recipe
+        if getattr(args, "experience_dir", None) and args.recipe.loop.episodes.carry:
+            experience_lock = experience.reserve(Path(args.experience_dir))
         experience.prepare(args, session_dir)
         (session_dir / "recipe.json").write_text(json.dumps(
             {"id": args.recipe_id, "source": getattr(args, "recipe_source", None),
@@ -133,6 +142,20 @@ def assemble_session(args) -> SessionAssembly:
         selected = _union_modules(compiled) if multi_role else compiled.entry.modules
         integration_mod = load_integration(args.integration)
         integration_spec = integration_mod.get_integration_spec()
+        if getattr(args, "obs_pipeline", None) and not getattr(args, "_obs_proxied", False):
+            from evoab.envs.observation.toolpackage import ObservationProxyServer, load_pipeline_config
+
+            obs_proxy = ObservationProxyServer(
+                upstream_url=args.env_url,
+                config=load_pipeline_config(args.obs_pipeline),
+                archive_dir=session_dir / "obs_toolpackage",
+                accounting_dir=session_dir,
+                default_sam3_url=getattr(args, "sam3_url", None),
+            )
+            obs_proxy.start()
+            args._upstream_env_url = args.env_url
+            args.env_url = obs_proxy.url
+            args._obs_proxied = True
         session = integration_spec.create_session(
             IntegrationContext(
                 args=args,
@@ -143,13 +166,15 @@ def assemble_session(args) -> SessionAssembly:
             )
         )
         session.start()
+        from evoab.recipe.compiler import check_inputs
+        check_inputs(args.recipe.inputs, getattr(session.episode, "description", None))
 
         telemetry.annotate(
             integration=args.integration,
             agent_backend=args.agent_backend,
             model=args.model,
             recipe=args.recipe_id,
-            channel=args.channel,
+            act=list(args.act),
             tool_return_mode=args.tool_return_mode,
             resource_scheduling=args.resource_scheduling,
             tool_modules=args.tool_modules,
@@ -166,18 +191,13 @@ def assemble_session(args) -> SessionAssembly:
         for role in compiled.roles.values():
             for name in role.delegates:
                 target = compiled.roles[name]
-                from evoab.tools.delegation.provider import DelegateTarget
-                targets[name] = DelegateTarget(name, target.role.description, target.channel,
-                                               target.agent_for(args.agent_backend))
+                from evoab.agent.team.delegation.provider import DelegateTarget
+                targets[name] = DelegateTarget(name, target.role.description, target.act, target.stateless)
         if targets:
-            from evoab.tools.delegation.provider import DelegationTools, tool_policies as delegation_policies
+            from evoab.agent.team.delegation.provider import DelegationTools, tool_policies as delegation_policies
             dispatch = RoleDispatch()
             tools.extend(DelegationTools(targets, dispatch).get_tools())
             policies.update(delegation_policies(targets))
-        workspace = WorkspaceProvider()
-        # File helpers remain TUI-only unless explicitly selected for an ablation.
-        if getattr(args, "command", "run") != "run" and args.tool_style != "compact":
-            tools.extend(workspace.get_tools())
 
         profile_name = getattr(args, "observation_profile", "none")
         if profile_name != "none":
@@ -193,7 +213,7 @@ def assemble_session(args) -> SessionAssembly:
             tools.extend(observation_profile.tools)
 
         def visible(role) -> frozenset[str]:
-            from evoab.tools.delegation.provider import tool_name
+            from evoab.agent.team.delegation.provider import tool_name
             names = set()
             for item in role.modules:
                 provided = module_tools.get(item.name, set())
@@ -209,21 +229,7 @@ def assemble_session(args) -> SessionAssembly:
         # Workspace (TUI) and observation-profile tools belong to the entry role.
         role_tools[entry_name] = role_tools[entry_name] | frozenset(extra_entry)
 
-        # Debug tool filtering does not change prompt guidance for the configured modes.
         prompt_tool_names = tuple(sorted(role_tools[entry_name]))
-        selection = None
-        if getattr(args, "tool_debug", False):
-            declared, policies = assembly.debug_catalog(session, integration_spec.debug_modules)
-            declared.extend(workspace.get_declared_tools())
-            declared.extend(observation_profile.tools if observation_profile is not None
-                            else ObservationTools(None).get_declared_tools())
-            selection = select_tools(declared, getattr(args, "tools", ()))
-        elif getattr(args, "visible_tools", None) is not None:
-            from evoab.tools.selection import restrict_tools
-            selection = restrict_tools(tools, args.visible_tools, args.tool_return_mode)
-            prompt_tool_names = tuple(sorted(tool.name for tool in selection.tools))
-        if selection is not None:
-            tools = list(selection.tools)
 
         toolkit = Toolkit()
         # Preserve tool order so provider composition does not change model-visible schema order.
@@ -238,20 +244,18 @@ def assemble_session(args) -> SessionAssembly:
             execution_mode, toolkit, policies, listeners=listeners, tracer=telemetry.tracer,
             tool_return_mode=args.tool_return_mode,
             resource_scheduling=args.resource_scheduling,
-            control_tool_names=None if selection is None else selection.control_names,
         )
+        for provider in assembly.providers:
+            if hasattr(provider, "bind_executor"):  # tools that call other tools (user @tool functions)
+                provider.bind_executor(executor)
         entry_executor = executor
-        if (multi_role or compiled.entry.role.job_tools is not None) and not getattr(args, "tool_debug", False):
+        if multi_role or compiled.entry.role.job_tools is not None:
             entry_executor = ToolView(executor, role_tools[entry_name],
                                       registered=toolkit.get_tool_names(), job_tools=compiled.entry.role.job_tools, role=entry_name)
         schemas = entry_executor.get_tool_schemas()
         (session_dir / "tools.json").write_text(
             json.dumps(schemas, indent=2, allow_nan=False) + "\n"
         )
-        if selection is not None:
-            (session_dir / "tool_selection.json").write_text(
-                json.dumps(selection.record(schemas), indent=2, allow_nan=False) + "\n"
-            )
 
         # The callback is internal bookkeeping; finish returns only a submission receipt.
         toolkit.set_solved_fn(session.task_succeeded)
@@ -260,7 +264,7 @@ def assemble_session(args) -> SessionAssembly:
         prompt_builder = get_prompt_builder(prompt_integration)
         prompt_context = PromptContext(
             integration_name=prompt_integration,
-            channel=args.channel if args.channel != "action" else "tools",
+            act=args.act,
             task="",
             action_model_name=session.action_model_name,
             episode=session.episode,
@@ -302,7 +306,7 @@ def assemble_session(args) -> SessionAssembly:
                 context = replace(prompt_context, task=task)
             else:
                 context = replace(
-                    prompt_context, task=task, channel=compiled_role.channel, style=compiled_role.role.style,
+                    prompt_context, task=task, act=compiled_role.act, style=compiled_role.role.style,
                     initial_observation=False, session_dir=None, observation_profile="none",
                     tool_return_mode="immediate" if waits_for_output(compiled_role.role.job_tools) else args.tool_return_mode,
                     tool_names=tuple(sorted(role_tools[compiled_role.name])),
@@ -325,7 +329,7 @@ def assemble_session(args) -> SessionAssembly:
                 base_prompt = base_prompt.append(
                     system=contribution.system, user=contribution.user, source=contribution.source,
                 )
-            if compiled_role.prompt_text and compiled_role.channel != "action":
+            if compiled_role.prompt_text and not compiled_role.stateless:
                 base_prompt = base_prompt.append(system=compiled_role.prompt_text,
                                                  source=f"recipe:{args.recipe_id}:{compiled_role.name}")
             if is_entry and getattr(args, "programs_dir", None):
@@ -351,10 +355,14 @@ def assemble_session(args) -> SessionAssembly:
             entry_executor=entry_executor,
             role_tools=role_tools,
             delegation=dispatch,
+            obs_proxy=obs_proxy,
+            experience_lock=experience_lock,
+            chunk_tool=next((tool.name for item, provider in zip(assembly.selected, assembly.providers)
+                             if item.name == "action" for tool in provider.get_tools()), None),
         )
     except BaseException as exc:
         # Stop producers and finish persistence before publishing even a failed startup.
-        for resource in (executor, observation_profile, session, telemetry):
+        for resource in (experience_lock, executor, observation_profile, session, obs_proxy, telemetry):
             close_resource(resource)
         artifact_storage = finish_artifacts(artifacts)
         try:
@@ -364,7 +372,7 @@ def assemble_session(args) -> SessionAssembly:
                                        failure_category="session_start_failed"),
                 artifact_storage=artifact_storage,
             )
-            write_result_json(session_dir, record)
+            write_start_failure(session_dir, normalize_run_result(session_dir, record))
         except Exception as write_error:
             logger.warning("Failed to record startup failure: %s", write_error)
         raise
@@ -417,6 +425,8 @@ class Session:
         self._agent_started = False
         self._closed = False
         self._started = time.time()
+        self._ready_at: float | None = None
+        self._agent_started_at: float | None = None
         self._deadline = None
         self._tools = None
         # Agents of delegated roles currently running; cancel() reaches them too.
@@ -464,9 +474,13 @@ class Session:
         if timeout_s:
             self._deadline = time.monotonic() + timeout_s
         try:
+            entry_role = getattr(getattr(getattr(args, "compiled_recipe", None), "recipe", None), "loop", None)
+            entry_role_name = getattr(entry_role, "entry", "main") or "main"
             if args.agent_backend is not None:
-                self._agent = create_agent(args.agent_backend, model=args.model, timeout_s=timeout_s,
-                    **get_agent_backend(args.agent_backend).config_options(args))
+                self._agent = NativeAgent(
+                    model=args.model, timeout_s=timeout_s, role=entry_role_name,
+                    **NativeAgent.config_options(args),
+                )
             self._assembly = assemble_session(args)
             assembly = self._assembly
             if self._console:
@@ -478,6 +492,10 @@ class Session:
             if args.instruction is None:
                 args.instruction = assembly.integration_session.episode.instruction
             self.events.emit(SessionOpened(integration=args.integration, instruction=args.instruction))
+            bind_events = getattr(assembly.integration_session.episode, "bind_events", None)
+            if bind_events is not None:
+                bind_events(self.events.emit)
+            self._ready_at = time.time()
             return self
         except BaseException as error:
             if self._assembly is not None:
@@ -500,6 +518,7 @@ class Session:
             self.finish(error=f"Agent startup failed: {error}")
             raise
         self._agent_started = True
+        self._agent_started_at = time.time()
         args, assembly = self._args, self._assembly
         error_msg = None
         try:
@@ -507,14 +526,11 @@ class Session:
             if assembly.delegation is not None:
                 assembly.delegation.bind(self._run_role)
             with assembly.telemetry.tracer.span("agent.run", agent_backend=args.agent_backend, model=args.model,
-                                                recipe=args.recipe_id, channel=args.channel):
-                if args.channel == "action":
+                                                recipe=args.recipe_id, act=",".join(args.act)):
+                if args.compiled_recipe.entry.stateless:
                     self._agent_result = _run_direct(self._agent, args, assembly, self.events)
                 else:
-                    self._agent_result = _run_agent(self._agent,
-                        model_config=resolve_agent_model_config(args), context_config=resolve_context_config(args),
-                        channel=args.channel,
-                        save_raw_request=args.telemetry == "debug", save_exchanges=args.save_exchanges,
+                    self._agent_result = _run_agent(self._agent, act=args.act, chunk_tool=assembly.chunk_tool,
                         artifacts=assembly.artifacts, tracer=assembly.telemetry.tracer,
                         prompt=assembly.build_prompt(args.instruction), task=args.instruction,
                         toolkit=assembly.toolkit, executor=assembly.entry_executor, max_turns=args.max_turns,
@@ -539,7 +555,7 @@ class Session:
 
     def _run_role(self, role: str, instruction: str) -> dict:
         """Run another recipe role against this episode; called by its delegate tool."""
-        from evoab.composition.roles import role_namespace
+        from evoab.agent.team.roles import role_namespace
 
         args, assembly = self._args, self._assembly
         compiled = args.compiled_recipe.roles[role]
@@ -551,14 +567,14 @@ class Session:
         timeout_s = None if self._deadline is None else max(0.001, self._deadline - time.monotonic())
         started = time.time()
         agent_name = role_args.agent_backend
-        agent = create_agent(agent_name, model=role_args.model, timeout_s=timeout_s,
-                             **get_agent_backend(agent_name).config_options(role_args))
+        agent = NativeAgent(model=role_args.model, timeout_s=timeout_s, role=role, accounting_dir=assembly.session_dir,
+                            **NativeAgent.config_options(role_args))
         with self._role_lock:
             self._role_agents.add(agent)
         try:
             with assembly.telemetry.tracer.span("role.run", role=role, agent_backend=agent_name,
-                                                model=role_args.model, channel=compiled.channel):
-                if compiled.channel == "action":
+                                                model=role_args.model, act=",".join(compiled.act)):
+                if compiled.stateless:
                     try:
                         result = agent.run_direct(episode=assembly.integration_session.episode,
                                                   integration=args.integration, instruction=instruction,
@@ -567,28 +583,35 @@ class Session:
                         agent.close()
                 else:
                     view = ToolView(assembly.executor, assembly.role_tools[role],
-                                    registered=assembly.toolkit.get_tool_names(), job_tools=compiled.role.job_tools, role=role)
-                    result = _run_agent(agent,
-                        model_config=resolve_agent_model_config(role_args),
-                        context_config={"context_policy": role_args.context_policy,
-                                        "context_options": dict(role_args.context_options)},
-                        channel=compiled.channel, save_raw_request=args.telemetry == "debug",
-                        save_exchanges=args.save_exchanges, artifacts=assembly.artifacts,
+                                    registered=assembly.toolkit.get_tool_names(), job_tools=compiled.role.job_tools, role=role, role_run=run_dir.name)
+                    result = _run_agent(agent, act=compiled.act, chunk_tool=assembly.chunk_tool,
+                        artifacts=assembly.artifacts,
                         tracer=assembly.telemetry.tracer, prompt=assembly.build_prompt(instruction, role),
                         task=instruction, toolkit=assembly.toolkit, executor=view,
                         max_turns=compiled.role.max_turns, event_bus=self.events, session_dir=run_dir,
                         announce_finish=False)
         except Exception as error:  # noqa: BLE001 - a failed sub-run is a report, not a crashed episode.
             logger.exception("Role %s failed", role)
-            return {"role": role, "channel": compiled.channel, "error": f"{type(error).__name__}: {error}",
+            return {"role": role, "act": list(compiled.act), "error": f"{type(error).__name__}: {error}",
                     "run_dir": str(run_dir), "elapsed_s": round(time.time() - started, 3)}
         finally:
             with self._role_lock:
                 self._role_agents.discard(agent)
-        report = {"role": role, "channel": compiled.channel, "success": result.success,
+        finished_at = time.time()
+        role_timing = None
+        try:
+            role_timing = collect_run_timing(
+                run_dir, started_at=started, agent_started_at=started,
+                finalize_started_at=finished_at, finished_at=finished_at, call_directory=assembly.session_dir, role_run=run_dir.name,
+            )
+        except Exception as error:  # noqa: BLE001 - accounting must not abort role completion.
+            logger.warning("Could not collect role timing for %s: %s", role, error)
+        report = {"role": role, "act": list(compiled.act), "success": result.success,
                   "message": result.message[:4000], "error": result.error, "stop_reason": result.stop_reason,
                   "turns": result.turns_used, "tool_calls": result.tool_calls, "steps": result.steps_used,
-                  "elapsed_s": round(time.time() - started, 3), "run_dir": str(run_dir)}
+                  "elapsed_s": round(finished_at - started, 3), "run_dir": str(run_dir)}
+        if role_timing is not None:
+            report["timing"] = role_timing
         (run_dir / "report.json").write_text(json.dumps(report, indent=2, default=str) + "\n")
         return report
 
@@ -617,13 +640,23 @@ class Session:
             close_resource(self._subscriptions)
             return None
         assembly = self._assembly
+        pending_job = None
         try:
-            self.result = _finalize_run(assembly, self._subscriptions, self._args,
-                self._agent_result, error, self._started, bus=self.events)
-            return self.result
+            self.result, pending_job = _finalize_run(
+                assembly, self._subscriptions, self._args, self._agent_result, error, self._started,
+                ready_at=self._ready_at, agent_started_at=self._agent_started_at, bus=self.events,
+            )
         finally:
-            for resource in (self._agent, assembly.integration_session, assembly.telemetry):
+            for resource in (assembly.experience_lock, self._agent, assembly.integration_session, assembly.obs_proxy, assembly.telemetry):
                 close_resource(resource)
+        if pending_job is not None and self.result is not None:
+            self.result = _run_post_seal_verification(
+                self.result,
+                pending_job,
+                self._args,
+                on_update=lambda updated: setattr(self, "result", updated),
+            )
+        return self.result
 
     def close(self) -> None:
         self.finish()
@@ -649,9 +682,9 @@ def run(args) -> None:
     state, error = "finished", None
     try:
         if getattr(args, "monitor", False) and not getattr(args, "_monitor_parent", False):
-            from evoab.ui.web.runtime import LiveMonitor
+            from evoab.apps.web.runtime import LiveMonitor
             if not getattr(args, "_session_dir", None):
-                args._session_dir = str(Path(args.output_dir or "outputs") / f"{args.integration}_{int(time.time())}_{uuid4().hex[:8]}")
+                args._session_dir = str(Path(args.output_dir) / f"{args.integration}_{int(time.time())}_{uuid4().hex[:8]}")
             monitor = LiveMonitor(args, args._session_dir).start()
             if args.env_url:
                 monitor.attach(args.env_url)
@@ -689,24 +722,6 @@ def _run_cli(args) -> None:
 
 
 def _log_agent_result(result):
-    if result.train_path and result.train_partial:
-        logger.warning(
-            "Partial training trajectory saved: %s (%s)",
-            result.train_path,
-            result.train_stop_reason,
-        )
-    elif result.train_path:
-        logger.info("Training trajectory saved: %s", result.train_path)
-    if result.train_error:
-        if result.train_debug_path:
-            logger.warning(
-                "Training trajectory validation failed: %s; diagnostic trajectory saved: %s",
-                result.train_error,
-                result.train_debug_path,
-            )
-        else:
-            logger.warning("Training trajectory not saved: %s", result.train_error)
-
     if result.success:
         logger.info(
             "Completed (turns=%d): %s", result.turns_used, result.message[:200]
@@ -718,8 +733,20 @@ def _log_agent_result(result):
             (result.error or result.message)[:200],
         )
 
-def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, bus=None) -> RunResult:
+def _finalize_run(
+    assembly,
+    subscriptions,
+    args,
+    result,
+    error_msg,
+    started,
+    *,
+    ready_at: float | None = None,
+    agent_started_at: float | None = None,
+    bus,
+) -> tuple[RunResult, Any]:
     """Drain physical work, seal the episode, then publish its result."""
+    finalize_started_at = time.time()
     lifecycle_outcome: EpisodeOutcome | None = (
         EpisodeOutcome(
             success=None,
@@ -779,39 +806,84 @@ def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, 
         outcome = replace(outcome, retryable=False)
     task_success = outcome.success
     try:
-        from evoab.composition import experience
+        from evoab.agent.memory import experience
         experience.persist(args, assembly.session_dir, outcome.success)
     except Exception as error:  # noqa: BLE001 - experience is secondary to the official record.
         storage_errors = {**(storage_errors or {}), "experience": str(error)}
 
-    if bus is not None:
-        try:
-            bus.emit(SessionClosed(task_success=outcome.success, accepted=outcome.accepted,
-                                   failure_category=outcome.failure_category))
-        except Exception as error:
-            # User callbacks cannot prevent cleanup or erase the official verdict.
-            storage_errors = {**(storage_errors or {}), "session_events": str(error)}
-    close_resource(subscriptions)
     storage_errors = {**(storage_errors or {}), **subscriptions.errors} or None
+    try:
+        flush_run_calls(assembly.session_dir)
+    except OSError as error:
+        storage_errors = {**(storage_errors or {}), LLM_CALLS_FILE: str(error)}
     artifact_storage = finish_artifacts(assembly.artifacts)
     finally_error = None
+    finished_at = time.time()
+    try:
+        timing = collect_run_timing(
+            assembly.session_dir,
+            started_at=started,
+            ready_at=ready_at,
+            agent_started_at=agent_started_at,
+            finalize_started_at=finalize_started_at,
+            finished_at=finished_at,
+        )
+    except Exception as error:  # noqa: BLE001 - timing summary must never block sealing.
+        logger.warning("Could not collect run timing: %s", error)
+        storage_errors = {**(storage_errors or {}), "timing": f"{type(error).__name__}: {error}"}
+        timing = None
     record = build_run_result(
             args,
             agent_result=result,
             error_msg=error_msg,
-            elapsed_s=time.time() - started,
+            elapsed_s=finished_at - started,
             outcome=outcome,
             storage_errors=storage_errors,
             artifact_storage=artifact_storage,
+            timing=timing,
         )
+    verifier_url = getattr(args, "verifier_url", None)
+    verifier_model = getattr(args, "verifier_model", None)
+    verify_requested = bool(verifier_url or verifier_model)
+    job = None
+    if verify_requested:
+        from evoab.servers.verifier.contracts import VerificationJob
+        candidate = VerificationJob.for_session(assembly.session_dir, uuid4())
+        errors = record.get("storage_errors", {})
+        unavailable = []
+        episode = assembly.integration_session.episode
+        if getattr(episode, "outcome", None) is None or "native_outcome" in errors:
+            unavailable.append("native_outcome")
+        trajectory_failed = any(EventJsonlSubscriber.__name__ in key.split("/") for key in errors)
+        if trajectory_failed or "sample_index" in errors or not candidate.trajectory_path.is_file():
+            unavailable.append(TRAJECTORY)
+        if unavailable:
+            record["verification"] = {"status": "incomplete", "missing_inputs": unavailable,
+                                      "error": "Execution evidence could not be finalized"}
+        else:
+            job = candidate
+            pending = {"request_id": str(job.request_id), "status": "pending"}
+            if verifier_model:
+                pending["preset"] = verifier_model
+            record["verification"] = pending
+    record = normalize_run_result(assembly.session_dir, record)
     try:
-        record = write_result_json(assembly.session_dir, record)
-    except Exception as e:  # noqa: BLE001 - result-write failure must not bypass resource cleanup.
-        finally_error = e
-
+        bus.emit(RunSummary(summary=compact_summary(record)))
+        bus.emit(SessionClosed(task_success=outcome.success, accepted=outcome.accepted,
+                               failure_category=outcome.failure_category))
+    except Exception as error:
+        finally_error = error
+    finally:
+        close_resource(subscriptions)
+    if subscriptions.errors:
+        record.setdefault("storage_errors", {}).update(subscriptions.errors)
+    if any(EventJsonlSubscriber.__name__ in key.split("/") for key in subscriptions.errors):
+        finally_error = finally_error or RuntimeError("Trajectory could not be sealed")
     if finally_error:
-        logger.error("Failed to write result.json: %s", finally_error)
-        record.setdefault("storage_errors", {})["result.json"] = str(finally_error)
+        logger.error("Failed to seal trajectory: %s", finally_error)
+        record.setdefault("storage_errors", {})[TRAJECTORY] = str(finally_error)
+    else:
+        logger.info("Evaluation result: task_success=%s -> %s", task_success, assembly.session_dir / TRAJECTORY)
 
     exit_code = _result_exit_code(
         outcome=outcome,
@@ -819,137 +891,86 @@ def _finalize_run(assembly, subscriptions, args, result, error_msg, started, *, 
         agent_result=result,
         error_msg=error_msg,
     )
-    if finally_error and not exit_code:
+    pending_job = job if (job is not None and not finally_error) else None
+    if (finally_error or (verify_requested and job is None)) and not exit_code:
         exit_code = 1
-    return RunResult(assembly.session_dir, record, exit_code)
+    return RunResult(assembly.session_dir, record, exit_code), pending_job
 
 
-def run_tui(args) -> None:
-    """Start the single-task TUI."""
-    try:
-        from evoab.ui.textual.app import EvoABApp
-    except ImportError:
-        print("TUI dependencies are missing. Reinstall evoab with pip or uv tool.", file=sys.stderr)
-        sys.exit(1)
-
-    if args.channel == "action" or len(args.compiled_recipe.roles) > 1:
-        print("The TUI runs one-role tool or code recipes; use evoab run for this method.", file=sys.stderr)
-        sys.exit(2)
-    agent_options = get_agent_backend(args.agent_backend).config_options(args)
-    agent_options["channel"] = args.channel
-    agent_options["model_config"] = resolve_agent_model_config(args)
-    agent_options["context_config"] = resolve_context_config(args)
-    agent_options["save_raw_request"] = args.telemetry == "debug"
-    agent_options["save_exchanges"] = args.save_exchanges
-
-    assembly = assemble_session(args)
-
-    bus = EventBus()
-    subscriptions = EventSubscriptions(bus)
-
-    try:
-        subscriptions.add(EventJsonlSubscriber(assembly.session_dir, artifacts=assembly.artifacts))
-        assembly.toolkit.set_event_bus(bus)
-        app = EvoABApp(
-            integration_name=args.integration,
-            agent_backend=args.agent_backend,
-            model=args.model,
-            agent_options=agent_options,
-            toolkit=assembly.toolkit,
-            executor=assembly.entry_executor,
-            prompt_builder=assembly.build_prompt,
-            bus=bus,
-            session_dir=assembly.session_dir,
-            artifacts=assembly.artifacts,
-            tracer=assembly.telemetry.tracer,
-            max_turns=args.max_turns,
-        )
+def _run_post_seal_verification(
+    run_result: RunResult,
+    job,
+    args,
+    *,
+    on_update: Callable[[RunResult], None] | None = None,
+) -> RunResult:
+    """Run external or in-process verification after episode/container resources are released."""
+    session_dir = run_result.session_dir
+    record = run_result.record
+    exit_code = run_result.exit_code
+    verifier_url = getattr(args, "verifier_url", None)
+    verifier_model = getattr(args, "verifier_model", None)
+    if verifier_url:
+        from evoab.servers.verifier.client import submit_verification
         try:
-            app.run()
-        finally:
-            app.close()
-    finally:
-        for resource in (
-            assembly.executor,
-            assembly.observation_profile,
-            assembly.integration_session,
-            assembly.telemetry,
-            subscriptions,
-        ):
-            close_resource(resource)
-        finish_artifacts(assembly.artifacts)
-
-
-class SingleTaskSession:
-    """One task per environment session, independent of the terminal frontend."""
-
-    def __init__(
-        self,
-        *,
-        agent_backend,
-        model,
-        agent_options,
-        toolkit,
-        executor,
-        prompt_builder,
-        bus,
-        session_dir,
-        artifacts,
-        tracer,
-        max_turns=50,
-    ):
-        self._agent_backend = agent_backend
-        self._model = model
-        options = dict(agent_options or {})
-        self._channel = options.pop("channel", "tools")
-        self._model_config = options.pop("model_config", None)
-        self._context_config = options.pop("context_config", {})
-        self._save_raw_request = options.pop("save_raw_request", False)
-        self._save_exchanges = options.pop("save_exchanges", True)
-        self._agent = create_agent(agent_backend, model=model, **options)
-        self._toolkit = toolkit
-        self._executor = executor
-        self._prompt_builder = prompt_builder
-        self._bus = bus
-        self._session_dir = Path(session_dir).resolve()
-        self._artifacts = artifacts
-        self._tracer = tracer
-        self._max_turns = max_turns
-        self._started = False
-        self.turns = 0
-
-    def run(self, task: str) -> AgentResult:
-        if self._started:
-            raise RuntimeError("This session has already run a task; start a new session")
-        self._started = True
-        with self._tracer.span(
-            "agent.run", agent_backend=self._agent_backend, model=self._model
-        ):
-            result = _run_agent(
-                self._agent,
-                model_config=self._model_config,
-                channel=self._channel,
-                context_config=self._context_config,
-                save_raw_request=self._save_raw_request,
-                save_exchanges=self._save_exchanges,
-                artifacts=self._artifacts,
-                tracer=self._tracer,
-                prompt=self._prompt_builder(task),
-                task=task,
-                toolkit=self._toolkit,
-                executor=self._executor,
-                max_turns=self._max_turns,
-                event_bus=self._bus,
-                session_dir=self._session_dir,
-            )
-        self.turns = result.turns_used
-        return result
-
-    def cancel(self) -> None:
-        self._agent.cancel("tui_closed")
-
-    def close(self) -> None:
-        self._agent.close()
+            submit_verification(verifier_url, job, args.verifier_timeout_s)
+        except Exception as error:
+            # A lost ACK leaves the worker free to finish its append.
+            logger.error("Verification completion unconfirmed for %s: %s", job.request_id, error)
+            exit_code = exit_code or 1
+    elif verifier_model:
+        from evoab.servers.verifier.server import process_job
+        try:
+            process_job(job, session_dir.parent.resolve(), model_preset=verifier_model)
+        except BaseException as error:  # noqa: BLE001 - persist failed status even on interrupt so runs never stick pending.
+            is_interrupt = not isinstance(error, Exception)
+            reason = "Verification interrupted before completion" if is_interrupt else f"Verification failed: {error}"
+            logger.error("In-process verification failed for %s: %s", job.request_id, error)
+            failed_payload = {
+                "request_id": str(job.request_id),
+                "status": "failed",
+                "backend": "vlm",
+                "preset": verifier_model,
+                "result": "insufficient_evidence",
+                "evidence": [],
+                "failure_reason": reason,
+                "lesson": "",
+            }
+            try:
+                from evoab.records.artifacts.trajectory import append_verification
+                append_verification(job.trajectory_path, failed_payload)
+            except (OSError, ValueError) as persist_error:
+                logger.error("Could not persist failed verification status for %s: %s", job.request_id, persist_error)
+            exit_code = exit_code or 1
+            try:
+                persisted = read_run_records(session_dir).result
+            except (OSError, ValueError):
+                persisted = None
+            if isinstance(persisted, dict) and (persisted.get("verification") or {}).get("status") == "failed":
+                record = persisted
+            else:
+                record = {**record, "verification": failed_payload}
+            updated = RunResult(session_dir, record, exit_code)
+            if on_update is not None:
+                on_update(updated)
+            if is_interrupt:
+                raise
+            return updated
+    try:
+        persisted = read_run_records(session_dir).result or {}
+        saved = persisted.get("verification")
+        if not isinstance(saved, dict) or saved.get("request_id") != str(job.request_id):
+            raise ValueError("No matching verification request in the trajectory")
+        record = persisted
+        if saved.get("status") != "completed":
+            raise ValueError("No matching completed verification in the trajectory")
+    except (OSError, ValueError) as error:
+        logger.error("Incomplete persisted verification: %s", error)
+        exit_code = exit_code or 1
+    updated = RunResult(session_dir, record, exit_code)
+    if on_update is not None:
+        on_update(updated)
+    return updated
 
 
 def _result_exit_code(*, outcome, task_success, agent_result, error_msg) -> int:
@@ -985,43 +1006,17 @@ def _run_direct(agent, args, assembly, event_bus):
 def _run_agent(
     agent,
     *,
-    model_config,
-    context_config,
     artifacts=None,
-    save_raw_request=False,
-    save_exchanges=True,
-    channel="tools",
+    act=("tools",),
+    chunk_tool=None,
     tracer=None,
     announce_finish=True,
     **request,
 ):
-    """Own the model endpoint for one SDK run and finalize its immutable records."""
-    from evoab.provider import ProviderGateway
-
+    """Run the built-in agent once; programs (act: code) reach the robot through run_program."""
     session_dir = request.get("session_dir")
     event_bus = request.get("event_bus")
-    gateway = None
     code_bridge = None
-    model_runtime = None
-    if model_config is not None and model_config.base_url:
-        model_runtime = agent.model_runtime(model_config.adapter, event_bus)
-        gateway = ProviderGateway(
-            model_config.base_url,
-            adapter=model_runtime.adapter,
-            protocol=model_runtime.protocol,
-            trace_dir=Path(session_dir) / model_runtime.trace_directory if session_dir else None,
-            artifacts=artifacts,
-            request_timeout_s=model_config.request_timeout_s,
-            max_retries=model_config.max_retries,
-            retry_backoff_initial_s=model_config.retry_backoff_initial_s,
-            model_parallel_tool_calls=model_config.parallel_tool_calls,
-            save_raw_request=save_raw_request,
-            save_exchanges=save_exchanges,
-            tracer=tracer,
-            model_binding=model_runtime.binding,
-            event_bus=event_bus,
-            **context_config,
-        )
     result = None
     interruption = None
     cleanup_errors = []
@@ -1033,40 +1028,32 @@ def _run_agent(
             cleanup_errors.append(f"Cancellation failed: {exc}")
 
     try:
-        endpoint = gateway.start() if gateway is not None else None
-        if channel == "code":
-            from evoab.context.code_as_policy import prepare_code_policy
-            from evoab.execution.code_as_policy.bridge import CodePolicyBridge
+        if "code" in act:
+            from evoab.agent.context.code_as_policy import prepare_code_policy
+            from evoab.agent.act.code.bridge import CodePolicyBridge
+            from evoab.agent.act.code.runner import ProgramTools
 
             code_bridge = CodePolicyBridge(request["executor"], event_bus=event_bus)
             code_url = code_bridge.start()
             code_root = Path(session_dir).resolve()
-            # Agents with their own terminal run programs there; any other agent gets run_program.
-            own_shell = bool(getattr(type(agent), "runs_programs", False))
-            request["prompt"] = prepare_code_policy(
-                code_bridge.get_tool_schemas(), code_root, request["prompt"], own_shell=own_shell,
-            )
+            request["prompt"] = prepare_code_policy(code_bridge.get_tool_schemas(), code_root, request["prompt"])
             env = {"EVOAB_CODE_URL": code_url,
                    "EVOAB_CODE_IMAGES": str(code_root / "images" / "code_as_policy"),
                    # Keep checkout imports available from scratch as well as installed wheels.
                    "PYTHONPATH": os.pathsep.join(filter(None, [
                        str(Path(__file__).resolve().parent.parent), os.environ.get("PYTHONPATH"),
                    ]))}
-            # Only knowledge tools stay native; observations, motion and finish go through programs.
-            knowledge = ToolView(code_bridge, {"list_skills", "read_skill"},
-                denial="Only skill discovery and reading are available directly in the code channel; "
-                       "call robot operations from your programs")
-            if own_shell:
-                request["code_policy"] = CodePolicyContext(
-                    cwd=str(code_root / "scratch"), env=env,
-                    finish_request=lambda: code_bridge.finish_request, revoke=code_bridge.revoke,
-                )
-                request["executor"] = knowledge
-            else:
-                from evoab.execution.code_as_policy.runner import ProgramTools
-                request["executor"] = ProgramTools(knowledge, cwd=code_root / "scratch", env=env,
-                                                   image_dir=code_root / "images" / "code_as_policy")
-        result = agent.run(model_endpoint=endpoint, **request)
+            direct = request["executor"]
+            if "tools" not in act:
+                # Without tools, only knowledge tools (and the chunk tool) stay direct; observations,
+                # motion and finish go through programs.
+                names = {"list_skills", "read_skill"} | ({chunk_tool} if chunk_tool and "action" in act else set())
+                direct = ToolView(code_bridge, names,
+                    denial="Only skill discovery and reading are available as direct calls; "
+                           "call robot operations from your programs")
+            request["executor"] = ProgramTools(direct, cwd=code_root / "scratch", env=env,
+                                               image_dir=code_root / "images" / "code_as_policy")
+        result = agent.run(**request)
         if result.stop_reason or result.error:
             cancel_agent(result.stop_reason or "agent_error")
     except AgentInterrupted as error:
@@ -1088,39 +1075,12 @@ def _run_agent(
                 code_bridge.close()
             except Exception as exc:
                 cleanup_errors.append(f"Code policy cleanup failed: {exc}")
-        if gateway is not None:
-            try:
-                gateway.stop()
-            except Exception as exc:
-                cleanup_errors.append(f"Provider cleanup failed: {exc}")
     if cleanup_errors:
         result.cleanup_error = "; ".join(cleanup_errors)
         result.error = result.error or result.cleanup_error
-        result.train_error = result.cleanup_error
         logger.error(result.cleanup_error)
         if event_bus is not None:
             event_bus.emit(ErrorEvent(message=result.cleanup_error))
-        if gateway is not None:
-            gateway.persist_report(
-                {
-                    "cleanup_error": result.cleanup_error,
-                    "records_frozen": False,
-                    "agent_error": result.error,
-                    "train_error": result.train_error,
-                    "generated_at": time.time(),
-                }
-            )
-    elif gateway is not None:
-        try:
-            model_runtime.finalize_records(gateway, result, session_dir, event_bus)
-        except Exception as exc:
-            result.train_error = f"Model record finalization failed: {exc}"
-            result.error = result.error or result.train_error
-            logger.exception("Model record finalization failed")
-            if event_bus is not None:
-                event_bus.emit(ErrorEvent(message=result.train_error))
-    else:
-        agent.finalize_without_provider(result, session_dir)
     task_success = None
     solved = getattr(request.get("toolkit"), "task_succeeded", None)
     if callable(solved):

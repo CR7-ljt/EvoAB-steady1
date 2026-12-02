@@ -17,7 +17,7 @@ def stage_runtime(root: Path, destination: Path) -> None:
     project = metadata['project']
     excluded = metadata['tool']['evoab']['runtime']['exclude-dependencies']
     project['name'] = 'evoab-runtime'
-    project['readme'] = 'docs/pypi-runtime.md'
+    project['readme'] = 'README.md'
     project['description'] = 'Native service runtime for evoab; install in a separate environment'
     project['dependencies'] = [requirement for requirement in project['dependencies']
                                if re.split(r'[<>=!~\[; ]', requirement)[0] not in excluded]
@@ -26,7 +26,6 @@ def stage_runtime(root: Path, destination: Path) -> None:
     # Planner, development and other deployment extras remain excluded.
     project['optional-dependencies'] = {
         'benchmarks': project['optional-dependencies']['benchmarks'],
-        'piper_x': project['optional-dependencies']['piper_x'],
     }
     # Both distributions own the same modules, but are never dependencies of one
     # another. Keeping the main wheel intact preserves upgrades from 0.1.0.

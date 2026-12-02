@@ -1,20 +1,21 @@
 """Read and localize immutable scenes without owning motion or lifecycle."""
 from dataclasses import replace
 
-from evoab.context.prompt import PromptContribution
-from evoab.execution.scheduler import ToolExecutionPolicy
-from evoab.services.environment.contracts import CaptureRequest
-from evoab.tools.presentation import state_for_model
+from evoab.agent.context.prompt import PromptContribution
+from evoab.runtime.scheduler import ToolExecutionPolicy
+from evoab.envs.protocol.contracts import LIVE_ROBOT_STATE, CaptureRequest, EnvironmentDescription
+from evoab.tools.presentation import round_physical, state_for_model
 from evoab.tools.scene.perception import locate, snapshot_images, snapshot_metadata
 from evoab.tools.toolkit import ToolOutput, ToolProvider, ToolSpec, bind_tools, schema
 
 PIXEL = {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2}
-NAMES = ("view_env_state", "capture_scene", "locate")
+NAMES = ("view_env_state", "capture_scene", "locate", "get_robot_status")
 
 
 def tool_policies():
     return {
         "view_env_state": ToolExecutionPolicy(resource_key="episode", concurrency="parallel"),
+        "get_robot_status": ToolExecutionPolicy(resource_key="episode", concurrency="exclusive"),
         # A new snapshot is what a replan after a failed action starts from.
         "capture_scene": ToolExecutionPolicy(resource_key="episode", concurrency="exclusive",
                                              replan_observation=True),
@@ -23,7 +24,7 @@ def tool_policies():
 
 
 def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibrated_cameras=None,
-               scene_geometry=False, device_episode=False):
+               scene_geometry=False):
     calibrated_cameras = list(cameras) if calibrated_cameras is None else list(calibrated_cameras)
     depth_cameras = list(cameras) if depth_cameras is None else list(depth_cameras)
     depth_cameras = [name for name in depth_cameras if name in calibrated_cameras]
@@ -83,12 +84,6 @@ def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibr
         properties["fit_table"] = {"type": "boolean", "default": False}
         descriptions.append("Alternatively supply correspondences=[observations,...] for multiple points; "
                             "fit_table=true fits at least three valid non-collinear world points. Do not also supply observations.")
-    if device_episode:
-        from dataclasses import replace
-        specs = [replace(spec, description=(
-            "Read completed immutable image/state records; step is the record index, not simulated physics."
-            if spec.name == "view_env_state" else
-            "Freeze current camera streams and calibration into an immutable snapshot. Camera timing and depth pairing are described in its metadata; capture does not calibrate devices.")) for spec in specs]
     if not calibrated_cameras:
         from dataclasses import replace
         specs = [replace(spec, description=(
@@ -112,6 +107,14 @@ def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibr
     return specs
 
 
+def camera_tool_specs(environment: EnvironmentDescription, *, segmentation_enabled: bool) -> list[ToolSpec]:
+    cameras = environment.cameras
+    return tool_specs([camera.name for camera in cameras], segmentation_enabled=segmentation_enabled,
+                      depth_cameras=[camera.name for camera in cameras if camera.has_depth],
+                      calibrated_cameras=[camera.name for camera in cameras if camera.has_calibration],
+                      scene_geometry=environment.metadata.get("scene_geometry", False))
+
+
 class SceneTools(ToolProvider):
     provider_id = "scene"
 
@@ -124,13 +127,19 @@ class SceneTools(ToolProvider):
 
     def _specs(self):
         cameras = self.episode.description.environment.cameras
-        specs = tool_specs([camera.name for camera in cameras], segmentation_enabled=self.perception is not None,
-                          depth_cameras=[camera.name for camera in cameras if camera.has_depth],
-                          calibrated_cameras=[camera.name for camera in cameras if camera.has_calibration],
-                          scene_geometry=self.episode.description.environment.metadata.get("scene_geometry", False),
-                          device_episode=self.episode.description.protocol_version in {"devices-1", "devices-2"})
+        specs = camera_tool_specs(self.episode.description.environment, segmentation_enabled=self.perception is not None)
         specs = [spec for spec in specs if spec.name in self.names]
-        if "locate" not in self.names:
+        if ("get_robot_status" in self.names
+                and LIVE_ROBOT_STATE in getattr(self.episode.description, "capabilities", ())):
+            specs.append(ToolSpec(
+                "get_robot_status",
+                "Measure the robot's current state without taking images or executing actions. "
+                "Returns named joint angles in radians, end-effector poses in each arm's control frame "
+                "(position in metres, quaternion wxyz), normalized gripper openings (0 closed, 1 open), "
+                "and the measurement time in seconds.",
+                schema({}), True,
+            ))
+        if not any(spec.name == "locate" for spec in specs):
             channels = "RGB, depth and calibration" if any(camera.has_depth for camera in cameras) else (
                 "RGB and calibration" if any(camera.has_calibration for camera in cameras) else "RGB")
             specs = [replace(spec, description=(
@@ -175,8 +184,7 @@ class SceneTools(ToolProvider):
         images = snapshot_images(self.episode.env, manifest, cameras, mirror=self.episode.artifact_mirror)
         return ToolOutput(extra={"record_index": manifest.get("record_index", step),
             "state": state_for_model(manifest["state"]), "state_version": manifest["state_version"],
-            **({"command_index": manifest["state"]["completed_commands"]} if manifest["state"].get("kind") == "devices"
-               else {"step": manifest["state"]["native_steps"]}), "snapshot_id": manifest["snapshot_id"],
+            "step": manifest["state"]["native_steps"], "snapshot_id": manifest["snapshot_id"],
             "image_cameras": [image.name for image in images],
             **snapshot_metadata(manifest, [image.name for image in images], mirror=self.episode.artifact_mirror),
             **self.robot_reference()}, images=images)
@@ -189,6 +197,22 @@ class SceneTools(ToolProvider):
             "cameras": list(manifest["cameras"]), "image_cameras": [image.name for image in images],
             **snapshot_metadata(manifest, [image.name for image in images], mirror=self.episode.artifact_mirror),
             **self.robot_reference()}, images=images)
+
+    def get_robot_status(self):
+        measurement = self.episode.env.measure_state()
+        arms = {}
+        for description in self.episode.description.environment.arms:
+            arm = measurement.state.arms[description.name]
+            arms[description.name] = {
+                "joint_angles_rad": dict(zip(description.joint_names, arm.joints, strict=True)),
+                "control_pose": arm.control_pose.model_dump(mode="json"),
+                "control_frame": description.control_frame,
+                "gripper_opening": arm.gripper,
+            }
+        return ToolOutput(extra={
+            "measured_at": measurement.measured_at,
+            "arms": round_physical(arms),
+        })
 
     def locate(self, **arguments):
         return locate(self.episode, perception=self.perception, **arguments)
