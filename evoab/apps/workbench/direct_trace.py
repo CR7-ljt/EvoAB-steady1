@@ -127,9 +127,9 @@ def build(run_dir: Path) -> dict[str, Any]:
         "kind": "direct", "t0": t0, "t_end": t_end, "live": result is None and not recording_only(run_dir, result),
         "instruction": policy.get("instruction") or (result or {}).get("instruction") or monitor.get("instruction"),
         "default_instruction": (
-            monitor.get("default_instruction")
-            or (identity.get("metadata") or {}).get("instruction")
+            (identity.get("metadata") or {}).get("instruction")
             or identity.get("task")
+            or monitor.get("default_instruction")
         ),
         "deployment": {"image": deployment.get("image"), "runtime": deployment.get("runtime")} if deployment else None,
         "usage_by_phase": accounting.get("usage_by_phase"),

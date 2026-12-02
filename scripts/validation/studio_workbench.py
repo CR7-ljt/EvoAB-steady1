@@ -394,6 +394,89 @@ class StudioWorkbenchTests(unittest.TestCase):
             self.assertEqual(tr["ending"]["verification"]["evidence"][0]["native_step"], 12)
             self.assertEqual(tr["frames"][0]["event_seq"], 4)
 
+    def test_interrupted_status_verifying_state_and_native_instruction_precedence(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+
+            # 1) User-interrupted run reports status="interrupted" while preserving VLM verdict_source.
+            int_dir = root / "libero_1796000101_aaaa1111"
+            int_dir.mkdir(parents=True)
+            (int_dir / "result.json").write_text(json.dumps({
+                "integration": "libero",
+                "task_id": "libero_spatial/pick_bowl",
+                "instruction": "Lift gripper 10cm",
+                "task_success": None,
+                "accepted": False,
+                "error": "Interrupted by user (Ctrl-C)",
+                "episode_identity": {"task": "Default task"},
+            }), encoding="utf-8")
+            (int_dir / "trajectory.jsonl").write_text("\n".join(json.dumps(e) for e in [
+                {"type": "run_summary", "event_seq": 1, "summary": {"verification": {"request_id": "r1", "status": "pending"}}},
+                {"type": "SessionClosed", "event_seq": 2, "task_success": None, "accepted": False},
+                {"type": "verification_completed", "event_seq": 3, "verification": {
+                    "request_id": "r1", "status": "completed", "backend": "vlm",
+                    "verdict_source": "vlm", "result": "failure",
+                }},
+            ]) + "\n", encoding="utf-8")
+            s_int = runs.summarize_run(int_dir)
+            self.assertEqual(s_int["status"], "interrupted")
+            self.assertEqual(s_int["verdict_source"], "vlm")
+            self.assertFalse(s_int["verifying"])
+
+            # 2) Pending verification with alive launch shows verifying=True & status="running"; dead launch does not.
+            pend_dir = root / "calvin_1796000102_bbbb2222"
+            pend_dir.mkdir(parents=True)
+            (pend_dir / "result.json").write_text(json.dumps({
+                "integration": "calvin",
+                "task_id": "open_drawer",
+                "instruction": "Custom calvin task",
+                "task_success": None,
+                "accepted": True,
+                "episode_identity": {"task": "Open the drawer"},
+            }), encoding="utf-8")
+            (pend_dir / "trajectory.jsonl").write_text("\n".join(json.dumps(e) for e in [
+                {"type": "run_summary", "event_seq": 1, "summary": {"verification": {"request_id": "r2", "status": "pending"}}},
+                {"type": "SessionClosed", "event_seq": 2, "task_success": None, "accepted": True},
+            ]) + "\n", encoding="utf-8")
+            s_alive = runs.summarize_run(pend_dir, launch={"alive": True, "id": "job-1"})
+            self.assertTrue(s_alive["verifying"])
+            self.assertEqual(s_alive["status"], "running")
+            s_dead = runs.summarize_run(pend_dir, launch={"alive": False, "id": "job-1"})
+            self.assertFalse(s_dead["verifying"])
+            self.assertEqual(s_dead["status"], "unverified")
+
+            # 3) Authoritative container native instruction prevents false custom_instruction on LIBERO-10 prefixes.
+            l10_dir = root / "libero_pro_1796000103_cccc3333"
+            l10_dir.mkdir(parents=True)
+            (l10_dir / "result.json").write_text(json.dumps({
+                "integration": "libero_pro",
+                "task_id": "libero_10/KITCHEN_SCENE6_put_the_yellow_and_white_mug_in_the_microwave_and_close_it",
+                "instruction": "put the yellow and white mug in the microwave and close it",
+                "task_success": False,
+                "accepted": True,
+                "episode_identity": {
+                    "task": "put the yellow and white mug in the microwave and close it",
+                    "metadata": {"instruction": "put the yellow and white mug in the microwave and close it"},
+                },
+            }), encoding="utf-8")
+            (l10_dir / "monitor.json").write_text(json.dumps({
+                "default_instruction": "KITCHEN SCENE6 put the yellow and white mug in the microwave and close it",
+            }), encoding="utf-8")
+            s_l10 = runs.summarize_run(l10_dir, launch={
+                "default_instruction": "KITCHEN SCENE6 put the yellow and white mug in the microwave and close it",
+                "custom_instruction": False,
+            })
+            self.assertFalse(s_l10["custom_instruction"])
+            self.assertEqual(
+                s_l10["default_instruction"],
+                "put the yellow and white mug in the microwave and close it",
+            )
+            tr_l10 = trace.build_trace(l10_dir)
+            self.assertEqual(
+                tr_l10["default_instruction"],
+                "put the yellow and white mug in the microwave and close it",
+            )
+
     def test_studio_serves_v2_shell_and_static_assets(self):
         from fastapi.testclient import TestClient
         from evoab.apps.studio.server import create_app

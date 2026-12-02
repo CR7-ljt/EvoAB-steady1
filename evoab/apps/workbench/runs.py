@@ -109,14 +109,26 @@ def summarize_run(
     v_result = v_completed.get("result") if v_completed else None
     verifying = bool(finished and verification and verification.get("status") == "pending" and launch.get("alive"))
     verdict_source: str | None = None
+    err_text = str((result or {}).get("error") or "")
+    user_interrupted = bool(
+        "Interrupted by user" in err_text
+        or (result or {}).get("stop_reason") == "cancelled"
+        or (result or {}).get("failure_category") == "cancelled"
+    )
     if verifying:
         status = "running"
     elif finished:
         if result.get("task_success") is True:
             status = "success"
             verdict_source = "native"
+        elif user_interrupted:
+            status = "interrupted"
+            if v_completed and v_completed.get("backend") == "vlm":
+                verdict_source = v_completed.get("verdict_source") or "vlm"
         elif result.get("error") or result.get("accepted") is False:
             status = "error"
+            if v_completed and v_completed.get("backend") == "vlm":
+                verdict_source = v_completed.get("verdict_source") or "vlm"
         elif result.get("task_success") is None:
             if v_result == "success":
                 status = "success"
@@ -156,11 +168,13 @@ def summarize_run(
     if LLM_CALLS_FILE in ((result or {}).get("storage_errors") or {}):
         accounting["usage_complete"] = False
     identity = (result or {}).get("episode_identity") or {}
+    # Prefer the environment service's authoritative native instruction over catalog titles
+    # (e.g., LIBERO-10 catalog strings carry a "KITCHEN SCENE*" prefix the container omits).
     default_instruction = (
-        launch.get("default_instruction")
-        or monitor.get("default_instruction")
-        or (identity.get("metadata") or {}).get("instruction")
+        (identity.get("metadata") or {}).get("instruction")
         or identity.get("task")
+        or monitor.get("default_instruction")
+        or launch.get("default_instruction")
     )
     custom_instruction = bool(
         launch.get("custom_instruction")

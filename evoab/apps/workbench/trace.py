@@ -788,9 +788,9 @@ def build_trace(run_dir: Path) -> dict[str, Any]:
         "live": result is None and not recording_only(run_dir, result),
         "instruction": (result or {}).get("instruction") or monitor.get("instruction"),
         "default_instruction": (
-            monitor.get("default_instruction")
-            or (identity.get("metadata") or {}).get("instruction")
+            (identity.get("metadata") or {}).get("instruction")
             or identity.get("task")
+            or monitor.get("default_instruction")
         ),
         "max_steps": monitor.get("max_episode_steps") or ((result or {}).get("config") or {}).get("max_steps"),
         "control_hz": (identity.get("environment") or {}).get("control_frequency_hz"),

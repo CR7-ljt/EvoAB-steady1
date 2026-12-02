@@ -2,8 +2,11 @@
 "use strict";
 
 (function () {
-  const OBSERVE_TOOLS = new Set(["capture_scene", "view_env_state", "locate", "list_skills", "read_skill"]);
-  const ACT_TOOLS = new Set(["move", "grasp", "release", "hold", "actor_act"]);
+  const OBSERVE_TOOLS = new Set([
+    "capture_scene", "view_env_state", "get_robot_status", "locate",
+    "list_skills", "read_skill", "tool_status",
+  ]);
+  const ACT_TOOLS = new Set(["move", "grasp", "release", "hold", "actor_act", "wait_for_tool", "cancel_tool"]);
 
   function nearestDirectImages(trace, targetStep) {
     const frames = trace.frames || [];
@@ -57,6 +60,15 @@
     }
     if (name === "capture_scene") return "capture_scene · 采集多视角画面与本体状态";
     if (name === "view_env_state") return "view_env_state · 读取环境与关节状态";
+    if (name === "get_robot_status") return "get_robot_status · 读取机械臂实时状态";
+    if (name === "list_skills") return "list_skills · 查看可用操作技能清单";
+    if (name === "read_skill") {
+      const sk = args.name || args.skill || args.id || "";
+      return sk ? `read_skill · 阅读技能「${String(sk).slice(0, 40)}」` : "read_skill · 阅读操作技能";
+    }
+    if (name === "wait_for_tool") return "wait_for_tool · 等待后台机器人动作完成";
+    if (name === "tool_status") return "tool_status · 查询后台动作进度";
+    if (name === "cancel_tool") return "cancel_tool · 取消后台机器人动作";
     if (name === "move") {
       const pos = args.position || args.target_position || args.pos;
       const g = args.gripper != null ? ` · 夹爪 ${args.gripper}` : "";
@@ -719,7 +731,7 @@
       const main = el("div", { class: "tl-main" });
 
       if (it.kind === "verdict") {
-        const vBox = window.StageUI?.buildVerificationBox?.(it.verification);
+        const vBox = window.StageUI?.buildVerificationBox?.(it.verification, run);
         if (vBox) main.append(vBox);
       } else if (it.kind === "post") {
         const lines = String(it.preview || "").split("\n");

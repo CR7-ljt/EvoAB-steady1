@@ -502,8 +502,18 @@
     }
   }
 
-  function buildVerificationBox(v) {
-    if (!v || (v.status !== "completed" && v.status !== "failed")) return null;
+  function buildVerificationBox(v, run = null) {
+    if (!v) return null;
+    if (v.status === "pending") {
+      if (run?.verifying) return null;
+      return el("div", { class: "verdict-box" },
+        el("div", { class: "verdict-box-head" },
+          el("span", { class: "verdict-title" }, ico("shield"), el("span", { text: "VLM 视觉验证未完成" })),
+        ),
+        el("div", { class: "verdict-lesson", text: "验证任务尚未写入结论，运行进程已退出。" }),
+      );
+    }
+    if (v.status !== "completed" && v.status !== "failed") return null;
     if (v.status === "completed" && v.backend === "skipped") return null;
     const labelMap = { success: "判定通过", failure: "判定未完成", insufficient_evidence: "证据不足" };
     const title = v.status === "failed"
@@ -599,7 +609,11 @@
     } else if (run.status === "interrupted") {
       tone = "warn";
       headline = "已中断";
-      verdictTag = "人工停止或中断";
+      verdictTag = vlmVerdict
+        ? (verification?.result === "success" ? "已中断 · VLM 判定通过"
+          : verification?.result === "failure" ? "已中断 · VLM 判定未通过"
+            : "已中断 · VLM 证据不足")
+        : "人工停止或中断";
     } else {
       tone = "warn";
       headline = ending?.stop_reason === "call_limit"
@@ -631,7 +645,7 @@
         ),
         verdictTag ? el("span", { class: "outcome-verdict-tag", text: verdictTag }) : null,
       ),
-      buildVerificationBox(verification),
+      buildVerificationBox(verification, run),
       el("div", { class: "outcome-body" }, ...lines.map((l) => el("p", { text: l }))),
     );
 
