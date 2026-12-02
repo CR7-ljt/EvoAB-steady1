@@ -950,10 +950,12 @@ def _run_post_seal_verification(
                 record = persisted
             else:
                 record = {**record, "verification": failed_payload}
+            updated = RunResult(session_dir, record, exit_code)
             if on_update is not None:
-                on_update(RunResult(session_dir, record, exit_code))
+                on_update(updated)
             if is_interrupt:
                 raise
+            return updated
     try:
         persisted = read_run_records(session_dir).result or {}
         saved = persisted.get("verification")

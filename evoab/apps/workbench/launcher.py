@@ -393,11 +393,10 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: i
     )
     raw_verifier = (request.verifier_model or "").strip()
     env_verifier_model = (env.get("EVOAB_VERIFIER_MODEL") or "").strip()
-    explicit_opt_out = raw_verifier.lower() == "none"
-    opt_out = explicit_opt_out or (not raw_verifier and env_verifier_model.lower() == "none")
-    if explicit_opt_out:
+    opt_out = raw_verifier.lower() == "none" or (not raw_verifier and env_verifier_model.lower() == "none")
+    if opt_out:
+        # Disable automatic/inherited in-process model verification without overriding an operator verifier URL.
         env.pop("EVOAB_VERIFIER_MODEL", None)
-        env.pop("EVOAB_VERIFIER_URL", None)
     auto_verify = (
         not opt_out
         and (target is not None or custom_instruction)

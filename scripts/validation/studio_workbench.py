@@ -120,7 +120,7 @@ class StudioWorkbenchTests(unittest.TestCase):
             self.assertTrue(meta_opt_out["custom_instruction"])
             self.assertIsNone(meta_opt_out["verifier_model"])
             self.assertNotIn("EVOAB_VERIFIER_MODEL", meta_opt_out["env"])
-            self.assertNotIn("EVOAB_VERIFIER_URL", meta_opt_out["env"])
+            self.assertEqual(meta_opt_out["env"].get("EVOAB_VERIFIER_URL"), "http://127.0.0.1:9998")
 
     def test_workbench_cli_launch_accepts_instruction(self):
         parser = wb_cli.build_parser()
@@ -557,6 +557,31 @@ class StudioWorkbenchTests(unittest.TestCase):
             self.assertEqual(len(updates), 1)
             self.assertEqual(updates[0].exit_code, 1)
             self.assertEqual(updates[0].record["verification"]["status"], "failed")
+
+            # 6) Failed in-process verification whose append_verification raises OSError keeps failed fallback (not pending).
+            fail_dir = root / "libero_1796000105_eeee5555"
+            fail_dir.mkdir(parents=True)
+            req_id2 = uuid4()
+            (fail_dir / "trajectory.jsonl").write_text("\n".join(json.dumps(e) for e in [
+                {"type": "run_summary", "event_seq": 1, "summary": {
+                    "integration": "libero",
+                    "verification": {"request_id": str(req_id2), "status": "pending", "preset": "judge"},
+                }},
+                {"type": "SessionClosed", "event_seq": 2, "task_success": None, "accepted": True},
+            ]) + "\n", encoding="utf-8")
+            job2 = VerificationJob.for_session(fail_dir, req_id2)
+            initial2 = RunResult(fail_dir, {"verification": {"request_id": str(req_id2), "status": "pending"}}, 0)
+            with (
+                patch("evoab.servers.verifier.server.process_job", side_effect=RuntimeError("boom")),
+                patch("evoab.records.artifacts.trajectory.append_verification", side_effect=OSError("disk full")),
+            ):
+                res2 = _run_post_seal_verification(
+                    initial2,
+                    job2,
+                    SimpleNamespace(verifier_url=None, verifier_model="judge", verifier_timeout_s=30),
+                )
+            self.assertEqual(res2.exit_code, 1)
+            self.assertEqual(res2.record["verification"]["status"], "failed")
 
     def test_studio_serves_v2_shell_and_static_assets(self):
         from fastapi.testclient import TestClient
