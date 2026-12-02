@@ -65,15 +65,20 @@
         <div class="insp-title-wrap" id="inspectorTitleWrap"></div>
         <div class="insp-controls">
           <span id="inspectorStopWrap"></span>
-          <button class="icon-btn" id="btnFilterKey" type="button" title="只看关键步骤" aria-label="只看关键步骤"></button>
-          <div class="seg-pill" role="tablist" aria-label="执行视图切换">
-            <button class="seg-btn active" id="tabSteps" type="button" role="tab" aria-selected="true">步骤</button>
-            <button class="seg-btn" id="tabDetails" type="button" role="tab" aria-selected="false">详情</button>
-          </div>
+          <button class="insp-chip" id="btnFilterKey" type="button" aria-pressed="false" title="只看关键步骤">
+            <span class="chip-ico" aria-hidden="true"></span><span>只看关键</span>
+          </button>
+          <button class="insp-chip" id="btnToggleDetails" type="button" aria-expanded="false" title="展开或折叠运行详情">
+            <span>详情</span><span class="chip-chev" aria-hidden="true"></span>
+          </button>
         </div>
       </div>
       <div class="insp-status" id="inspectorStatus"></div>
-      <div class="insp-body" id="inspectorBody"></div>
+      <div class="insp-details" id="inspectorDetails" hidden></div>
+      <div class="insp-body-wrap">
+        <div class="insp-body" id="inspectorBody"></div>
+        <button class="insp-to-latest" id="btnToLatest" type="button" hidden title="回到底部最新步骤" aria-label="回到底部最新步骤"></button>
+      </div>
     </aside>
   </div>
 
