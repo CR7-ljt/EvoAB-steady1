@@ -90,7 +90,13 @@ class StudioWorkbenchTests(unittest.TestCase):
                         model="demo-preset", instruction="Move the black bowl 8 cm right of the plate",
                         verifier_model="none",
                     )
-                    launcher.launch(req_opt_out, task, root)
+                    # validate() must accept verifier_model="none" as an opt-out sentinel.
+                    launcher.validate(req_opt_out)
+                    with patch.dict(os.environ, {
+                        "EVOAB_VERIFIER_MODEL": "judge-preset",
+                        "EVOAB_VERIFIER_URL": "http://127.0.0.1:9998",
+                    }):
+                        launcher.launch(req_opt_out, task, root)
 
             cmd_custom, meta_custom = captured[0]
             self.assertIn("--instruction", cmd_custom)
@@ -113,6 +119,8 @@ class StudioWorkbenchTests(unittest.TestCase):
             self.assertNotIn("--verifier-model", cmd_opt_out)
             self.assertTrue(meta_opt_out["custom_instruction"])
             self.assertIsNone(meta_opt_out["verifier_model"])
+            self.assertNotIn("EVOAB_VERIFIER_MODEL", meta_opt_out["env"])
+            self.assertNotIn("EVOAB_VERIFIER_URL", meta_opt_out["env"])
 
     def test_workbench_cli_launch_accepts_instruction(self):
         parser = wb_cli.build_parser()
@@ -517,6 +525,38 @@ class StudioWorkbenchTests(unittest.TestCase):
                 [],
             )
             self.assertTrue(any("Placed bowl cleanly" in line and "成功" in line for line in ending["chain"]))
+
+            # 5) Interrupted in-process verification updates session result to failed/exit_code=1 before re-raising.
+            from uuid import uuid4
+            from evoab.servers.verifier.contracts import VerificationJob
+            from evoab.session import RunResult, _run_post_seal_verification
+
+            intr_dir = root / "libero_1796000104_dddd4444"
+            intr_dir.mkdir(parents=True)
+            req_id = uuid4()
+            (intr_dir / "trajectory.jsonl").write_text("\n".join(json.dumps(e) for e in [
+                {"type": "run_summary", "event_seq": 1, "summary": {
+                    "integration": "libero",
+                    "verification": {"request_id": str(req_id), "status": "pending", "preset": "judge"},
+                }},
+                {"type": "SessionClosed", "event_seq": 2, "task_success": None, "accepted": True},
+            ]) + "\n", encoding="utf-8")
+            job = VerificationJob.for_session(intr_dir, req_id)
+            initial = RunResult(intr_dir, {"verification": {"request_id": str(req_id), "status": "pending"}}, 0)
+            updates: list[RunResult] = []
+            with (
+                patch("evoab.servers.verifier.server.process_job", side_effect=KeyboardInterrupt()),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                _run_post_seal_verification(
+                    initial,
+                    job,
+                    SimpleNamespace(verifier_url=None, verifier_model="judge", verifier_timeout_s=30),
+                    on_update=updates.append,
+                )
+            self.assertEqual(len(updates), 1)
+            self.assertEqual(updates[0].exit_code, 1)
+            self.assertEqual(updates[0].record["verification"]["status"], "failed")
 
     def test_studio_serves_v2_shell_and_static_assets(self):
         from fastapi.testclient import TestClient

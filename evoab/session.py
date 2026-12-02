@@ -650,7 +650,12 @@ class Session:
             for resource in (assembly.experience_lock, self._agent, assembly.integration_session, assembly.obs_proxy, assembly.telemetry):
                 close_resource(resource)
         if pending_job is not None and self.result is not None:
-            self.result = _run_post_seal_verification(self.result, pending_job, self._args)
+            self.result = _run_post_seal_verification(
+                self.result,
+                pending_job,
+                self._args,
+                on_update=lambda updated: setattr(self, "result", updated),
+            )
         return self.result
 
     def close(self) -> None:
@@ -892,7 +897,13 @@ def _finalize_run(
     return RunResult(assembly.session_dir, record, exit_code), pending_job
 
 
-def _run_post_seal_verification(run_result: RunResult, job, args) -> RunResult:
+def _run_post_seal_verification(
+    run_result: RunResult,
+    job,
+    args,
+    *,
+    on_update: Callable[[RunResult], None] | None = None,
+) -> RunResult:
     """Run external or in-process verification after episode/container resources are released."""
     session_dir = run_result.session_dir
     record = run_result.record
@@ -915,23 +926,34 @@ def _run_post_seal_verification(run_result: RunResult, job, args) -> RunResult:
             is_interrupt = not isinstance(error, Exception)
             reason = "Verification interrupted before completion" if is_interrupt else f"Verification failed: {error}"
             logger.error("In-process verification failed for %s: %s", job.request_id, error)
+            failed_payload = {
+                "request_id": str(job.request_id),
+                "status": "failed",
+                "backend": "vlm",
+                "preset": verifier_model,
+                "result": "insufficient_evidence",
+                "evidence": [],
+                "failure_reason": reason,
+                "lesson": "",
+            }
             try:
                 from evoab.records.artifacts.trajectory import append_verification
-                append_verification(job.trajectory_path, {
-                    "request_id": str(job.request_id),
-                    "status": "failed",
-                    "backend": "vlm",
-                    "preset": verifier_model,
-                    "result": "insufficient_evidence",
-                    "evidence": [],
-                    "failure_reason": reason,
-                    "lesson": "",
-                })
+                append_verification(job.trajectory_path, failed_payload)
             except (OSError, ValueError) as persist_error:
                 logger.error("Could not persist failed verification status for %s: %s", job.request_id, persist_error)
+            exit_code = exit_code or 1
+            try:
+                persisted = read_run_records(session_dir).result
+            except (OSError, ValueError):
+                persisted = None
+            if isinstance(persisted, dict) and (persisted.get("verification") or {}).get("status") == "failed":
+                record = persisted
+            else:
+                record = {**record, "verification": failed_payload}
+            if on_update is not None:
+                on_update(RunResult(session_dir, record, exit_code))
             if is_interrupt:
                 raise
-            exit_code = exit_code or 1
     try:
         persisted = read_run_records(session_dir).result or {}
         saved = persisted.get("verification")
@@ -943,7 +965,10 @@ def _run_post_seal_verification(run_result: RunResult, job, args) -> RunResult:
     except (OSError, ValueError) as error:
         logger.error("Incomplete persisted verification: %s", error)
         exit_code = exit_code or 1
-    return RunResult(session_dir, record, exit_code)
+    updated = RunResult(session_dir, record, exit_code)
+    if on_update is not None:
+        on_update(updated)
+    return updated
 
 
 def _result_exit_code(*, outcome, task_success, agent_result, error_msg) -> int:

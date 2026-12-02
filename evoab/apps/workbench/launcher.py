@@ -294,7 +294,7 @@ def validate(request: LaunchRequest) -> dict:
     if request.team and recipe.entry.brain.model_preset not in (None, request.model):
         raise ValueError("The entry Agent preset must match the launch model")
     presets = {request.model}
-    if request.verifier_model:
+    if request.verifier_model and request.verifier_model.strip().lower() != "none":
         presets.add(request.verifier_model.strip())
     if request.team:
         presets.update(role.brain.model_preset for role in recipe.roles.values() if role.brain.model_preset)
@@ -393,7 +393,11 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: i
     )
     raw_verifier = (request.verifier_model or "").strip()
     env_verifier_model = (env.get("EVOAB_VERIFIER_MODEL") or "").strip()
-    opt_out = raw_verifier.lower() == "none" or (not raw_verifier and env_verifier_model.lower() == "none")
+    explicit_opt_out = raw_verifier.lower() == "none"
+    opt_out = explicit_opt_out or (not raw_verifier and env_verifier_model.lower() == "none")
+    if explicit_opt_out:
+        env.pop("EVOAB_VERIFIER_MODEL", None)
+        env.pop("EVOAB_VERIFIER_URL", None)
     auto_verify = (
         not opt_out
         and (target is not None or custom_instruction)
