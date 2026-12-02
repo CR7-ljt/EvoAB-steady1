@@ -97,6 +97,11 @@
     } else if (!run.id && run.launch_id) {
       loadLaunchLogText(run);
     } else {
+      const stalePendingVerif = Stage.trace?.ending?.verification?.status === "pending"
+        && run.verification && run.verification.status !== "pending";
+      if (stalePendingVerif) {
+        loadTraceForRun(run);
+      }
       loadVideosForRun(run);
       renderHeaderAndInspector();
     }
@@ -571,7 +576,11 @@
 
   function buildOutcomeCard(run, tr) {
     const ending = tr?.ending;
-    const verification = ending?.verification || run.verification || null;
+    const traceVerif = ending?.verification || null;
+    const runVerif = run.verification || null;
+    const verification = (traceVerif?.status === "pending" && runVerif && runVerif.status !== "pending")
+      ? runVerif
+      : (traceVerif || runVerif);
     const vlmVerdict = run.verdict_source === "vlm"
       || (verification?.status === "completed" && verification?.backend === "vlm" && run.task_success == null);
     let tone = "neutral";

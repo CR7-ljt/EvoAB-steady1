@@ -640,15 +640,18 @@ class Session:
             close_resource(self._subscriptions)
             return None
         assembly = self._assembly
+        pending_job = None
         try:
-            self.result = _finalize_run(
+            self.result, pending_job = _finalize_run(
                 assembly, self._subscriptions, self._args, self._agent_result, error, self._started,
                 ready_at=self._ready_at, agent_started_at=self._agent_started_at, bus=self.events,
             )
-            return self.result
         finally:
             for resource in (assembly.experience_lock, self._agent, assembly.integration_session, assembly.obs_proxy, assembly.telemetry):
                 close_resource(resource)
+        if pending_job is not None and self.result is not None:
+            self.result = _run_post_seal_verification(self.result, pending_job, self._args)
+        return self.result
 
     def close(self) -> None:
         self.finish()
@@ -736,7 +739,7 @@ def _finalize_run(
     ready_at: float | None = None,
     agent_started_at: float | None = None,
     bus,
-) -> RunResult:
+) -> tuple[RunResult, Any]:
     """Drain physical work, seal the episode, then publish its result."""
     finalize_started_at = time.time()
     lifecycle_outcome: EpisodeOutcome | None = (
@@ -883,50 +886,64 @@ def _finalize_run(
         agent_result=result,
         error_msg=error_msg,
     )
-    if job is not None and not finally_error:
-        if verifier_url:
-            from evoab.servers.verifier.client import submit_verification
-            try:
-                submit_verification(verifier_url, job, args.verifier_timeout_s)
-            except Exception as error:
-                # A lost ACK leaves the worker free to finish its append.
-                logger.error("Verification completion unconfirmed for %s: %s", job.request_id, error)
-                exit_code = exit_code or 1
-        elif verifier_model:
-            from evoab.servers.verifier.server import process_job
-            try:
-                process_job(job, assembly.session_dir.parent.resolve(), model_preset=verifier_model)
-            except Exception as error:  # noqa: BLE001 - record failed verdict without losing sealed run artifacts.
-                logger.error("In-process verification failed for %s: %s", job.request_id, error)
-                try:
-                    from evoab.records.artifacts.trajectory import append_verification
-                    append_verification(job.trajectory_path, {
-                        "request_id": str(job.request_id),
-                        "status": "failed",
-                        "backend": "vlm",
-                        "preset": verifier_model,
-                        "result": "insufficient_evidence",
-                        "evidence": [],
-                        "failure_reason": f"Verification failed: {error}",
-                        "lesson": "",
-                    })
-                except (OSError, ValueError) as persist_error:
-                    logger.error("Could not persist failed verification status for %s: %s", job.request_id, persist_error)
-                exit_code = exit_code or 1
-        try:
-            persisted = read_run_records(assembly.session_dir).result or {}
-            saved = persisted.get("verification")
-            if not isinstance(saved, dict) or saved.get("request_id") != str(job.request_id):
-                raise ValueError("No matching verification request in the trajectory")
-            record = persisted
-            if saved.get("status") != "completed":
-                raise ValueError("No matching completed verification in the trajectory")
-        except (OSError, ValueError) as error:
-            logger.error("Incomplete persisted verification: %s", error)
-            exit_code = exit_code or 1
+    pending_job = job if (job is not None and not finally_error) else None
     if (finally_error or (verify_requested and job is None)) and not exit_code:
         exit_code = 1
-    return RunResult(assembly.session_dir, record, exit_code)
+    return RunResult(assembly.session_dir, record, exit_code), pending_job
+
+
+def _run_post_seal_verification(run_result: RunResult, job, args) -> RunResult:
+    """Run external or in-process verification after episode/container resources are released."""
+    session_dir = run_result.session_dir
+    record = run_result.record
+    exit_code = run_result.exit_code
+    verifier_url = getattr(args, "verifier_url", None)
+    verifier_model = getattr(args, "verifier_model", None)
+    if verifier_url:
+        from evoab.servers.verifier.client import submit_verification
+        try:
+            submit_verification(verifier_url, job, args.verifier_timeout_s)
+        except Exception as error:
+            # A lost ACK leaves the worker free to finish its append.
+            logger.error("Verification completion unconfirmed for %s: %s", job.request_id, error)
+            exit_code = exit_code or 1
+    elif verifier_model:
+        from evoab.servers.verifier.server import process_job
+        try:
+            process_job(job, session_dir.parent.resolve(), model_preset=verifier_model)
+        except BaseException as error:  # noqa: BLE001 - persist failed status even on interrupt so runs never stick pending.
+            is_interrupt = not isinstance(error, Exception)
+            reason = "Verification interrupted before completion" if is_interrupt else f"Verification failed: {error}"
+            logger.error("In-process verification failed for %s: %s", job.request_id, error)
+            try:
+                from evoab.records.artifacts.trajectory import append_verification
+                append_verification(job.trajectory_path, {
+                    "request_id": str(job.request_id),
+                    "status": "failed",
+                    "backend": "vlm",
+                    "preset": verifier_model,
+                    "result": "insufficient_evidence",
+                    "evidence": [],
+                    "failure_reason": reason,
+                    "lesson": "",
+                })
+            except (OSError, ValueError) as persist_error:
+                logger.error("Could not persist failed verification status for %s: %s", job.request_id, persist_error)
+            if is_interrupt:
+                raise
+            exit_code = exit_code or 1
+    try:
+        persisted = read_run_records(session_dir).result or {}
+        saved = persisted.get("verification")
+        if not isinstance(saved, dict) or saved.get("request_id") != str(job.request_id):
+            raise ValueError("No matching verification request in the trajectory")
+        record = persisted
+        if saved.get("status") != "completed":
+            raise ValueError("No matching completed verification in the trajectory")
+    except (OSError, ValueError) as error:
+        logger.error("Incomplete persisted verification: %s", error)
+        exit_code = exit_code or 1
+    return RunResult(session_dir, record, exit_code)
 
 
 def _result_exit_code(*, outcome, task_success, agent_result, error_msg) -> int:

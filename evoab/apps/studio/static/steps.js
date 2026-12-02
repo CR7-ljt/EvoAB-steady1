@@ -743,6 +743,7 @@
             long ? el("button", {
               class: "tl-right",
               type: "button",
+              "aria-expanded": String(isOpen),
               onclick: () => {
                 if (isOpen) uiState.expanded.delete(it.id); else uiState.expanded.add(it.id);
                 onSelectItem(it, false);
@@ -783,6 +784,7 @@
           main.append(el("button", {
             class: "tl-row-btn",
             type: "button",
+            "aria-expanded": String(isOpen),
             onclick: () => {
               if (isOpen) uiState.expanded.delete(it.id); else uiState.expanded.add(it.id);
               onSelectItem(it, true);

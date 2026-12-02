@@ -151,7 +151,7 @@ evoab run --benchmark calvin --task open_drawer --recipe tools --model my-model 
 | `--env-gpu` | Which GPU the environment's container uses |
 | `--sam3-url`, `--action-model-url`, `--action-model-checkpoint-sha256` | Where perception and policy services run, and which checkpoint |
 | `--model`, `--reasoning-effort` | Which model preset, and its effort |
-| `--verifier-model`, `--verifier-url` | Run post-episode VLM visual verification in-process with a model preset, or submit to a shared verifier service |
+| `--verifier-model`, `--verifier-url` | Run post-episode VLM visual verification in-process with a model preset (`none` disables automatic verification), or submit to a shared verifier service |
 | `--episode-timeout-s`, `--output-dir`, `--experience-dir`, `--monitor` | Wall-clock budget, outputs, live console |
 | `--debug` | Verbose logs and raw model requests in the run record; never changes what the agent sees or does |
 | `--validate-config`, `--print-config` | Check or print the resolved configuration offline |

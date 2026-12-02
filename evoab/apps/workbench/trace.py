@@ -1013,7 +1013,15 @@ def _ending(run_dir: Path, result: dict[str, Any] | None, native: dict, rounds: 
     elif budget and steps is not None and steps >= budget:
         chain.append(f"环境步数用尽：{steps} / {budget} 步。")
     if finish_call:
-        args = finish_call.get("arguments")
+        actual_finish = (
+            finish_call
+            if finish_call.get("name") == "finish"
+            else next(
+                (n for n in reversed(finish_call.get("nested") or []) if n.get("name") == "finish"),
+                finish_call,
+            )
+        )
+        args = actual_finish.get("arguments")
         if isinstance(args, dict):
             st = args.get("status")
             st_cn = {"success": "成功", "failure": "未完成", "impossible": "无法完成"}.get(str(st or ""), str(st) if st else None)

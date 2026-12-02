@@ -391,8 +391,16 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: i
     custom_instruction = bool(
         not target and request.instruction and request.instruction != (task.get("instruction") or "").strip()
     )
-    auto_verify = (target is not None or custom_instruction) and not env.get("EVOAB_VERIFIER_URL") and not env.get("EVOAB_VERIFIER_MODEL")
-    verifier_model = (request.verifier_model or "").strip() or (request.model if auto_verify else None)
+    raw_verifier = (request.verifier_model or "").strip()
+    env_verifier_model = (env.get("EVOAB_VERIFIER_MODEL") or "").strip()
+    opt_out = raw_verifier.lower() == "none" or (not raw_verifier and env_verifier_model.lower() == "none")
+    auto_verify = (
+        not opt_out
+        and (target is not None or custom_instruction)
+        and not env.get("EVOAB_VERIFIER_URL")
+        and not env_verifier_model
+    )
+    verifier_model = None if opt_out else (raw_verifier or (request.model if auto_verify else None))
     effective_request = replace(
         request if (target or custom_instruction) else replace(request, instruction=None),
         verifier_model=verifier_model,

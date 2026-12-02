@@ -91,7 +91,8 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
 
     if getattr(args, "command", None) == "run":
         args.verifier_url = getattr(args, "verifier_url", None) or runtime_env("VERIFIER_URL")
-        args.verifier_model = getattr(args, "verifier_model", None) or runtime_env("VERIFIER_MODEL")
+        raw_verifier_model = (getattr(args, "verifier_model", None) or runtime_env("VERIFIER_MODEL") or "").strip()
+        args.verifier_model = None if (not raw_verifier_model or raw_verifier_model.lower() == "none") else raw_verifier_model
         if args.verifier_url and args.verifier_model:
             raise ValueError("--verifier-url and --verifier-model are mutually exclusive")
         timeout = getattr(args, "verifier_timeout_s", 30)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -74,7 +75,8 @@ class StudioWorkbenchTests(unittest.TestCase):
 
             # Verify launch() passes --instruction for custom instructions and omits it for default.
             captured = []
-            with TemporaryDirectory() as tmp:
+            clean_env = {k: v for k, v in os.environ.items() if k not in ("EVOAB_VERIFIER_URL", "EVOAB_VERIFIER_MODEL")}
+            with TemporaryDirectory() as tmp, patch.dict(os.environ, clean_env, clear=True):
                 root = Path(tmp)
                 with patch.object(launcher.jobs, "start", side_effect=lambda cmd, rec, **kw: captured.append((cmd, kw)) or 1):
                     launcher.launch(req_custom, task, root)
@@ -83,6 +85,12 @@ class StudioWorkbenchTests(unittest.TestCase):
                         model="demo-preset", instruction=task["instruction"],
                     )
                     launcher.launch(req_default, task, root)
+                    req_opt_out = launcher.LaunchRequest(
+                        integration="libero", profile="default", task=task["task"],
+                        model="demo-preset", instruction="Move the black bowl 8 cm right of the plate",
+                        verifier_model="none",
+                    )
+                    launcher.launch(req_opt_out, task, root)
 
             cmd_custom, meta_custom = captured[0]
             self.assertIn("--instruction", cmd_custom)
@@ -99,6 +107,12 @@ class StudioWorkbenchTests(unittest.TestCase):
             self.assertNotIn("--verifier-model", cmd_default)
             self.assertFalse(meta_default["custom_instruction"])
             self.assertIsNone(meta_default["verifier_model"])
+
+            cmd_opt_out, meta_opt_out = captured[2]
+            self.assertIn("--instruction", cmd_opt_out)
+            self.assertNotIn("--verifier-model", cmd_opt_out)
+            self.assertTrue(meta_opt_out["custom_instruction"])
+            self.assertIsNone(meta_opt_out["verifier_model"])
 
     def test_workbench_cli_launch_accepts_instruction(self):
         parser = wb_cli.build_parser()
@@ -486,6 +500,23 @@ class StudioWorkbenchTests(unittest.TestCase):
                 tr_l10["default_instruction"],
                 "put the yellow and white mug in the microwave and close it",
             )
+
+            # 4) Nested finish inside run_program formats the inner finish status/summary instead of script args.
+            ending = trace._ending(
+                l10_dir,
+                {"task_success": True},
+                {"native_steps": 4},
+                [{"index": 0, "calls": [], "complete": True}],
+                [{
+                    "round": 0,
+                    "name": "run_program",
+                    "arguments": {"script": "finish(status='success', summary='Done')"},
+                    "nested": [{"name": "finish", "arguments": {"status": "success", "summary": "Placed bowl cleanly"}}],
+                }],
+                220,
+                [],
+            )
+            self.assertTrue(any("Placed bowl cleanly" in line and "成功" in line for line in ending["chain"]))
 
     def test_studio_serves_v2_shell_and_static_assets(self):
         from fastapi.testclient import TestClient
