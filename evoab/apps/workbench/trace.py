@@ -1013,7 +1013,20 @@ def _ending(run_dir: Path, result: dict[str, Any] | None, native: dict, rounds: 
     elif budget and steps is not None and steps >= budget:
         chain.append(f"环境步数用尽：{steps} / {budget} 步。")
     if finish_call:
-        chain.append(f"模型在第 {finish_call['round'] + 1} 轮调用了 finish（{json.dumps(finish_call['arguments'], ensure_ascii=False)[:200]}）。")
+        args = finish_call.get("arguments")
+        if isinstance(args, dict):
+            st = args.get("status")
+            st_cn = {"success": "成功", "failure": "未完成", "impossible": "无法完成"}.get(str(st or ""), str(st) if st else None)
+            summary_txt = str(args.get("summary") or args.get("message") or "").strip()
+            head = f"模型在第 {finish_call['round'] + 1} 轮调用了 finish"
+            if summary_txt:
+                if len(summary_txt) > 220:
+                    summary_txt = summary_txt[:219] + "…"
+                chain.append(f"{head}（{st_cn}）：{summary_txt}" if st_cn else f"{head}：{summary_txt}")
+            else:
+                chain.append(f"{head}（{st_cn or '已结束'}）。")
+        else:
+            chain.append(f"模型在第 {finish_call['round'] + 1} 轮调用了 finish（{str(args)[:200]}）。")
     elif last and not last_calls and last["complete"] and not result.get("error"):
         chain.append(f"第 {last['index'] + 1} 轮模型只回复了文字、没有调用任何工具，会话结束，未调用 finish。")
     category = result.get("failure_category")

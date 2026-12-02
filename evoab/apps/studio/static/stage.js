@@ -506,7 +506,7 @@
     if (!v) return null;
     if (v.status === "pending") {
       if (run?.verifying) return null;
-      return el("div", { class: "verdict-box" },
+      return el("div", { class: "verdict-box warn" },
         el("div", { class: "verdict-box-head" },
           el("span", { class: "verdict-title" }, ico("shield"), el("span", { text: "VLM 视觉验证未完成" })),
         ),
@@ -519,13 +519,16 @@
     const title = v.status === "failed"
       ? "VLM 视觉验证失败"
       : `VLM 视觉验证 · ${labelMap[v.result] || v.result || "已完成"}`;
+    const boxTone = v.status === "failed" || v.result === "failure"
+      ? "bad"
+      : (v.result === "success" ? "ok" : "warn");
     const meta = [
       v.model || v.preset || null,
       v.images_reviewed ? `审阅 ${v.images_reviewed} 图` : null,
       v.latency_s != null ? `${Number(v.latency_s).toFixed(1)}s` : null,
     ].filter(Boolean).join(" · ");
 
-    const box = el("div", { class: "verdict-box" },
+    const box = el("div", { class: `verdict-box ${boxTone}` },
       el("div", { class: "verdict-box-head" },
         el("span", { class: "verdict-title" }, ico("shield"), el("span", { text: title })),
         meta ? el("span", { class: "verdict-meta", text: meta }) : null,
@@ -548,14 +551,18 @@
           const text = isCam
             ? `证据帧 · 步 ${ev.native_step}`
             : (ev.tool_name ? `${ev.tool_name} #${ev.event_seq}` : `事件 #${ev.event_seq}`);
-          return el("button", {
-            class: "evidence-chip",
-            type: "button",
-            title: isCam ? `点击跳转左侧多视角视窗至步 ${ev.native_step}` : `轨迹事件 #${ev.event_seq}`,
-            onclick: () => {
-              if (isCam) jumpToStep(ev.native_step, ev.event_seq);
-            },
-          }, ico(isCam ? "eye" : "bolt"), el("span", { text }));
+          if (isCam) {
+            return el("button", {
+              class: "evidence-chip is-frame",
+              type: "button",
+              title: `点击跳转左侧多视角视窗至步 ${ev.native_step}`,
+              onclick: () => jumpToStep(ev.native_step, ev.event_seq),
+            }, ico("eye"), el("span", { text }));
+          }
+          return el("span", {
+            class: "evidence-chip is-static",
+            title: `引用的轨迹事件 #${ev.event_seq}`,
+          }, ico("bolt"), el("span", { text }));
         }),
       ));
     }

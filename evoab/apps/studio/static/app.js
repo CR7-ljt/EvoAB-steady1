@@ -461,10 +461,11 @@ function renderSidebar() {
     put(list, el("div", { class: "sb-empty", text: S.runs.length ? "没有匹配的运行记录" : "还没有运行记录\n点上方「+ 新运行」启动" }));
   } else {
     const nodes = [];
+    const activeRun = S.route.page === "run" ? (findRun(S.route.arg) || Stage.run) : null;
     for (const [label, items] of groups) {
       nodes.push(el("div", { class: "sb-group-label", text: label }));
       for (const r of items) {
-        const isAct = S.route.page === "run" && Stage.run && (Stage.run.key === r.key || (r.launch_id && Stage.run.launch_id === r.launch_id));
+        const isAct = Boolean(activeRun && (activeRun.key === r.key || (r.launch_id && activeRun.launch_id === r.launch_id)));
         const sub = [
           runTarget(r),
           r.method_id || "—",
@@ -756,7 +757,7 @@ async function renderNewRun() {
 
   // Subtle footer row (advanced options & quick shortcuts)
   const foot = el("div", { class: "new-run-foot" },
-    el("span", { text: "Benchmark 仅提供物理场景，指令完全由你决定；启动后进入大视窗 + 完整记录视图。" }),
+    el("span", { text: "Benchmark 仅提供物理场景，指令完全由你决定；自定义指令结束后将自动触发 VLM 视觉判分。" }),
     el("div", { class: "new-run-foot-links" },
       el("button", {
         class: "text-link", type: "button",
