@@ -22,8 +22,7 @@ from evoab.embody.r1_lite.interface import (
     ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, RGB_CAMERAS, arm_joints, rejected_ik_step, robot_description,
     same_pose, select_cameras, validate_path_start, validate_pose_commands, within_pose_step,
 )
-from evoab.embody.r1_lite.kinematics import IKGuards, KinematicArm, KinematicsConfig, PosePathIK
-from evoab.embody.r1_lite.self_collision import make_r1_collision, r1_capsule_links
+from evoab.embody.r1_lite.kinematics import IKGuards, KinematicArm, KinematicsConfig, PosePathIK, load_stock_kinematics
 from evoab.envs.simulation import serve_episode, server_parser, source_root
 
 GALAXEA_REVISION = "abe7f5161eeaa150e6eaffdf443af5df7f23f356"
@@ -34,6 +33,8 @@ CAMERA_WIDTH, CAMERA_HEIGHT = 1280, 720
 SUBSTEPS = 50
 TABLE_HEIGHT = 0.79
 HALF_BLOCK = 0.023
+TABLETOP_GRASP_OFFSET_X = 0.0
+KINEMATICS_GRASP_OFFSET_X = 0.056
 FINGER_TRAVEL = np.array([0.05, -0.05])
 HOME = {
     "left": (0.0, 1.0, -1.4, 0.0, 0.4, 0.0),
@@ -95,7 +96,7 @@ def build_model(asset_dir: Path, seed: int, *, tabletop: bool) -> mujoco.MjModel
             ET.SubElement(bodies[f"{side}_D405_link"], "camera", name=f"{side}_wrist", quat="0 1 0 0", fovy="58")
         fingers = finger_joints(side)
         ET.SubElement(bodies[f"{side}_gripper_link"], "site", name=f"{side}_grasp",
-                      pos="0 0 0" if tabletop else "0.056 0 0", size="0.004", rgba="0 0 0 0")
+                      pos=f"{TABLETOP_GRASP_OFFSET_X if tabletop else KINEMATICS_GRASP_OFFSET_X} 0 0", size="0.004", rgba="0 0 0 0")
         for i in (1, 2):
             finger = bodies[f"{side}_gripper_finger_link{i}"]
             for geom in finger.findall("geom"):
@@ -145,7 +146,6 @@ class Arm:
 
 class R1Lite:
     tabletop = True
-    capsule_preflight = False
     image_size = (CAMERA_HEIGHT, CAMERA_WIDTH)
 
     def __init__(self, asset_dir: Path, episode_id: str, seed: int, max_steps: int, *, guards: IKGuards | None = None):
@@ -156,15 +156,7 @@ class R1Lite:
         self.arms = {side: Arm.from_model(self.model, side) for side in ARMS}
         mujoco.mj_kinematics(self.model, self.data)
         chains = {side: arm.chain_at_reference(self.model, self.data) for side, arm in self.arms.items()}
-        capsule_guards = {}
-        if self.capsule_preflight:
-            for side, chain in chains.items():
-                frames = {}
-                for name in r1_capsule_links(side):
-                    body = self.data.body(name)
-                    frames[name] = (body.xpos, body.xmat.reshape(3, 3))
-                capsule_guards[side] = make_r1_collision(side, chain.offsets[:-1], chain.axes, frames)
-        self.ik = PosePathIK(self.model.qpos0, chains, guards, capsule_guards=capsule_guards)
+        self.ik = PosePathIK(self.model.qpos0, chains, guards)
         self.episode_id = episode_id
         self.seed = seed
         self.max_steps = max_steps
@@ -308,14 +300,18 @@ class R1Lite:
 class R1LiteWithPoseCheck(R1Lite):
     """Expose the read-only kinematic and capsule path check."""
 
-    capsule_preflight = True
+    def __init__(self, asset_dir: Path, episode_id: str, seed: int, max_steps: int, *, guards: IKGuards | None = None):
+        super().__init__(asset_dir, episode_id, seed, max_steps, guards=guards)
+        self.preflight = load_stock_kinematics(
+            asset_dir / "robot.urdf", guards=guards,
+            grasp_offset_x=TABLETOP_GRASP_OFFSET_X if self.tabletop else KINEMATICS_GRASP_OFFSET_X,
+        )
 
     def check_pose_path(self, request: PosePathCheckRequest) -> PosePathFailure | None:
         measured = self.read_state()
         validate_path_start(request.start.state, measured)
-        seed = self.ik.seed_from_joints({side: arm.joints for side, arm in measured.arms.items()})
-        start_poses = {side: arm.control_pose for side, arm in measured.arms.items()}
-        return self.ik.check_path(request.waypoints, seed, start_poses)
+        joints = {side: arm.joints for side, arm in measured.arms.items()}
+        return self.preflight.check_joint_pose_path(joints, request.waypoints)
 
 
 class KinematicsEpisode(R1LiteWithPoseCheck):

@@ -247,6 +247,11 @@ For offline callers, use
 `evoab.embody.feasibility.check_pose_path(model, joints, waypoints)` with a
 configured `OpenArmKinematics(side)` or the R1 Lite model returned by
 `load_hardware_kinematics(...)` from their respective kinematics modules.
+For the fixed-base R1 Lite simulation profile, use
+`load_stock_kinematics` with the pinned stock URDF and the configured grasp
+offset. The MuJoCo preflight uses this loader as well. It reads measured
+joints from the episode and takes its kinematic chain and capsule frames
+from the same URDF as offline callers.
 Supply joint angles in radians in the configured joint order and complete
 waypoints keyed by arm. Targets are expressed in the model's base frame
 (`arm_origin` for OpenArm, configured URDF base link for R1 Lite), with metre

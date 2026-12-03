@@ -258,7 +258,30 @@ def load_hardware_kinematics(
     *, capsule_self_collision: bool = False,
 ) -> PosePathIK:
     """Read the rigid mounts, revolute axes and SDK tip frames from an expanded URDF."""
+    return _load_urdf_kinematics(
+        ET.parse(urdf).getroot(), base_link, tip_links, joint_names, guards,
+        capsule_self_collision=capsule_self_collision,
+    )
+
+
+def load_stock_kinematics(urdf: Path, *, grasp_offset_x: float, guards: IKGuards | None = None) -> PosePathIK:
+    """Load the fixed-base stock arm profile from the pinned robot URDF."""
     robot = ET.parse(urdf).getroot()
+    for joint in robot.findall("joint"):
+        if joint.attrib["name"] in {"torso_joint1", "torso_joint2", "torso_joint3"}:
+            joint.set("type", "fixed")
+    return _load_urdf_kinematics(
+        robot, "base_link", {side: f"{side}_gripper_link" for side in ARMS},
+        {side: arm_joints(side) for side in ARMS}, guards,
+        capsule_self_collision=True, grasp_offset_x=grasp_offset_x,
+    )
+
+
+def _load_urdf_kinematics(
+    robot: ET.Element, base_link: str, tip_links: dict[str, str],
+    joint_names: dict[str, list[str]], guards: IKGuards | None,
+    *, capsule_self_collision: bool, grasp_offset_x: float = 0.0,
+) -> PosePathIK:
     links = {link.attrib["name"] for link in robot.findall("link")}
     if base_link not in links or not set(tip_links.values()) <= links:
         raise ValueError("The kinematics URDF must define the configured base and tip links")
@@ -306,7 +329,10 @@ def load_hardware_kinematics(
             axes.append(_rotation_matrix(orientation) @ (axis / length))
             limits.append((lower, upper))
         qpos = np.arange(offset, offset + len(active))
-        arms[side] = KinematicArm.from_reference(qpos, limits, anchors, axes, position, orientation)
+        arms[side] = KinematicArm.from_reference(
+            qpos, limits, anchors, axes,
+            position + _rotation_matrix(orientation)[:, 0] * grasp_offset_x, orientation,
+        )
         if capsule_self_collision:
             model = arms[side]
             capsule_guards[side] = make_r1_collision(side, model.offsets[:-1], model.axes, frames)

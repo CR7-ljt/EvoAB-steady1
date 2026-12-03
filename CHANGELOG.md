@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Load R1 Lite MuJoCo pose-path preflight geometry from the stock robot URDF
+  and capsule profile. The simulator supplies measured state, and the offline
+  checker can load the same stock profile without MuJoCo.
+
 - Share sampled capsule clearance across OpenArm and R1 Lite
   `check_move_feasibility`. R1 Lite MuJoCo enables the profile with its
   pose-path check. Calibrated stock hardware can enable the profile with
