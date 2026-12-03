@@ -8,6 +8,7 @@ import math
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from types import MappingProxyType
 
@@ -16,24 +17,60 @@ from PIL import Image
 
 from evoab.records.artifacts.store import ArtifactStore
 
+IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+_SUFFIX_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def sniff_image_media_type(data: bytes) -> str:
+    """Identify supported compressed image bytes from their file header."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    raise ValueError("Unsupported encoded image format; expected JPEG, PNG, or WebP")
+
+
+def image_media_type_for_path(path: str | Path) -> str:
+    """Infer MIME type from a stored image path, defaulting to PNG."""
+    return _SUFFIX_MEDIA_TYPES.get(Path(path).suffix.lower(), "image/png")
+
 
 @dataclass(frozen=True)
 class CameraFrame:
-    rgb: np.ndarray
+    rgb: np.ndarray | None = None
     depth_m: np.ndarray | None = None
     intrinsic_K: np.ndarray | None = None
     T_world_from_optical: np.ndarray | None = None
     calibration: Mapping[str, Any] | None = None
+    encoded_rgb: bytes | None = None
+    media_type: str | None = None
+    image_size: tuple[int, int] | None = None
+
+    @property
+    def dimensions(self) -> tuple[int, int]:
+        if self.rgb is not None:
+            return int(self.rgb.shape[0]), int(self.rgb.shape[1])
+        if self.image_size is not None:
+            return self.image_size
+        if self.encoded_rgb is not None:
+            with Image.open(io.BytesIO(self.encoded_rgb)) as image:
+                width, height = image.size
+            return int(height), int(width)
+        raise ValueError("CameraFrame requires either rgb pixels or encoded_rgb bytes")
 
     def freeze(self) -> CameraFrame:
-        rgb = np.array(self.rgb, dtype=np.uint8, copy=True)
-        if rgb.ndim != 3 or rgb.shape[2] != 3:
-            raise ValueError("RGB must have shape [height, width, 3]")
+        if (self.rgb is None) == (self.encoded_rgb is None):
+            raise ValueError("CameraFrame requires exactly one of rgb or encoded_rgb")
         depth = _array(self.depth_m, np.float32)
         intrinsic = _array(self.intrinsic_K, np.float64)
         extrinsic = _array(self.T_world_from_optical, np.float64)
-        if depth is not None and depth.shape != rgb.shape[:2]:
-            raise ValueError("Depth and RGB must have the same dimensions")
         if (intrinsic is None) != (extrinsic is None):
             raise ValueError("Camera calibration requires both K and optical-to-world")
         if intrinsic is not None:
@@ -41,6 +78,36 @@ class CameraFrame:
                 raise ValueError("Camera calibration must have shapes [3,3] and [4,4]")
             if not np.isfinite(intrinsic).all() or not np.isfinite(extrinsic).all():
                 raise ValueError("Camera calibration must be finite")
+        if self.encoded_rgb is not None:
+            encoded = bytes(self.encoded_rgb)
+            if not encoded:
+                raise ValueError("encoded_rgb must not be empty")
+            media_type = self.media_type or sniff_image_media_type(encoded)
+            if media_type not in IMAGE_MEDIA_TYPES:
+                raise ValueError(f"Unsupported camera media_type: {media_type}")
+            if self.image_size is None:
+                with Image.open(io.BytesIO(encoded)) as image:
+                    width, height = image.size
+                size = (int(height), int(width))
+            else:
+                height, width = self.image_size
+                if type(height) is not int or type(width) is not int or height <= 0 or width <= 0:
+                    raise ValueError("image_size must be positive (height, width) integers")
+                size = (height, width)
+            if depth is not None and depth.shape != size:
+                raise ValueError("Depth and RGB must have the same dimensions")
+            for value in (depth, intrinsic, extrinsic):
+                if value is not None:
+                    value.setflags(write=False)
+            return CameraFrame(
+                None, depth, intrinsic, extrinsic, _metadata(self.calibration, freeze=True),
+                encoded, media_type, size,
+            )
+        rgb = np.array(self.rgb, dtype=np.uint8, copy=True)
+        if rgb.ndim != 3 or rgb.shape[2] != 3:
+            raise ValueError("RGB must have shape [height, width, 3]")
+        if depth is not None and depth.shape != rgb.shape[:2]:
+            raise ValueError("Depth and RGB must have the same dimensions")
         for value in (rgb, depth, intrinsic, extrinsic):
             if value is not None:
                 value.setflags(write=False)
@@ -91,6 +158,17 @@ def image_recording_stride(control_hz: float) -> int:
     return max(1, round(0.4 * control_hz))
 
 
+def _encode_frame(frame: CameraFrame) -> tuple[bytes, str, list[int]]:
+    """Return image bytes, MIME type, and [height, width], avoiding re-encoding compressed inputs."""
+    if frame.encoded_rgb is not None:
+        assert frame.media_type is not None and frame.image_size is not None
+        return frame.encoded_rgb, frame.media_type, [frame.image_size[0], frame.image_size[1]]
+    assert frame.rgb is not None
+    stream = io.BytesIO()
+    Image.fromarray(frame.rgb).save(stream, format="PNG")
+    return stream.getvalue(), "image/png", list(frame.rgb.shape[:2])
+
+
 class SnapshotStore:
     """Publish immutable snapshots without holding an environment execution lock."""
 
@@ -98,6 +176,7 @@ class SnapshotStore:
         self.artifacts = artifacts
         self._lock = threading.RLock()
         self._latest: str | None = None
+        self._latest_order: tuple[int, float] = (-1, -1.0)
         self._records: list[str] = []
         self._samples: list[str] = []
 
@@ -107,11 +186,10 @@ class SnapshotStore:
         cameras = {}
         # Encoding and persistence run after copying; native buffers are no longer accessed.
         for name, frame in observation.cameras.items():
-            stream = io.BytesIO()
-            Image.fromarray(frame.rgb).save(stream, format="PNG")
+            encoded, media_type, image_size = _encode_frame(frame)
             cameras[name] = {
-                "rgb": self.artifacts.put_bytes(stream.getvalue(), "image/png", retain=retain),
-                "image_size": list(frame.rgb.shape[:2]),
+                "rgb": self.artifacts.put_bytes(encoded, media_type, retain=retain),
+                "image_size": image_size,
                 "depth_m": None if frame.depth_m is None else self.artifacts.put_array(frame.depth_m, retain=retain),
                 "intrinsic_K": None if frame.intrinsic_K is None else frame.intrinsic_K.tolist(),
                 "T_world_from_optical": (
@@ -142,12 +220,11 @@ class SnapshotStore:
                     if previous is not None and (sample.simulation_time_s <= previous.simulation_time_s
                                                  or sample.state_version < previous.state_version):
                         raise ValueError("History must follow simulation time and state ordering")
-                    stream = io.BytesIO()
-                    Image.fromarray(sample.frame.rgb).save(stream, format="PNG")
+                    encoded, media_type, _ = _encode_frame(sample.frame)
                     entries.append({"frame_id": sample.frame_id, "captured_at": sample.captured_at,
                                     "simulation_time_s": sample.simulation_time_s,
                                     "state_version": sample.state_version,
-                                    "rgb": self.artifacts.put_bytes(stream.getvalue(), "image/png",
+                                    "rgb": self.artifacts.put_bytes(encoded, media_type,
                                                                     retain=retain and sampled_step is None)})
                     seen.add(sample.frame_id)
                     previous = sample
@@ -159,8 +236,11 @@ class SnapshotStore:
         else:
             ref = archive = self.artifacts.put_json(manifest, retain=retain)
         snapshot_id = ref["artifact_id"]
+        order = (observation.state_version, observation.captured_at)
         with self._lock:
-            self._latest = snapshot_id
+            if self._latest is None or order >= self._latest_order:
+                self._latest = snapshot_id
+                self._latest_order = order
             if record:
                 self._records.append(snapshot_id)
             if sampled_step is not None and cameras and self.artifacts.root is not None:
@@ -215,7 +295,8 @@ class SnapshotStore:
 
     def frame(self, snapshot_id: str, camera: str) -> CameraFrame:
         payload = self.get(snapshot_id)["cameras"][camera]
-        rgb = np.asarray(Image.open(io.BytesIO(self.artifacts.read_bytes(payload["rgb"]["artifact_id"]))))
+        with Image.open(io.BytesIO(self.artifacts.read_bytes(payload["rgb"]["artifact_id"]))) as image:
+            rgb = np.asarray(image.convert("RGB"))
         depth = payload["depth_m"]
         return CameraFrame(
             rgb, None if depth is None else self.artifacts.read_array(depth["artifact_id"]),

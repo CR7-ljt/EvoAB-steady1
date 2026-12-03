@@ -9,6 +9,11 @@ class OwnedAdapter:
         try:
             self.backend = self.pool.submit(factory).result()
             self.description = self.backend.description
+            # Independent camera readers run off the owner thread so background
+            # snapshot recording never contends with motion dispatch.
+            capture_cameras = getattr(self.backend, "capture_cameras", None)
+            if capture_cameras is not None:
+                self.capture_cameras = capture_cameras
         except BaseException:
             self.pool.shutdown()
             raise
