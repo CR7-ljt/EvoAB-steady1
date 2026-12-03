@@ -17,7 +17,7 @@ An agent acts in three ways, in any combination (``act``):
 
 The loop connects roles: the entry role runs the episode and other roles are
 reachable only through ``delegate`` capabilities. ``loop.episodes`` repeats
-whole episodes while carrying experience (skills, programs) between them.
+whole episodes while carrying experience (programs) between them.
 """
 
 from __future__ import annotations
@@ -168,7 +168,7 @@ class Experience(Spec):
     """What a sequence of episodes carries forward."""
 
     repeat: int = Field(default=1, ge=1, le=1000)
-    carry: list[Literal["skills", "programs"]] = Field(default_factory=list)
+    carry: list[Literal["programs"]] = Field(default_factory=list)
     keep: Literal["success", "always"] = "success"
     stop_on_success: bool = False
 
@@ -232,10 +232,6 @@ class Recipe(Spec):
         entry = self.roles[self.loop.entry]
         if "programs" in self.loop.episodes.carry and "code" not in entry.act:
             raise ValueError("carrying programs requires code in the entry role's act")
-        if "skills" in self.loop.episodes.carry:
-            skills = entry.capability("skills")
-            if skills is None or not skills.options.get("write"):
-                raise ValueError("carrying skills requires the entry role's skills capability with write: true")
         reachable = {self.loop.entry}
         frontier = [self.loop.entry]
         while frontier:
@@ -281,7 +277,7 @@ def get_path(data: dict, path: str) -> Any:
 
 
 def _list_item(items: list, part: str, path: str):
-    """Capabilities are addressed by id (``capabilities.skills.options.write``)."""
+    """Capabilities are addressed by id (``capabilities.scene.options.segmentation``)."""
     for item in items:
         if isinstance(item, dict) and item.get("id") == part:
             return item

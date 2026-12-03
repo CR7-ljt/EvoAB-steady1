@@ -39,7 +39,6 @@ def build_run_result(
         "model": args.model,
         "task": getattr(args, "task", None) or env_meta.get("task_id"),
         "instruction": args.instruction,
-        "skill_writing": getattr(args, "skill_writing", False),
         "tool_return_mode": getattr(args, "tool_return_mode", "background"),
         "resource_scheduling": getattr(args, "resource_scheduling", "per-resource"),
         "observation_profile": getattr(args, "observation_profile", "none"),

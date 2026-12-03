@@ -8,7 +8,7 @@ references:
 roles:
   main:
     act: [code]
-    capabilities: [skills, scene, gripper, episode]
+    capabilities: [scene, gripper, episode]
     prompt:
       append: >-
         Treat this episode as one attempt in a sequence. Start from the kept programs when they apply,

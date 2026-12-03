@@ -2,8 +2,7 @@
 
 The agent writes ordinary Python programs against a generated robot API and runs
 them with the `run_program` tool. Programs call the same registered tools with
-the same validation and scheduling. Without `tools` in `act`, only skill reading
-stays a direct call; with it, every tool is callable both ways.
+the same validation and scheduling. Add `tools` to `act` to call the registered tools directly as well.
 
 | | |
 |---|---|

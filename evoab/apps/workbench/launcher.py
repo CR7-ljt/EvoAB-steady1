@@ -185,8 +185,7 @@ def tool_groups(integration: str, method_id: str, agent_id: str) -> dict[str, li
     groups = {item.name: list(item.policies) for item in compiled.modules}
     if entry.recipe.execution.return_mode == "background":
         groups["jobs"] = list(TOOL_GROUPS["@jobs"])
-    # Studio starts runs with skill writing disabled.
-    return {group: [name for name in names if name != "write_skill"] for group, names in groups.items()}
+    return groups
 
 
 def _agent_option_flags(request: LaunchRequest, agent: AgentLaunch) -> list[str]:

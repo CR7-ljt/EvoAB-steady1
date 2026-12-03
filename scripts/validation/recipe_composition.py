@@ -36,7 +36,7 @@ def delegation_recipe() -> Recipe:
     data = recipe(
         planner={
             "act": ["tools"],
-            "capabilities": ["skills", {"id": "scene", "tools": ["view_env_state", "capture_scene"]}, "episode",
+            "capabilities": [{"id": "scene", "tools": ["view_env_state", "capture_scene"]}, "episode",
                              {"id": "delegate", "options": {"roles": ["controller"]}}],
             "prompt": {"append": "Split the task into sub-goals and hand them to the controller."},
         },
@@ -65,7 +65,7 @@ class RecipeValidation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "code in the entry role"):
             Recipe.model_validate(data)
         data["loop"]["episodes"] = {"carry": ["skills"]}
-        with self.assertRaisesRegex(ValueError, "write: true"):
+        with self.assertRaisesRegex(ValueError, "programs"):
             Recipe.model_validate(data)
 
     def test_overrides_by_path(self):
@@ -231,7 +231,7 @@ class MultiRoleAssembly(unittest.TestCase):
             with assembled(cfg, self.directory) as (assembly, *_):
                 self.assertEqual(surface(assembly) & {"move", "grasp"}, set())
                 visible = {spec["name"] for spec in assembly.entry_executor.get_tool_schemas()}
-                self.assertEqual(visible, {"list_skills", "read_skill", "view_env_state", "capture_scene",
+                self.assertEqual(visible, {"view_env_state", "capture_scene",
                                            "finish", "delegate_controller"})
                 self.assertEqual(assembly.role_tools["controller"], frozenset())
                 # Unbound dispatch reports instead of raising.
@@ -428,25 +428,6 @@ class Experience(unittest.TestCase):
             self.assertEqual(kept, ["attempt1.py"])
             log = [json.loads(line) for line in (root / "exp" / "episodes.jsonl").read_text().splitlines()]
             self.assertEqual([entry["kept"] for entry in log], [[], ["programs"], []])
-
-    def test_skills_are_staged_and_seeded(self):
-        from evoab.agent.memory import experience
-        data = get_method("tools").recipe.model_dump(mode="json")
-        data["roles"]["main"]["capabilities"][0] = {"id": "skills", "options": {"write": True}}
-        data["loop"]["episodes"] = {"carry": ["skills"], "keep": "always"}
-        method = Recipe.model_validate(data)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            args = SimpleNamespace(experience_dir=str(root / "exp"), recipe=method)
-            run = root / "run"
-            (run / "scratch").mkdir(parents=True)
-            experience.prepare(args, run)
-            staged = Path(args.skills_root)
-            self.assertTrue((staged / "general").is_dir())
-            (staged / "libero").mkdir(exist_ok=True)
-            (staged / "libero" / "learned.md").write_text("lesson\n")
-            experience.persist(args, run, False)
-            self.assertEqual((root / "exp" / "skills" / "libero" / "learned.md").read_text(), "lesson\n")
 
 
 if __name__ == "__main__":

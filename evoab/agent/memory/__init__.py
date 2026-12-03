@@ -1,1 +1,1 @@
-"""What carries across episodes: skills and programs."""
+"""What carries across episodes: programs."""

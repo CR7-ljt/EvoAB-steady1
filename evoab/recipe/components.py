@@ -78,7 +78,7 @@ for _component in (
               channels=("tools",), options={"profile": "integration name"}),
     Component("single", "loop", "Single episode", "The entry role runs one episode."),
     Component("episodes", "loop", "Episode sequence",
-              "Repeat episodes and carry skills or programs forward between them."),
+              "Repeat episodes and carry programs forward between them."),
 ):
     register_component(_component)
 

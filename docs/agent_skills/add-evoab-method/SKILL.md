@@ -16,12 +16,12 @@ of `docs/architecture.md` before starting.
 1. Map the paper onto recipe axes. For each agent in the paper decide:
    - act: any combination of `tools` (calls robot tools), `code` (writes
      programs) and `action` (emits action chunks; alone it is stateless);
-   - capabilities: `skills`, `scene`, `gripper`, `hybrid`, `episode`,
+   - capabilities: `scene`, `gripper`, `hybrid`, `episode`,
      `delegate`, `observation` (`evoab methods components --benchmark X`);
    - brain: an optional model preset and effort per role (every role runs on
      EvoAB's built-in agent).
    Multiple agents become roles connected with `delegate`. Cross-episode learning
-   becomes `loop.episodes` with `carry: [programs]` or `[skills]`.
+   becomes `loop.episodes` with `carry: [programs]`.
 2. Copy the closest built-in `method.yaml` or example recipe into a new file.
 3. Write method instructions in `prompt.append` or `prompts/*.md`. Do not edit
    integration prompts for a method.

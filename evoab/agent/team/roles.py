@@ -22,7 +22,6 @@ def role_namespace(args: Any, role: CompiledRole) -> Any:
     namespace.act = role.act
     namespace.direct_config = role.direct
     namespace.max_turns = role.role.max_turns
-    namespace.skill_writing = role.skill_writing
     namespace.tool_style = role.role.style
     return namespace
 

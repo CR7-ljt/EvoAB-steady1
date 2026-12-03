@@ -8,7 +8,7 @@ reasoning overlap motion.
 | | |
 |---|---|
 | Acts through | `tools` (combine with `code` and `action` in `act`) |
-| Capabilities | skills, scene, gripper, episode |
+| Capabilities | scene, gripper, episode |
 | Context | Full transcript |
 
 ## Variations in one line

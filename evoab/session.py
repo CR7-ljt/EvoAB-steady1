@@ -277,7 +277,6 @@ def assemble_session(args) -> SessionAssembly:
             tool_names=prompt_tool_names,
             tool_prompt_resources=tuple(path for item in compiled.entry.modules
                                         for path in item.module.runtime_prompts),
-            skill_writing=args.skill_writing,
         )
         contributions = tuple(getattr(observation_profile, "prompt_contributions", ()))
         references = session.episode.robot_resources() if hasattr(session.episode, "robot_resources") else []
@@ -311,8 +310,7 @@ def assemble_session(args) -> SessionAssembly:
                     tool_return_mode="immediate" if waits_for_output(compiled_role.role.job_tools) else args.tool_return_mode,
                     tool_names=tuple(sorted(role_tools[compiled_role.name])),
                     tool_prompt_resources=tuple(path for item in compiled_role.modules
-                                                for path in item.module.runtime_prompts),
-                    skill_writing=compiled_role.skill_writing)
+                                                for path in item.module.runtime_prompts))
             base_prompt = prompt_builder(context)
             if references:
                 base_prompt = base_prompt.append(user=(
@@ -1045,12 +1043,11 @@ def _run_agent(
                    ]))}
             direct = request["executor"]
             if "tools" not in act:
-                # Without tools, only knowledge tools (and the chunk tool) stay direct; observations,
+                # Without tools, only the chunk tool can stay direct; observations,
                 # motion and finish go through programs.
-                names = {"list_skills", "read_skill"} | ({chunk_tool} if chunk_tool and "action" in act else set())
+                names = {chunk_tool} if chunk_tool and "action" in act else set()
                 direct = ToolView(code_bridge, names,
-                    denial="Only skill discovery and reading are available as direct calls; "
-                           "call robot operations from your programs")
+                    denial="Call robot operations from your programs")
             request["executor"] = ProgramTools(direct, cwd=code_root / "scratch", env=env,
                                                image_dir=code_root / "images" / "code_as_policy")
         result = agent.run(**request)

@@ -91,7 +91,6 @@ class PromptContext:
     style: str = "full"
     # The first user message already carries a calibrated RGB observation.
     initial_observation: bool = False
-    skill_writing: bool = False
     tool_return_mode: str = "background"
     resource_scheduling: str = "per-resource"
     tool_names: tuple[str, ...] = ()
@@ -142,14 +141,6 @@ def assemble_prompt(
     for name in context.tool_prompt_resources:
         prompt = _append_resource(prompt, prompts / "runtime" / name)
         prompt = _append_integration_resource(prompt, context.integration_name, name)
-    if context.skill_writing:
-        namespace = context.integration_name
-        if context.episode is not None:
-            namespace = context.episode.description.metadata.get("skill_namespace", namespace)
-        path = prompts / "guides" / "meta_skill.md"
-        prompt = prompt.append(
-            system=_render(path, {"skill_namespace": namespace}), source=str(path),
-        )
     if context.observation_profile != "none":
         for contribution in contributions:
             prompt = prompt.append(

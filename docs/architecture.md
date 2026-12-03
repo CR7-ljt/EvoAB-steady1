@@ -16,7 +16,7 @@ method as a **recipe** over them:
 | How it acts | Any combination of tool calls, code and action chunks; end-effector targets with host-side IK, or joints | `act: [tools]`, `act: [code]` (Code as Policies), `act: [action]` (Astranomy Direct), `act: [tools, code, action]` |
 | Policies | A VLA/WAM or other policy as one callable tool, or none | `hybrid` capability (`actor_act`) |
 | Roles | One agent, or roles that delegate to each other | `delegate` capability |
-| Experience | Skills or programs carried across episodes | `loop.episodes.carry: [programs]` (RAX) |
+| Experience | Programs carried across episodes | `loop.episodes.carry: [programs]` (RAX) |
 | Context | Full history, or a stateless window of frames | per role |
 
 If a paper does not fit, the missing component is added to EvoAB rather than
@@ -59,9 +59,9 @@ evoab/
 │   ├── act/         the three ways of acting: code/ (run_program, bridge), action/ (chunks, Direct loop)
 │   ├── context/     prompt assembly
 │   ├── models/      model presets and their client
-│   ├── memory/      skills and programs carried across episodes
+│   ├── memory/      programs carried across episodes
 │   └── team/        roles and delegate_<role>
-├── tools/       System 1: model-visible tools (gripper, scene, skills, episode, hybrid policy, @tool)
+├── tools/       System 1: model-visible tools (gripper, scene, episode, hybrid policy, @tool)
 ├── runtime/     scheduling, resource exclusion, background jobs, replanning
 ├── envs/        Simulation benchmarks and shared episode integration
 │   ├── protocol/    the environment HTTP protocol (snapshots, receipts)
@@ -71,12 +71,12 @@ evoab/
 ├── servers/     user-run services: actor (VLA/WAM), perception (SAM3), session verifier
 ├── records/     artifacts, telemetry and events of a run
 ├── apps/        console, Studio, replay and the runs/benchmarks commands (workbench/)
-└── resources/   prompts and skills the robot agent reads at run time
+└── resources/   prompts the robot agent reads at run time
 ```
 
 `session.py` assembles one run: it compiles the recipe, prepares the episode,
 builds each role's tools and prompt, runs the entry role and finalizes.
-`resources/` holds the prompts and skills the robot agent reads at run time;
+`resources/` holds the prompts the robot agent reads at run time;
 editing them changes method behavior.
 
 ## One run
@@ -107,7 +107,6 @@ checked against:
   |---|---|---|
   | `gripper` | `move`, `check_move_feasibility` where supported | Pose goals, grasp, release, hold, and kinematic checks |
   | `scene` | `view_env_state`, `capture_scene`, `locate` | `segmentation` (SAM3) |
-  | `skills` | `list_skills`, `read_skill`, optional `write_skill` | `write` |
   | `episode` | `finish` | |
   | `hybrid` | `actor_act`: run a policy (VLA/WAM or Direct) from the actor service | `binding`, `review` |
   | `user_tools` | your `@tool` functions (every environment) | `file` |
@@ -119,7 +118,7 @@ checked against:
 - **Context**: agent sessions keep their transcript (the built-in agent
   consolidates long histories); a role acting only through `action` sees a
   stateless window of frames.
-- **Loops**: single episode, or an episode sequence that carries skills or programs.
+- **Loops**: single episode, or an episode sequence that carries programs.
 
 Perception: `locate` uses SAM3 when the recipe enables `segmentation` (the run
 passes `--sam3-url`), and depth or

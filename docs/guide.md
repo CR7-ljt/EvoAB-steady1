@@ -411,7 +411,7 @@ three alone; everything else is a recipe over them, such as those in
 | `act` | The agent session |
 |---|---|
 | `[tools]` | Calls tools and reads each result |
-| `[code]` | Runs programs with `run_program`; only skill reading stays a direct call |
+| `[code]` | Runs programs with `run_program`; robot tools are called from programs |
 | `[action]` | No session: each inference is one stateless request that must return an action chunk (Astranomy's Direct form) |
 | `[tools, code]` | Calls tools directly or runs programs that call them |
 | `[tools, action]`, `[code, action]`, `[tools, code, action]` | The chunk tool (`emit_eef_actions` and similar) is one more call; its result has the measured state and current images |
@@ -426,7 +426,6 @@ roles:
   main:
     act: [tools]
     capabilities:
-      - skills
       - {id: scene, tools: [view_env_state, capture_scene], options: {segmentation: false}}
       - {id: hybrid, tools: [actor_act], options: {review: false}}
       - episode
@@ -441,7 +440,7 @@ execution: {return_mode: immediate}
 | Role `act` | Any of `tools`, `code`, `action`; `action` settings (`representation`: `abs_eef`, `delta_eef`, `joint_abs`; `horizon`, `step_limits`, and `history` when acting only through action) |
 | Role `capabilities` | Tool modules, optionally narrowed (`tools`) and configured (`options`); `{id: X, optional: true}` is skipped where missing. `scene` has `segmentation` (SAM3 for `locate`); `hybrid`, the policy tool, has `binding` and `review` |
 | Role `prompt`, `max_turns`, `brain` | Method instructions, turn budget, an optional model preset or effort for this role |
-| `loop` | Entry role; `episodes.repeat`, `carry: [skills]` or `[programs]`, `keep: success\|always` |
+| `loop` | Entry role; `episodes.repeat`, `carry: [programs]`, `keep: success\|always` |
 | `execution` | Return mode, resource scheduling, replanning ([architecture](architecture.md#scheduling)) |
 
 Every built-in `method.yaml` writes out its settings with a comment on each, so
@@ -475,7 +474,7 @@ def lift_by(robot, arm: str, height_m: float = 0.05) -> str:
 ```
 
 ```yaml
-capabilities: [skills, scene, gripper, episode, {id: user_tools, options: {file: my_tools.py}}]
+capabilities: [scene, gripper, episode, {id: user_tools, options: {file: my_tools.py}}]
 ```
 
 A tool returns text, a dict, a PIL image or `(text, [images])`; a failing inner

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Archive the robot skill library outside the installed package. Remove the
+  runtime skill capability and `EVOAB_SKILLS_DIR`. Remove `skills` from custom
+  recipe capabilities and episode carry settings; program carry still works.
+
 - Add independent VLM visual verification for custom-instruction and robot runs
   through the shared verifier (`evoab/servers/verifier/`): `Episode.finalize`
   forwards overridden benchmark instructions so fixed native detectors do not

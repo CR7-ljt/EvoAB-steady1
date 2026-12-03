@@ -8,7 +8,6 @@ roles:
   main:
     act: [tools]
     capabilities:
-      - skills
       - scene
       - {id: gripper, optional: true}
       - hybrid                     # actor_act: the VLA served at --action-model-url

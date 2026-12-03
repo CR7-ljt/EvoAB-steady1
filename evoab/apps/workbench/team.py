@@ -22,7 +22,7 @@ class AgentCard(BaseModel):
 
 def team_catalog(integration: str) -> dict[str, list[str]]:
     spec = load_integration(integration).get_integration_spec()
-    groups = {module.name: [name for name in module.tools if name != "write_skill"]
+    groups = {module.name: list(module.tools)
               for module in spec.tool_modules if module.tools and module.name != "hybrid"}
     groups["jobs"] = list(TOOL_GROUPS["@jobs"])
     return groups

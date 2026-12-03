@@ -4,7 +4,7 @@
 (function () {
   const OBSERVE_TOOLS = new Set([
     "capture_scene", "view_env_state", "get_robot_status", "locate",
-    "list_skills", "read_skill", "tool_status",
+    "tool_status",
   ]);
   const ACT_TOOLS = new Set(["move", "grasp", "release", "hold", "actor_act", "wait_for_tool", "cancel_tool"]);
 
@@ -61,11 +61,6 @@
     if (name === "capture_scene") return "capture_scene · 采集多视角画面与本体状态";
     if (name === "view_env_state") return "view_env_state · 读取环境与关节状态";
     if (name === "get_robot_status") return "get_robot_status · 读取机械臂实时状态";
-    if (name === "list_skills") return "list_skills · 查看可用操作技能清单";
-    if (name === "read_skill") {
-      const sk = args.name || args.skill || args.id || "";
-      return sk ? `read_skill · 阅读技能「${String(sk).slice(0, 40)}」` : "read_skill · 阅读操作技能";
-    }
     if (name === "wait_for_tool") return "wait_for_tool · 等待后台机器人动作完成";
     if (name === "tool_status") return "tool_status · 查询后台动作进度";
     if (name === "cancel_tool") return "cancel_tool · 取消后台机器人动作";

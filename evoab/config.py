@@ -155,10 +155,6 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
         validate_roles(args)
     get_prompt_builder(args.integration)
     integration_spec.validate_cli(args)
-    if getattr(args, "skill_writing", False):
-        from evoab.tools.skills import skill_root
-
-        skill_root(writing=True, configured=args.skills_root)
     return args
 
 
@@ -186,8 +182,6 @@ def resolve_recipe(args, integration_spec, *, explicit=()):
     if episodes.carry and not experience:
         experience = str(Path(args.output_dir) / "experience" / recipe.id / args.integration)
     args.experience_dir = str(Path(experience).expanduser().resolve()) if experience else None
-    args.skills_root = (str(Path(args.experience_dir) / "skills")
-                        if args.experience_dir and "skills" in episodes.carry else None)
 
 def public_config(args) -> dict:
     from urllib.parse import urlsplit, urlunsplit

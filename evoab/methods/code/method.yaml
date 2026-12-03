@@ -10,8 +10,8 @@ references:
 roles:
   main:
     description: Programs call the same registered tools; image-dependent decisions end the program.
-    act: [code]                    # without tools, only skill reading stays a direct call
-    capabilities: [skills, scene, gripper, episode]   # the robot API the programs call
+    act: [code]
+    capabilities: [scene, gripper, episode]   # the robot API the programs call
     prompt: {append: ""}           # extra method instructions
 loop:
   entry: main

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from evoab.envs.base import IntegrationSpec
 from evoab.envs.composition import ToolModule
-from evoab.envs.episode_tools import EPISODE_MODULE, SCENE_MODULE, SKILLS_MODULE
+from evoab.envs.episode_tools import EPISODE_MODULE, SCENE_MODULE
 from evoab.envs.hybrid import (
     HYBRID_MODULE, HybridOptions, add_hybrid_cli_args, validate_hybrid_cli,
 )
@@ -50,10 +50,10 @@ GRIPPER_MODULE = gripper_module()
 GRIPPER_IK_MODULE = gripper_module((*gripper.NAMES, gripper.CHECK_MOVE_FEASIBILITY))
 
 #: Modules a Direct gripper environment can assemble; recipes select among them.
-DIRECT_TOOL_MODULES = (SKILLS_MODULE, SCENE_MODULE, GRIPPER_MODULE, EPISODE_MODULE)
-DIRECT_IK_TOOL_MODULES = (SKILLS_MODULE, SCENE_MODULE, GRIPPER_IK_MODULE, EPISODE_MODULE)
+DIRECT_TOOL_MODULES = (SCENE_MODULE, GRIPPER_MODULE, EPISODE_MODULE)
+DIRECT_IK_TOOL_MODULES = (SCENE_MODULE, GRIPPER_IK_MODULE, EPISODE_MODULE)
 #: Gripper environments with an actor binding also offer Hybrid collaboration.
-HYBRID_TOOL_MODULES = (SKILLS_MODULE, SCENE_MODULE, GRIPPER_MODULE, HYBRID_MODULE, EPISODE_MODULE)
+HYBRID_TOOL_MODULES = (SCENE_MODULE, GRIPPER_MODULE, HYBRID_MODULE, EPISODE_MODULE)
 
 
 def create_session(context, *, requirements_loader=None, binding_factory=None):

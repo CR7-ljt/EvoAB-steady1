@@ -1,7 +1,6 @@
 """Named tool groups shared by recipes and launchers."""
 
 TOOL_GROUPS = {
-    "@skills": ("list_skills", "read_skill"),
     "@scene": ("view_env_state", "capture_scene", "locate"),
     "@motion": ("move",),
     "@observation": ("capture_observation", "get_latest_observation", "get_observation",

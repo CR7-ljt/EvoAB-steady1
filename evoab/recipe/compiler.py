@@ -53,12 +53,6 @@ class CompiledRole:
         return tuple(name for item in self.modules
                      for name in (item.selection.tools or item.module.tools or (f"{item.name}.*",)))
 
-    @property
-    def skill_writing(self) -> bool:
-        return any(item.name == "skills" and getattr(item.selection.options, "write", False)
-                   for item in self.modules)
-
-
 @dataclass(frozen=True)
 class CompiledRecipe:
     recipe: Recipe
@@ -208,7 +202,6 @@ def apply_to_args(args: Any, compiled: CompiledRecipe, *, explicit: set[str] = f
     args.selected_modules = entry.modules
     args.tool_modules = entry.tool_modules
     args.selected_tools = entry.selected_tools
-    args.skill_writing = entry.skill_writing
     args.delegates = entry.delegates
     args.direct_config = entry.direct
     args.prompt_append = entry.prompt_text
@@ -229,9 +222,8 @@ def apply_to_args(args: Any, compiled: CompiledRecipe, *, explicit: set[str] = f
         # The compact style exposes completed results only.
         if execution.return_mode != "immediate":
             raise ValueError("the compact tool style requires execution.return_mode: immediate")
-        if args.observation_profile != "none" or args.skill_writing or entry.act != ("tools",):
-            raise ValueError("the compact tool style requires act: [tools] without observation "
-                             "or skill writing")
+        if args.observation_profile != "none" or entry.act != ("tools",):
+            raise ValueError("the compact tool style requires act: [tools] without observation")
 
 
 def check_inputs(inputs: Any, description: Any) -> None:

@@ -46,17 +46,6 @@ KNOWN_INTEGRATIONS = (
     "calvin",
 )
 
-# (variable, hint). Presence is reported; values are never read.
-# Every listed setting is optional for an offline installation, so an unset
-# variable is a warning rather than a failure.
-ENVIRONMENT_VARIABLES = (
-    (
-        "EVOAB_SKILLS_DIR",
-        "Optional: set it to a complete external skills library to replace packaged skills.",
-    ),
-)
-
-
 @dataclass(frozen=True)
 class Check:
     """One diagnostic result with no reference to secrets or live services."""
@@ -124,9 +113,6 @@ def _which(name: str) -> str | None:
 def _access(path: Path, mode: int) -> bool:
     return os.access(path, mode)
 
-
-def _packaged_skills_root() -> Path:
-    return Path(__file__).resolve().parent / "resources" / "skills"
 
 
 def _package_version() -> str:
@@ -303,48 +289,6 @@ def check_integrations(*, requested: str | None = None) -> list[Check]:
     return checks
 
 
-def check_skills_root(*, environ: Mapping[str, str] | None = None) -> Check:
-    environment = os.environ if environ is None else environ
-    configured = environment.get("EVOAB_SKILLS_DIR")
-    if configured:
-        root = Path(configured).expanduser()
-        source = "EVOAB_SKILLS_DIR"
-    else:
-        root = _packaged_skills_root()
-        source = "packaged"
-    if not root.exists():
-        return Check(
-            "skills-root",
-            "fail",
-            f"{source} skills root does not exist: {root}",
-            "Point EVOAB_SKILLS_DIR at a complete skills library or reinstall the package."
-            if configured
-            else "Reinstall the package; the packaged skills root is missing.",
-        )
-    if not root.is_dir():
-        return Check(
-            "skills-root",
-            "fail",
-            f"{source} skills root is not a directory: {root}",
-            "Point EVOAB_SKILLS_DIR at a directory, not a file.",
-        )
-    general = root / "general"
-    if not general.is_dir():
-        return Check(
-            "skills-root",
-            "fail",
-            f"{source} skills root has no general/ directory: {root}",
-            "A complete skills library contains general/ and the environment namespace directories.",
-        )
-    if not _access(root, os.R_OK | os.X_OK):
-        return Check(
-            "skills-root",
-            "fail",
-            f"{source} skills root is not readable: {root}",
-            "Fix permissions on the skills library so the agent can read it.",
-        )
-    return Check("skills-root", "ok", f"{root} ({source}, general/ present)")
-
 
 def check_output_dir(
     output_dir: str | os.PathLike[str] | None = None,
@@ -375,18 +319,6 @@ def check_output_dir(
     return Check("output-dir", "fail", f"{target} does not exist and parent {parent} is not writable", hint)
 
 
-def check_environment_variables(*, environ: Mapping[str, str] | None = None) -> list[Check]:
-    environment = os.environ if environ is None else environ
-    checks = []
-    for name, hint in ENVIRONMENT_VARIABLES:
-        present = bool(environment.get(name))
-        if present:
-            checks.append(Check(f"env:{name}", "ok", "set"))
-        else:
-            checks.append(Check(f"env:{name}", "warn", "unset", hint))
-    return checks
-
-
 def run_checks(
     *,
     integration: str | None = None,
@@ -402,9 +334,7 @@ def run_checks(
     ]
     checks.extend(check_required_dependencies())
     checks.extend(check_integrations(requested=integration))
-    checks.append(check_skills_root(environ=environment))
     checks.append(check_output_dir(output_dir, environ=environment))
-    checks.extend(check_environment_variables(environ=environment))
     return DoctorReport(tuple(checks))
 
 

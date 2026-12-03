@@ -42,11 +42,6 @@ field. Full output always uses `data`, preserving additional and malformed value
 | Localization/calibration | Method-specific values, validity and camera/snapshot references in `data`; follow the declared units and conventions. |
 | Hybrid execution | `data["execution"]`, `data["assessment"]`, state and images when returned; do not apply a Direct arrival gate. |
 
-When declared, use the directly exposed skill-listing and skill-reading tools
-for guidance.
-They return paths and Markdown text to the model. Their Python equivalents remain
-available, but are not needed for ordinary skill discovery and reading.
-
 ### One call, complete feedback
 
 For an observation tool named `view_env_state`, this is a complete program.
@@ -130,8 +125,6 @@ The returned `CodeResult` has `data` (the original model-visible tool payload),
 `images` (local image paths, in returned camera order), and `call_id` (execution
 correlation). Print the complete receipt with `print(result)`; use your native
 image reader to inspect its images. A path string alone does not show an image.
-When declared, use the directly exposed skill-listing and skill-reading tools
-for guidance.
 A failed call raises `ToolCallError`; inspect `error.result` for feedback.
 `call_ok` establishes call validity, not physical or task success.
 

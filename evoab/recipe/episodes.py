@@ -1,8 +1,7 @@
 """Run the episodes of a method that repeats (``loop.episodes.repeat > 1``).
 
 Each episode is an ordinary ``evoab run`` child process with its own environment
-reset and run directory; the shared experience directory carries skills and
-programs forward. The sequence stops early on success when the recipe asks and
+reset and run directory; the shared experience directory carries programs forward. The sequence stops early on success when the recipe asks and
 persists aggregated token usage and timing in ``sequence_summary.json``.
 """
 

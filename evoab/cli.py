@@ -114,7 +114,7 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
              "--set 'roles.main.action.horizon=[16,32]' or --set inputs.depth=false (repeatable)")
     agent.add_argument(
         "--experience-dir",
-        help="Directory carrying skills/programs between episodes of a method that carries experience")
+        help="Directory carrying programs between episodes of a method that carries experience")
     agent.add_argument("--model", help="Model preset for the entry role (evoab models; unless the recipe pins one)")
     agent.add_argument("--reasoning-effort", choices=REASONING_EFFORTS,
                        default=None, help="Reasoning effort of the entry role's model (default: the preset's)")
