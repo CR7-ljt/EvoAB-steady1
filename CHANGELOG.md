@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add OpenArm 2.0 Gazebo pose-path feasibility through the shared
+  `check_move_feasibility` tool, alongside the existing R1 Lite backends.
+  Select the OpenArm simulator with `--robot openarm --backend gazebo`.
+
 - Remove the seven model-facing background job controls. Session calls now
   return completed results. Remove `job_tools` from custom recipes; explicit
   SDK submission and internal resource scheduling remain available.
