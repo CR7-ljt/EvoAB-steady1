@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- OpenArm `check_move_feasibility` checks sampled paths for overlap between
+  configured rigid links of the active arm. A `self_collision` failure reports
+  the link pair, signed clearance in metres, and fraction of the failed
+  waypoint segment.
+
 - Expose one simulator-independent pose-path validation API for configured
   R1 Lite and OpenArm models. OpenArm uses RuboClaw IK/FK outside Gazebo.
 

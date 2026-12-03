@@ -10,7 +10,7 @@ import numpy as np
 import trimesh
 from scipy.spatial.transform import Rotation
 
-from capsules import Capsule, check_path, clearance, fit_capsule
+from .capsules import Capsule, check_path, clearance, fit_capsule
 
 
 def vector(text):
