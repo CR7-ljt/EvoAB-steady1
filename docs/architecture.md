@@ -136,7 +136,13 @@ and execution receipts. Tools compose those steps into higher-level actions and
 check stopping conditions; the service exposes one primitive step per request.
 
 - **Snapshots** bind images, calibration and robot state; `locate` reads a
-  snapshot, so it can run while the arm moves.
+  snapshot, so it can run while the arm moves. `POST /steps` returns motion
+  receipts without waiting for camera capture or image encoding: sampled step
+  snapshots are published by a bounded background worker with their step's
+  `state_version` and `native_steps`, and backends with pre-encoded streams
+  (such as ROS 2 `CompressedImage`) publish their native compressed bytes
+  without PNG re-encoding. `POST /captures` captures on demand for tool results,
+  and `POST /finish` flushes pending snapshots before closing.
 - **Live state** is an optional adapter operation advertised as
   `live_robot_state`. `GET /state` serializes the measurement with the episode's
   execution lock. It leaves the snapshot store, action sequence and receipts intact.

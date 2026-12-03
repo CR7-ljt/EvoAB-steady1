@@ -6,6 +6,7 @@ never enter a simulator's owner queue, so observers can read during motion.
 from __future__ import annotations
 
 import threading
+from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -44,6 +45,62 @@ class ServiceError(RuntimeError):
         self.code, self.status = code, status
         self.execution_status = execution_status
         self.details = details or {}
+
+
+class _SnapshotPublisher:
+    """Bounded single-thread publisher that keeps snapshot encoding off /steps."""
+
+    def __init__(self, *, on_error: Callable[[str | None], None], max_pending: int = 32) -> None:
+        self._on_error = on_error
+        self._max_pending = max(1, int(max_pending))
+        self._queue: deque[Callable[[], None]] = deque()
+        self._cond = threading.Condition()
+        self._active = False
+        self._closed = False
+        self._worker = threading.Thread(target=self._run, name="episode-snapshots", daemon=True)
+        self._worker.start()
+
+    def submit(self, task: Callable[[], None]) -> bool:
+        with self._cond:
+            if self._closed:
+                return False
+            if len(self._queue) >= self._max_pending:
+                self._on_error("SnapshotPublisher queue is full; dropped intermediate snapshot")
+                return False
+            self._queue.append(task)
+            self._cond.notify_all()
+            return True
+
+    def flush(self) -> None:
+        with self._cond:
+            while self._queue or self._active:
+                self._cond.wait()
+
+    def close(self) -> None:
+        with self._cond:
+            if self._closed:
+                return
+            self._closed = True
+            self._cond.notify_all()
+        self._worker.join()
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                while not self._queue and not self._closed:
+                    self._cond.wait()
+                if not self._queue and self._closed:
+                    return
+                task = self._queue.popleft()
+                self._active = True
+            try:
+                task()
+            except Exception as error:  # noqa: BLE001 - observation failure must not erase physical receipts.
+                self._on_error(f"{type(error).__name__}: {error}")
+            finally:
+                with self._cond:
+                    self._active = False
+                    self._cond.notify_all()
 
 
 class EnvironmentService:
@@ -111,11 +168,18 @@ class EnvironmentService:
         if self._image_stride and artifacts.root is not None:
             self._info.capabilities.append("sampled_image_index")
         self._next_image_step = 0
+        self._last_sampled_step = -1
         self._current_state_version = 0
         self._publication_error: str | None = None
+        self._capture_cameras = getattr(backend, "capture_cameras", None)
+        self._snapshot_publisher = _SnapshotPublisher(on_error=self._set_publication_error)
         self.primitive = PrimitiveExecutor(backend, on_step=self._on_step)
         if self._image_stride is not None and hasattr(backend, "set_image_recording_callback"):
             backend.set_image_recording_callback(self._record_native_sample)
+
+    def _set_publication_error(self, message: str | None) -> None:
+        with self._state_lock:
+            self._publication_error = message
 
     def initialize(self) -> dict:
         """Publish the state prepared by the host; connecting clients never reset it."""
@@ -252,6 +316,7 @@ class EnvironmentService:
             with self._state_lock:
                 self._lifecycle = "finishing"
             try:
+                self._snapshot_publisher.close()
                 outcome = self.backend.finish(request.reason, request.status)
                 native_instruction = self._info.metadata.get("instruction", self._info.task)
                 if request.instruction is not None and request.instruction != native_instruction:
@@ -275,6 +340,7 @@ class EnvironmentService:
     def close(self, reason: str = "server_shutdown") -> None:
         """Host shutdown waits for the episode's current action before releasing it."""
         with self._motion_lock:
+            self._snapshot_publisher.close()
             if not self._closed:
                 try:
                     if self._outcome is None:
@@ -326,15 +392,9 @@ class EnvironmentService:
                 self._fail(identity, error, "unknown")
                 raise ServiceError("execution_unknown", "Native execution did not return a complete receipt",
                                    status=500, execution_status="unknown") from error
-            snapshot = None
-            publication_error = None
-            try:
-                if (self._action_snapshot_interval == 1 or after.ended
-                        or after.native_steps - self._last_action_snapshot_step >= self._action_snapshot_interval):
-                    snapshot = self._capture(record=True, sample=True)
-                    self._last_action_snapshot_step = after.native_steps
-            except Exception as error:  # noqa: BLE001 - preserve the physical receipt if publication fails.
-                publication_error = f"{type(error).__name__}: {error}"
+            with self._state_lock:
+                self._current_state_version = after.state_version
+            publication_error = self._schedule_step_snapshot(after)
             trace, archive_error = self._archive({
                 "identity": identity.model_dump(), "state_before": before.model_dump(),
                 "state_after": after.model_dump(), "feedback": feedback,
@@ -347,12 +407,72 @@ class EnvironmentService:
                 status = "rejected"
             result = ActionReply(
                 identity=identity, state_before=before, state_after=after,
-                feedback=feedback, snapshot=snapshot, trace=trace,
+                feedback=feedback, snapshot=None, trace=trace,
                 artifact_error=archive_error or publication_error,
                 execution_status=status,
             ).model_dump(mode="json")
             self._complete(identity, result)
             return result
+
+    def _schedule_step_snapshot(self, after) -> str | None:
+        """Queue step observation publication off the /steps request path."""
+        has_cameras = bool(self._info.environment.cameras)
+        sampled_step: int | None = None
+        if self._image_stride is not None:
+            if not has_cameras:
+                return None
+            step = after.native_steps
+            due = step >= self._next_image_step or (after.ended and step > self._last_sampled_step)
+            if not due:
+                return None
+            sampled_step = step
+            self._next_image_step = (step // self._image_stride + 1) * self._image_stride
+            self._last_sampled_step = step
+            self._last_action_snapshot_step = step
+        else:
+            if not (self._action_snapshot_interval == 1 or after.ended
+                    or after.native_steps - self._last_action_snapshot_step >= self._action_snapshot_interval):
+                return None
+            self._last_action_snapshot_step = after.native_steps
+        self._last_published_step = after.native_steps
+
+        if self._capture_cameras is not None:
+            state_payload = after.model_dump(mode="json")
+            state_version = after.state_version
+            ended = after.ended
+            episode_id = self._info.episode_id
+            capture_cameras = self._capture_cameras
+
+            def publish_live() -> None:
+                captured_at, frames = capture_cameras(None)
+                captured = CapturedObservation(
+                    episode_id, state_version, captured_at, state_payload, frames, terminated=ended,
+                )
+                self._publish_prepared(captured, record=True, retain=True, sampled_step=sampled_step)
+
+            self._snapshot_publisher.submit(publish_live)
+            return None
+
+        try:
+            captured = self.backend.capture(None, high_resolution=False).freeze()
+        except Exception as error:  # noqa: BLE001 - preserve the physical receipt if capture fails.
+            return f"{type(error).__name__}: {error}"
+
+        def publish_frozen() -> None:
+            self._publish_prepared(captured, record=True, retain=True, sampled_step=sampled_step)
+
+        self._snapshot_publisher.submit(publish_frozen)
+        return None
+
+    def _publish_prepared(self, captured: CapturedObservation, *, record: bool,
+                          retain: bool, sampled_step: int | None) -> dict:
+        captured = replace(captured, episode_id=self._info.episode_id)
+        result = self.snapshots.publish(captured, record=record, retain=retain, sampled_step=sampled_step)
+        with self._state_lock:
+            if captured.state_version > self._current_state_version:
+                self._current_state_version = captured.state_version
+            self._publication_error = None
+        return result
 
     def _capture(self, request: CaptureRequest | None = None, *, record: bool = False,
                  sample: bool = False) -> dict:
@@ -370,19 +490,26 @@ class EnvironmentService:
                                         sampled_step=sampled_step)
         if sampled_step is not None:
             self._next_image_step = (sampled_step // stride + 1) * stride
+            self._last_sampled_step = sampled_step
         if "native_steps" in captured.state:
             self._last_published_step = captured.state["native_steps"]
         with self._state_lock:
-            self._current_state_version = captured.state_version
+            self._current_state_version = max(self._current_state_version, captured.state_version)
         return result
 
     def _record_native_sample(self, captured: CapturedObservation) -> None:
         """Record a sample captured inside a multi-step native command."""
-        try:
-            self._publish_capture(captured, record=False, sample=True)
-        except Exception as error:  # noqa: BLE001 - preserve the native command receipt.
-            with self._state_lock:
-                self._publication_error = f"{type(error).__name__}: {error}"
+        stride = self._image_stride
+        step = captured.state.get("native_steps", captured.state_version)
+        sampled_step = step if stride is not None and step >= self._next_image_step and captured.cameras else None
+        if sampled_step is None:
+            return
+        self._next_image_step = (sampled_step // stride + 1) * stride
+        self._last_sampled_step = sampled_step
+        frozen = captured.freeze()
+        self._snapshot_publisher.submit(
+            lambda: self._publish_prepared(frozen, record=False, retain=True, sampled_step=sampled_step)
+        )
 
     def _on_step(self, state) -> None:
         with self._state_lock:
@@ -392,14 +519,32 @@ class EnvironmentService:
         interval = self._info.environment.observation_interval_steps
         if state.native_steps - self._last_published_step < interval:
             return
+        self._last_published_step = state.native_steps
+        if self._capture_cameras is not None:
+            state_payload = state.model_dump(mode="json")
+            state_version = state.state_version
+            ended = state.ended
+            episode_id = self._info.episode_id
+            capture_cameras = self._capture_cameras
+
+            def publish_live() -> None:
+                captured_at, frames = capture_cameras(None)
+                captured = CapturedObservation(
+                    episode_id, state_version, captured_at, state_payload, frames, terminated=ended,
+                )
+                self._publish_prepared(captured, record=False, retain=True, sampled_step=None)
+
+            self._snapshot_publisher.submit(publish_live)
+            return
         try:
-            self._capture(record=False)
-            with self._state_lock:
-                self._publication_error = None
+            frozen = self.backend.capture(None, high_resolution=False).freeze()
         except Exception as error:  # noqa: BLE001 - acknowledged steps remain authoritative.
             # Observation failure must not erase acknowledged physical execution.
-            with self._state_lock:
-                self._publication_error = f"{type(error).__name__}: {error}"
+            self._set_publication_error(f"{type(error).__name__}: {error}")
+            return
+        self._snapshot_publisher.submit(
+            lambda: self._publish_prepared(frozen, record=False, retain=True, sampled_step=None)
+        )
 
     def _archive(self, data: dict) -> tuple[dict | None, str | None]:
         try:

@@ -8,6 +8,7 @@ from pathlib import Path
 from evoab.agent.context.prompt import PromptContribution, get_prompts_dir
 from evoab.runtime.scheduler import ToolExecutionPolicy
 from evoab.envs.observation.hub import ObservationData, ObservationHub
+from evoab.envs.protocol.snapshots import image_media_type_for_path
 from evoab.tools.observation import build_observation_tools
 from evoab.tools.toolkit import ImageAttachment, ToolDef
 
@@ -82,7 +83,9 @@ def _attach_images(handler, root):
         snapshot = output.extra.get("observation")
         if snapshot:
             for name, path in snapshot["image_paths"].items():
-                output.images.append(ImageAttachment(data=Path(path).read_bytes(), name=name, mime_type="image/png"))
+                output.images.append(ImageAttachment(
+                    data=Path(path).read_bytes(), name=name, mime_type=image_media_type_for_path(path),
+                ))
             output.extra["observation"] = _public_reference(snapshot, root)
         for item in output.extra.get("observations", []):
             item["observation"] = _public_reference(item["observation"], root)

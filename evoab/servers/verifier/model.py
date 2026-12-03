@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from evoab.agent.models.catalog import ModelClient
+from evoab.envs.protocol.snapshots import image_media_type_for_path
 from evoab.records.artifacts.usage import llm_call_scope
 from evoab.servers.errors import ServiceError
 
@@ -191,8 +192,9 @@ def evaluate(preset: str, run: dict, native: dict, actions: list, samples: list,
                 for label, path in batch:
                     allowed.add(label["event_seq"])
                     encoded = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+                    media_type = image_media_type_for_path(path)
                     content.extend([{"type": "text", "text": json.dumps(label)},
-                                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}])
+                                    {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{encoded}"}}])
                 with llm_call_scope(run_dir, role="verifier", phase="verifier", preset=preset):
                     reply = client.complete([{"role": "system", "content": final_prompt if final else NOTES_PROMPT},
                                              {"role": "user", "content": content}])
