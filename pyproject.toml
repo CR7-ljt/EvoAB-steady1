@@ -58,6 +58,7 @@ include = ["evoab*"]
 namespaces = false
 
 [tool.setuptools.package-data]
+"evoab.embody.openarm" = ["*.toml", "Dockerfile", "*.sdf"]
 "evoab.apps.web" = ["static/*.html", "static/*.js", "static/*.css"]
 "evoab.apps.studio" = ["static/*.html", "static/*.js", "static/*.css", "static/model-assets/*", "static/*.txt"]
 "evoab" = ["py.typed"]

@@ -229,6 +229,17 @@ Tools report what an action did in `ToolOutput.action` (`executed` none/some/unk
 | **An action model** | An `ActorBackend` registered in `servers/actor/registry.py`; environment-specific conversion stays in the integration's binding. |
 | **A model vendor** | Add a provider and preset with `evoab models` (or Studio, 设置 → 模型); no code changes. |
 
+### Read-only move feasibility
+
+The gripper tools expose `check_move_feasibility` when the selected episode
+provides live state and pose-path IK. The tool builds nominal waypoints for
+that episode and delegates the check to its backend. A new embodiment adds
+`measure_state()` and `check_pose_path()` to its adapter, with no tool schema
+change. The path check starts from measured joints, runs under the motion
+lock, and returns the first failed waypoint without sending motion commands.
+R1 Lite uses its configured kinematics. OpenArm Gazebo uses the same native
+IK as pose execution and verifies each solution with forward kinematics.
+
 ## Validation
 
 ```bash
