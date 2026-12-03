@@ -12,10 +12,12 @@ import numpy as np
 from numpy.typing import ArrayLike
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from evoab.embody.capsule_path import SerialCapsuleGuard
 from evoab.envs.protocol.contracts import FiniteFloat, Pose, PosePathFailure, RequestRejected
 from evoab.tools.gripper.pose import quaternion_multiply, rpy_to_quaternion
 
 from .interface import ARMS, arm_joints, same_pose
+from .self_collision import make_r1_collision
 
 
 class IKGuards(BaseModel):
@@ -41,6 +43,7 @@ class KinematicsConfig(BaseModel):
     base_link: str = Field(min_length=1)
     tip_links: dict[Literal["left", "right"], str]
     guards: IKGuards = Field(default_factory=IKGuards)
+    capsule_self_collision: bool = False
 
     @model_validator(mode="after")
     def check_links(self) -> KinematicsConfig:
@@ -93,10 +96,14 @@ class KinematicArm:
 
 
 class PosePathIK:
-    def __init__(self, reference: np.ndarray, arms: dict[str, KinematicArm], guards: IKGuards | None = None):
+    def __init__(
+        self, reference: np.ndarray, arms: dict[str, KinematicArm], guards: IKGuards | None = None,
+        *, capsule_guards: dict[str, SerialCapsuleGuard] | None = None,
+    ):
         self.reference = reference.copy()
         self.arms = arms
         self.guards = guards or IKGuards()
+        self.capsule_guards = capsule_guards or {}
         self.limits = {side: arm.limits.copy() for side, arm in arms.items()}
         self.controller_limits = {side: np.tile([-np.inf, np.inf], (len(arm.qpos), 1))
                                   for side, arm in arms.items()}
@@ -207,7 +214,7 @@ class PosePathIK:
         return self.check_path(waypoints, seed, self.poses(seed))
 
     def check_path(self, waypoints: list[dict[str, Pose]], seed: np.ndarray,
-                   start_poses: dict[str, Pose]) -> PosePathFailure | None:
+                   start_poses: dict[str, Pose], *, check_self_collision: bool = True) -> PosePathFailure | None:
         previous = start_poses
         for index, waypoint in enumerate(waypoints):
             if waypoint.keys() != self.arms.keys():
@@ -219,6 +226,16 @@ class PosePathIK:
                 if isinstance(joints, PosePathFailure):
                     return joints
                 next_seed[arm.qpos] = joints
+            if check_self_collision:
+                for side, guard in self.capsule_guards.items():
+                    indices = self.arms[side].qpos
+                    contact = guard.check_segment(seed[indices], next_seed[indices])
+                    if contact is not None:
+                        return PosePathFailure(
+                            arm=side, waypoint_index=index, reason="self_collision",
+                            collision_links=contact.links, collision_clearance_m=contact.clearance_m,
+                            segment_fraction=contact.segment_fraction,
+                        )
             seed = next_seed
             previous = waypoint
         return None
@@ -238,6 +255,7 @@ def load_hardware_kinematics(
     tip_links: dict[str, str],
     joint_names: dict[str, list[str]],
     guards: IKGuards | None = None,
+    *, capsule_self_collision: bool = False,
 ) -> PosePathIK:
     """Read the rigid mounts, revolute axes and SDK tip frames from an expanded URDF."""
     robot = ET.parse(urdf).getroot()
@@ -246,6 +264,7 @@ def load_hardware_kinematics(
         raise ValueError("The kinematics URDF must define the configured base and tip links")
     by_child = {joint.find("child").attrib["link"]: joint for joint in robot.findall("joint")}
     arms = {}
+    capsule_guards = {}
     offset = 0
     for side, tip_link in tip_links.items():
         chain = {}
@@ -264,10 +283,13 @@ def load_hardware_kinematics(
         position = np.zeros(3)
         orientation = np.array([1., 0., 0., 0.])
         anchors, axes, limits = [], [], []
+        frames = {}
         for joint in reversed(chain.values()):
             origin = joint.find("origin")
             position = position + _rotation_matrix(orientation) @ _vector(origin, "xyz", "0 0 0")
             orientation = quaternion_multiply(orientation, rpy_to_quaternion(_vector(origin, "rpy", "0 0 0")))
+            if capsule_self_collision:
+                frames[joint.find("child").attrib["link"]] = (position, _rotation_matrix(orientation))
             if joint.attrib["type"] == "fixed":
                 continue
             axis = _vector(joint.find("axis"), "xyz", "1 0 0")
@@ -285,5 +307,8 @@ def load_hardware_kinematics(
             limits.append((lower, upper))
         qpos = np.arange(offset, offset + len(active))
         arms[side] = KinematicArm.from_reference(qpos, limits, anchors, axes, position, orientation)
+        if capsule_self_collision:
+            model = arms[side]
+            capsule_guards[side] = make_r1_collision(side, model.offsets[:-1], model.axes, frames)
         offset += len(active)
-    return PosePathIK(np.zeros(offset), arms, guards)
+    return PosePathIK(np.zeros(offset), arms, guards, capsule_guards=capsule_guards)

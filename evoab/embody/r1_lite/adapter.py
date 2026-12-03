@@ -146,6 +146,7 @@ class R1LiteHardware:
             self._ik = load_hardware_kinematics(
                 model.urdf, model.base_link, model.tip_links,
                 {arm.name: arm.joint_names for arm in self.description.arms}, model.guards,
+                capsule_self_collision=model.capsule_self_collision,
             )
             self._kinematics_seed(self.feedback)
             self.check_pose_path = self._check_pose_path
@@ -258,7 +259,7 @@ class R1LiteHardware:
         if self.config.kinematics is not None:
             seed = self._kinematics_seed(self.feedback)
             measured_poses = {side: arm.pose for side, arm in self.feedback.arms.items()}
-            failure = self._ik.check_path([waypoint], seed, measured_poses)
+            failure = self._ik.check_path([waypoint], seed, measured_poses, check_self_collision=False)
             if failure is not None:
                 return rejected_ik_step(failure, self._state())
 

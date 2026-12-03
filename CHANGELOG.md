@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Share sampled capsule clearance across OpenArm and R1 Lite
+  `check_move_feasibility`. R1 Lite MuJoCo enables the profile with its
+  pose-path check. Calibrated stock hardware can enable the profile with
+  `[kinematics].capsule_self_collision`.
+
 - OpenArm `check_move_feasibility` checks sampled paths for overlap between
   configured rigid links of the active arm. A `self_collision` failure reports
   the link pair, signed clearance in metres, and fraction of the failed

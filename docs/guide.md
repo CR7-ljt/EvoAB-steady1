@@ -255,6 +255,12 @@ the RGB observations and reports native `task_success: true`.
 
 ### Read-only R1 Lite kinematics
 
+The MuJoCo pose-path check includes sampled same-arm capsule clearance. The
+profile covers the arm base, six rigid arm links, and gripper body. Each
+arm is checked separately. Neighbouring links and the link4–link6 wrist
+pair with overlapping home-pose envelopes are excluded. Inter-arm and world collisions, gripper fingers,
+wrist cameras, and carried objects are outside this profile.
+
 Use the MuJoCo backend’s `kinematics_check` task to test reachability from an all-zero joint state.
 It loads the R1 Lite model with grasp sites between the fingertips, with the base and torso fixed
 and both arm and gripper joint positions set to zero. The scene contains only
@@ -368,8 +374,15 @@ from fresh measured joints before publishing either arm or gripper target.
 A refusal returns `accepted=false` and `execution_outcome="none"` for that
 step. Earlier accepted steps may already have moved the robot. The actor can
 request a whole-path preview separately. Galaxea still chooses the executed
-joint trajectory for each accepted pose. Collision detection and runtime
-encoder monitoring are outside this check.
+joint trajectory for each accepted pose.
+
+On hardware with the stock R1 Lite link geometry, set
+`capsule_self_collision = true` in `[kinematics]` to enable the same capsule
+profile for `check_move_feasibility`. The calibrated URDF must provide the
+arm base, six moving links, and gripper body frames on each chain. A sampled
+overlap is reported with `self_collision`, the link pair, signed clearance,
+and the fraction of the failed waypoint segment. The hardware execution
+check continues to use its existing kinematic guards.
 
 
 ```bash
