@@ -23,6 +23,7 @@ from evoab.embody.r1_lite.interface import (
     same_pose, select_cameras, validate_path_start, validate_pose_commands, within_pose_step,
 )
 from evoab.embody.r1_lite.kinematics import IKGuards, KinematicArm, KinematicsConfig, PosePathIK
+from evoab.embody.r1_lite.self_collision import make_r1_collision, r1_capsule_links
 from evoab.envs.simulation import serve_episode, server_parser, source_root
 
 GALAXEA_REVISION = "abe7f5161eeaa150e6eaffdf443af5df7f23f356"
@@ -144,6 +145,7 @@ class Arm:
 
 class R1Lite:
     tabletop = True
+    capsule_preflight = False
     image_size = (CAMERA_HEIGHT, CAMERA_WIDTH)
 
     def __init__(self, asset_dir: Path, episode_id: str, seed: int, max_steps: int, *, guards: IKGuards | None = None):
@@ -153,9 +155,16 @@ class R1Lite:
         self.data = mujoco.MjData(self.model)
         self.arms = {side: Arm.from_model(self.model, side) for side in ARMS}
         mujoco.mj_kinematics(self.model, self.data)
-        self.ik = PosePathIK(self.model.qpos0, {
-            side: arm.chain_at_reference(self.model, self.data) for side, arm in self.arms.items()
-        }, guards)
+        chains = {side: arm.chain_at_reference(self.model, self.data) for side, arm in self.arms.items()}
+        capsule_guards = {}
+        if self.capsule_preflight:
+            for side, chain in chains.items():
+                frames = {}
+                for name in r1_capsule_links(side):
+                    body = self.data.body(name)
+                    frames[name] = (body.xpos, body.xmat.reshape(3, 3))
+                capsule_guards[side] = make_r1_collision(side, chain.offsets[:-1], chain.axes, frames)
+        self.ik = PosePathIK(self.model.qpos0, chains, guards, capsule_guards=capsule_guards)
         self.episode_id = episode_id
         self.seed = seed
         self.max_steps = max_steps
@@ -297,7 +306,9 @@ class R1Lite:
 
 
 class R1LiteWithPoseCheck(R1Lite):
-    """Expose the same optional read-only kinematic check as configured hardware."""
+    """Expose the read-only kinematic and capsule path check."""
+
+    capsule_preflight = True
 
     def check_pose_path(self, request: PosePathCheckRequest) -> PosePathFailure | None:
         measured = self.read_state()

@@ -3,7 +3,8 @@
 import math
 from functools import cached_property
 
-from evoab.embody.openarm.self_collision import OpenArmSelfCollision
+from evoab.embody.capsule_path import SerialCapsuleGuard
+from evoab.embody.openarm.self_collision import make_openarm_collision
 from evoab.envs.protocol.contracts import Pose, PosePathFailure
 
 
@@ -14,7 +15,7 @@ def pose_matches(actual: Pose, target: Pose, position_tolerance: float, orientat
 
 
 def _check_path(
-    side: str, joints: list[float], targets: list[Pose], collision: OpenArmSelfCollision,
+    side: str, joints: list[float], targets: list[Pose], collision: SerialCapsuleGuard,
 ) -> PosePathFailure | None:
     """Check successive IK solutions in arm_origin using the execution solver."""
     from robot_runtime.openarm_ik import fk, step
@@ -47,8 +48,8 @@ class OpenArmKinematics:
         self.side = side
 
     @cached_property
-    def _collision(self) -> OpenArmSelfCollision:
-        return OpenArmSelfCollision(self.side)
+    def _collision(self) -> SerialCapsuleGuard:
+        return make_openarm_collision(self.side)
 
     def check_joint_pose_path(
         self, joints: dict[str, list[float]], waypoints: list[dict[str, Pose]],

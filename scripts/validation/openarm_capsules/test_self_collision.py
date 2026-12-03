@@ -4,7 +4,7 @@ from robot_runtime.openarm_ik import arm, fk
 
 from evoab.embody.feasibility import check_pose_path
 from evoab.embody.openarm.kinematics import OpenArmKinematics
-from evoab.embody.openarm.self_collision import OpenArmSelfCollision
+from evoab.embody.openarm.self_collision import make_openarm_collision
 from evoab.envs.protocol.contracts import Pose, PosePathCheckReply
 
 
@@ -52,7 +52,7 @@ class OpenArmPathTests(unittest.TestCase):
         self.assertEqual(data["segment_fraction"], 0)
 
     def test_detects_same_arm_collision_between_clear_poses(self):
-        guard = OpenArmSelfCollision("left")
+        guard = make_openarm_collision("left")
         start = [-3.417, -0.061, 1.156, 2.228, 0.888, 0.589, -0.51]
         end = [0.071, -0.88, 1.27, 2.355, -1.037, 0.318, 0.989]
         self.assertIsNone(guard.check_segment(start, start))

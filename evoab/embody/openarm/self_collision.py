@@ -2,13 +2,7 @@
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
-from typing import Sequence
-
-import numpy as np
-
-from evoab.embody.capsule_geometry import segment_distance
+from evoab.embody.capsule_path import LinkCapsule, SerialCapsuleGuard, nonadjacent_pairs
 
 # Metres, link-local. Capsules enclose the collision STL vertices in
 # enactic/openarm_description at e36b9fda795ecaad8c0ef8c71a34f2fd4dd9f532.
@@ -27,63 +21,21 @@ _MIRRORED_LINKS = {"base_link", "link1", "link2", "link5", "link6", "ee_base_lin
 # These close-neighbour envelopes overlap in the nominal home pose:
 # base/shoulder, shoulder/upper arm, and forearm/gripper across the wrist.
 _NEIGHBOUR_ENVELOPE_EXCLUSIONS = {("base_link", "link2"), ("link1", "link3"), ("link5", "ee_base_link")}
-_MAX_SAMPLE_DELTA_RAD = 0.05
 
 
-@dataclass(frozen=True)
-class SelfCollision:
-    links: tuple[str, str]
-    clearance_m: float
-    segment_fraction: float
+def make_openarm_collision(side: str) -> SerialCapsuleGuard:
+    from robot_runtime.openarm_ik import arm
 
-
-def _axis_matrix(axis: Sequence[float]) -> tuple[np.ndarray, np.ndarray]:
-    x, y, z = axis
-    vector = np.asarray(axis, dtype=float)
-    return np.outer(vector, vector), np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
-
-
-class OpenArmSelfCollision:
-    def __init__(self, side: str):
-        from robot_runtime.openarm_ik import arm
-
-        model = arm(side)
-        self._hinges = tuple((np.asarray(hinge.origin), *_axis_matrix(hinge.axis)) for hinge in model.hinges)
-        self._names = tuple(f"openarm_{side}_{name}" for name, *_ in _RIGHT_CAPSULES)
-        self._endpoints = np.asarray([(start, end) for _, start, end, _ in _RIGHT_CAPSULES])
-        if side == "left":
-            for index, (name, *_) in enumerate(_RIGHT_CAPSULES):
-                if name in _MIRRORED_LINKS:
-                    self._endpoints[index, :, 1] *= -1
-        self._radii = tuple(radius for _, _, _, radius in _RIGHT_CAPSULES)
-        self._identity = np.eye(3)
-        links = tuple(name for name, *_ in _RIGHT_CAPSULES)
-        self._pairs = tuple(
-            (a, b) for a, name in enumerate(links) for b in range(a + 2, len(links))
-            if (name, links[b]) not in _NEIGHBOUR_ENVELOPE_EXCLUSIONS
-        )
-
-    def _placed_endpoints(self, joints: np.ndarray) -> np.ndarray:
-        rotation, translation = self._identity, np.zeros(3)
-        endpoints = np.empty_like(self._endpoints)
-        endpoints[0] = self._endpoints[0]
-        for index, ((offset, outer, cross), angle) in enumerate(zip(self._hinges, joints), 1):
-            translation = translation + rotation @ offset
-            cosine, sine = math.cos(angle), math.sin(angle)
-            rotation = rotation @ (cosine * self._identity + (1 - cosine) * outer + sine * cross)
-            endpoints[index] = self._endpoints[index] @ rotation.T + translation
-        return endpoints
-
-    def check_segment(self, start: Sequence[float], end: Sequence[float]) -> SelfCollision | None:
-        """Return the first sampled interference, including the segment endpoints."""
-        initial, target = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
-        delta = target - initial
-        intervals = max(1, math.ceil(float(np.max(np.abs(delta))) / _MAX_SAMPLE_DELTA_RAD))
-        for index in range(intervals + 1):
-            fraction = index / intervals
-            endpoints = self._placed_endpoints(initial + fraction * delta)
-            for a, b in self._pairs:
-                gap = segment_distance(*endpoints[a], *endpoints[b]) - self._radii[a] - self._radii[b]
-                if gap <= 0:
-                    return SelfCollision((self._names[a], self._names[b]), gap, fraction)
-        return None
+    model = arm(side)
+    prefix = f"openarm_{side}_"
+    capsules = []
+    for index, (name, start, end, radius) in enumerate(_RIGHT_CAPSULES):
+        if side == "left" and name in _MIRRORED_LINKS:
+            start = (start[0], -start[1], start[2])
+            end = (end[0], -end[1], end[2])
+        capsules.append(LinkCapsule(prefix + name, index, start, end, radius))
+    excluded = {frozenset(prefix + name for name in pair) for pair in _NEIGHBOUR_ENVELOPE_EXCLUSIONS}
+    return SerialCapsuleGuard(
+        [hinge.origin for hinge in model.hinges], [hinge.axis for hinge in model.hinges],
+        capsules, nonadjacent_pairs(capsules, excluded),
+    )
