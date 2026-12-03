@@ -19,7 +19,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 from robot_runtime.openarm_control.trajectory import DEFAULT_ACTION_NAME, retime_joint_positions
-from robot_runtime.openarm_ik import ORIGIN_FRAME, arm, fk, step
+from robot_runtime.openarm_ik import ORIGIN_FRAME, arm, step
 
 FINGER_SPEED_RAD_S = 1.0
 
@@ -113,32 +113,10 @@ def send_target(side, measured, joints, opening):
         node.destroy_node()
 
 
-def pose_matches(actual, target, position_tolerance, orientation_tolerance):
-    if not all(map(math.isfinite, actual)):
-        return False
-    dot = abs(sum(a * b for a, b in zip(actual[3:], target[3:])))
-    return (math.dist(actual[:3], target[:3]) <= position_tolerance
-            and 2 * math.acos(min(1.0, dot)) <= orientation_tolerance)
-
-
-def check_path(side, measured, values):
-    seed, start, targets = values[:7], values[7:14], values[14:]
-    if (max(abs(a - b) for a, b in zip(seed, measured["joints"])) > 0.01
-            or not pose_matches(measured["pose"], start, 0.001, 0.01)):
-        return {"stale": True}
-    joints = measured["joints"]
-    for offset in range(0, len(targets), 7):
-        target = targets[offset:offset + 7]
-        joints = step(side, joints, target)
-        if not pose_matches(fk(side, joints), target, 0.005, 0.05):
-            return {"stale": False, "failed_waypoint": offset // 7}
-    return {"stale": False, "failed_waypoint": None}
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("side", choices=("left", "right"))
-    parser.add_argument("operation", choices=("read", "capture", "home", "step", "joints", "check"))
+    parser.add_argument("operation", choices=("read", "capture", "home", "step", "joints"))
     parser.add_argument("target", nargs="*", type=float)
     args = parser.parse_args()
     rclpy.init(args=[])
@@ -162,8 +140,6 @@ def main():
                     or max(abs(q - h) for q, h in zip(after["joints"], goal)) > 0.04):
                 raise RuntimeError("Gazebo did not reach the initial elbow-bent configuration")
             result = {**receipt, "sample": after, "joint_target": goal}
-        if args.operation == "check":
-            result = check_path(args.side, measured, args.target)
         print(json.dumps(result, allow_nan=False), flush=True)
     finally:
         rclpy.shutdown()

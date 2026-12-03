@@ -16,6 +16,7 @@ from evoab.envs.protocol.contracts import (
 from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
 
 from . import reach_instruction
+from .kinematics import OpenArmKinematics, pose_matches
 
 LIFT_M = 0.04
 POSITION_TOL_M = 0.005
@@ -25,6 +26,7 @@ ORIENTATION_TOL_RAD = 0.05
 class OpenArmAdapter:
     def __init__(self, native, side, run_id):
         self.native, self.side, self.run_id = native, side, run_id
+        self.kinematics = OpenArmKinematics(side)
         home = native("home")
         self.sample = home["sample"]
         self.joint_target = home["joint_target"]
@@ -71,16 +73,13 @@ class OpenArmAdapter:
         start = request.start.state.arms[self.side]
         if len(start.joints) != 7:
             raise RequestRejected("The start must include seven measured OpenArm joints")
-        targets = [value for waypoint in request.waypoints
-                   for value in (*waypoint[self.side].position, *waypoint[self.side].quaternion)]
-        result = self.native("check", *start.joints, *start.control_pose.position,
-                             *start.control_pose.quaternion, *targets)
-        if result["stale"]:
+        sample = self.native("read")["sample"]
+        actual_pose = Pose(position=sample["pose"][:3], quaternion=sample["pose"][3:])
+        joints = sample["joints"]
+        if (any(abs(before - now) > 0.01 for before, now in zip(start.joints, joints))
+                or not pose_matches(actual_pose, start.control_pose, 0.001, 0.01)):
             raise RequestRejected("OpenArm moved since the pose path start was measured")
-        index = result["failed_waypoint"]
-        if index is None:
-            return None
-        return PosePathFailure(arm=self.side, waypoint_index=index, reason="ik_no_solution")
+        return self.kinematics.check_joint_pose_path({self.side: joints}, request.waypoints)
 
     def validate_commands(self, commands, mode):
         for command in commands:

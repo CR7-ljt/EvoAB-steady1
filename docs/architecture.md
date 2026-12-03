@@ -237,8 +237,18 @@ that episode and delegates the check to its backend. A new embodiment adds
 `measure_state()` and `check_pose_path()` to its adapter, with no tool schema
 change. The path check starts from measured joints, runs under the motion
 lock, and returns the first failed waypoint without sending motion commands.
-R1 Lite uses its configured kinematics. OpenArm Gazebo uses the same native
-IK as pose execution and verifies each solution with forward kinematics.
+For offline callers, use
+`evoab.embody.feasibility.check_pose_path(model, joints, waypoints)` with a
+configured `OpenArmKinematics(side)` or the R1 Lite model returned by
+`load_hardware_kinematics(...)` from their respective kinematics modules.
+Supply joint angles in radians in the configured joint order and complete
+waypoints keyed by arm. Targets are expressed in the model's base frame
+(`arm_origin` for OpenArm, configured URDF base link for R1 Lite), with metre
+positions and WXYZ quaternions. OpenArm requires RuboClaw's native IK/FK
+package on the Python import path. The result reports feasibility, the
+solved waypoint count and the first failure. No episode or simulator is
+needed. Online, the adapter checks the freshness of the starting state
+before solving.
 
 ## Validation
 

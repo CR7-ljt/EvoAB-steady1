@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Expose one simulator-independent pose-path validation API for configured
+  R1 Lite and OpenArm models. OpenArm uses RuboClaw IK/FK outside Gazebo.
+
 - Add OpenArm 2.0 Gazebo pose-path feasibility through the shared
   `check_move_feasibility` tool, alongside the existing R1 Lite backends.
   Select the OpenArm simulator with `--robot openarm --backend gazebo`.

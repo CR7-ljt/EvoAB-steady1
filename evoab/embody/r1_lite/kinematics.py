@@ -195,6 +195,17 @@ class PosePathIK:
                                    exceeded_joint_indices=np.flatnonzero(blocked).tolist())
         return PosePathFailure(arm=side, waypoint_index=waypoint_index, reason="ik_no_solution")
 
+    def check_joint_pose_path(
+        self, joints: dict[str, list[float]], waypoints: list[dict[str, Pose]],
+    ) -> PosePathFailure | None:
+        if joints.keys() != self.arms.keys() or any(
+            len(joints[side]) != len(arm.qpos) or not all(map(math.isfinite, joints[side]))
+            for side, arm in self.arms.items()
+        ):
+            raise ValueError("Joint state must contain finite joint angles for every configured R1 Lite arm")
+        seed = self.seed_from_joints(joints)
+        return self.check_path(waypoints, seed, self.poses(seed))
+
     def check_path(self, waypoints: list[dict[str, Pose]], seed: np.ndarray,
                    start_poses: dict[str, Pose]) -> PosePathFailure | None:
         previous = start_poses
