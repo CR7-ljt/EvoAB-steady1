@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Decouple `POST /steps` motion receipts from synchronous camera capture and
+  PNG encoding: `EnvironmentService` now publishes sampled step snapshots
+  asynchronously off the step path (flushing before `finish`), supports native
+  compressed camera frames (`image/jpeg`, `image/png`, `image/webp`) without
+  re-encoding, and splits R1 Lite ROS 2 hardware cameras into a dedicated
+  `--cameras-only` reader with 400 ms `image_recording_stride`.
+
 - Expose one simulator-independent pose-path validation API for configured
   R1 Lite and OpenArm models. OpenArm uses RuboClaw IK/FK outside Gazebo.
 

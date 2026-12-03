@@ -25,8 +25,16 @@ def snapshot_images(client, manifest, cameras=None, *, mirror):
     selected = list(available) if cameras is None else cameras
     if not selected or len(set(selected)) != len(selected) or not set(selected) <= set(available):
         raise RequestRejected("Requested cameras must be distinct and available in the recorded snapshot")
-    return [ImageAttachment(mirror.store.read_bytes(mirror.mirror_ref(available[name]["rgb"])["artifact_id"]),
-                            mime_type="image/png", name=name) for name in selected]
+    images = []
+    for name in selected:
+        ref = available[name]["rgb"]
+        local = mirror.mirror_ref(ref)
+        images.append(ImageAttachment(
+            mirror.store.read_bytes(local["artifact_id"]),
+            mime_type=ref.get("media_type") or local.get("media_type") or "image/png",
+            name=name,
+        ))
+    return images
 
 
 def snapshot_metadata(manifest, cameras, *, mirror):

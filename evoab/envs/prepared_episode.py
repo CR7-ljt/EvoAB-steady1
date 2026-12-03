@@ -102,7 +102,7 @@ class Episode:
         self.latest_feedback = reply.feedback
         # Failed image publication cannot replace an acknowledged state with a stale one.
         self.latest_snapshot = reply.snapshot
-        self._sync_samples((reply.snapshot or {}).get("sample_count", 0))
+        self._sync_samples()
         self.recent_observations.append({"step_id": self.state.native_steps,
             "state": self.state.model_dump(mode="json"), "feedback": reply.feedback,
             "snapshot_id": None if reply.snapshot is None else reply.snapshot["snapshot_id"]})

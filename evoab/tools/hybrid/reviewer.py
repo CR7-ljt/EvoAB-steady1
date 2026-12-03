@@ -9,6 +9,7 @@ from pathlib import Path
 from jsonschema.exceptions import ValidationError
 
 from .decisions import decision_schema
+from evoab.envs.protocol.snapshots import image_media_type_for_path
 from evoab.records.artifacts.usage import llm_call_scope
 
 
@@ -40,8 +41,9 @@ class ChunkReviewer:
         content = [{"type": "text", "text": json.dumps(context, ensure_ascii=False, allow_nan=False)}]
         for name, path in images.items():
             encoded = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+            media_type = image_media_type_for_path(path)
             content.extend([{"type": "text", "text": "Observation: " + name},
-                            {"type": "image_url", "image_url": {"url": "data:image/png;base64," + encoded}}])
+                            {"type": "image_url", "image_url": {"url": f"data:{media_type};base64,{encoded}"}}])
         tools = [{"type": "function", "function": {
             "name": "submit_review", "description": "Submit exactly one review decision for the current proposal.",
             "parameters": decision_schema(context, actions_per_chunk)}}]

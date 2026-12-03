@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import base64
-import io
 import math
 from collections.abc import Callable
 from typing import Literal, Protocol
 
 import numpy as np
-from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from evoab.envs.protocol.contracts import (
@@ -30,7 +28,7 @@ from evoab.envs.protocol.contracts import (
     StepReceipt,
     Vector3,
 )
-from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation
+from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation, sniff_image_media_type
 
 from .interface import (
     ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, rejected_ik_step, robot_description, select_cameras,
@@ -104,6 +102,12 @@ class Feedback(BaseModel):
     images: dict[str, str] = Field(default_factory=dict)
 
 
+class CameraFeedback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    captured_at: FiniteFloat = Field(gt=0)
+    images: dict[str, str] = Field(default_factory=dict)
+
+
 class Transport(Protocol):
     def request(self, operation: str, **payload) -> dict: ...
     def close(self) -> None: ...
@@ -115,9 +119,12 @@ class DispatchRefused(RuntimeError):
 
 class R1LiteHardware:
     check_pose_path: Callable[[PosePathCheckRequest], PosePathFailure | None]
+    capture_cameras: Callable[[list[str] | None], tuple[float, dict[str, CameraFrame]]]
 
-    def __init__(self, transport: Transport, config: HardwareConfig, *, episode_id: str, task: str, instruction: str):
+    def __init__(self, transport: Transport, config: HardwareConfig, *, episode_id: str, task: str,
+                 instruction: str, camera_transport: Transport | None = None):
         self.transport = transport
+        self.camera_transport = camera_transport
         self.config = config
         self.episode_id, self.task, self.instruction = episode_id, task, instruction
         self.steps = 0
@@ -132,6 +139,8 @@ class R1LiteHardware:
             max_step_m=config.max_step_m, max_step_rad=config.max_step_rad, physical_hardware=True,
             cameras=config.camera_topics,
         )
+        if camera_transport is not None:
+            self.capture_cameras = self._capture_cameras
         if config.kinematics is not None:
             model = config.kinematics
             self._ik = load_hardware_kinematics(
@@ -288,23 +297,45 @@ class R1LiteHardware:
     def preview_joints(self, commands: list[JointCommand]) -> dict:
         raise RequestRejected("Joint previews are unavailable")
 
+    @staticmethod
+    def _decode_frames(images: dict[str, str], names: list[str]) -> dict[str, CameraFrame]:
+        if set(images) != set(names):
+            raise ValueError("SDK feedback did not include the requested camera set")
+        frames = {}
+        for name in names:
+            raw = base64.b64decode(images[name], validate=True)
+            frames[name] = CameraFrame(encoded_rgb=raw, media_type=sniff_image_media_type(raw))
+        return frames
+
+    def _capture_cameras(self, cameras: list[str] | None = None) -> tuple[float, dict[str, CameraFrame]]:
+        assert self.camera_transport is not None
+        names = select_cameras(self.description, cameras)
+        if self.fault is not None:
+            raise RequestRejected("A fresh snapshot requires recovery of the robot feedback path")
+        try:
+            payload = CameraFeedback.model_validate(self.camera_transport.request("read_cameras", cameras=names))
+            frames = self._decode_frames(payload.images, names)
+        except (RuntimeError, ValueError, OSError) as error:
+            raise RequestRejected(f"Fresh robot scene is unavailable: {error}") from error
+        return payload.captured_at, frames
+
     def capture(self, cameras=None, *, high_resolution=False) -> CapturedObservation:
         names = select_cameras(self.description, cameras)
         if self.fault is not None:
             raise RequestRejected("A fresh snapshot requires recovery of the robot feedback path")
         try:
-            feedback = self._read(cameras=names)
-            if set(feedback.images) != set(names):
-                raise ValueError("SDK feedback did not include the requested camera set")
-            frames = {}
-            for name in names:
-                with Image.open(io.BytesIO(base64.b64decode(feedback.images[name], validate=True))) as image:
-                    frames[name] = CameraFrame(np.asarray(image.convert("RGB")))
+            if self.camera_transport is not None:
+                feedback = self._read()
+                captured_at, frames = self._capture_cameras(names)
+            else:
+                feedback = self._read(cameras=names)
+                captured_at = feedback.captured_at
+                frames = self._decode_frames(feedback.images, names)
         except (RuntimeError, ValueError, OSError) as error:
             raise RequestRejected(f"Fresh robot scene is unavailable: {error}") from error
         self.feedback = feedback
         return CapturedObservation(
-            self.episode_id, self.state_version, feedback.captured_at,
+            self.episode_id, self.state_version, captured_at,
             self._state().model_dump(mode="json"), frames,
             truncated=self.steps >= self.config.max_episode_steps,
         )
@@ -317,4 +348,8 @@ class R1LiteHardware:
         return dict(self.outcome)
 
     def close(self) -> None:
-        self.transport.close()
+        try:
+            if self.camera_transport is not None:
+                self.camera_transport.close()
+        finally:
+            self.transport.close()
