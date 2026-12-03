@@ -4,6 +4,9 @@ gpu = false
 # Gazebo Classic transport looks up the runtime UID in /etc/passwd.
 root = true
 
+[environment]
+PYTHONPATH = "/opt/openarm/ruboclaw"
+
 [[sources]]
 path = "RuboClaw"
 url = "https://github.com/Ru-hulu/RuboClaw.git"

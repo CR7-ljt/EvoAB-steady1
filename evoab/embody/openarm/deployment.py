@@ -37,6 +37,7 @@ def image_data(args):
 def verify(runtime):
     return query_python(runtime.python, """
 import json, subprocess
+from robot_runtime.openarm_ik import fk, step
 from evoab.embody.openarm.server import ros_command
 subprocess.run(ros_command("/usr/bin/python3", "-c",
     "import rclpy, tf2_ros; from robot_runtime.openarm_ik import step; "
