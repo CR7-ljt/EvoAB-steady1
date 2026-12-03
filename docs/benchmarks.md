@@ -191,6 +191,34 @@ reviewer.
 Each benchmark package's `SOURCE.md` pins the sources, assets and weights it was
 validated with.
 
+## OpenArm capsule clearance probe
+
+The standalone probe in `scripts/validation/openarm_capsules/` reads the
+existing OpenArm Gazebo instance's `/robot_description` and `/joint_states`.
+It fits capsules to the URDF collision geometry and reports the closest pair
+of links across the arms, their surface clearance, and the requested margin.
+The probe has no EvoAB runtime dependency and publishes no commands.
+
+Run it on the Gazebo host or inside its ROS 2 container with the same ROS
+domain and sourced ROS and workspace setup. The interpreter needs
+`rclpy`, the ROS message packages, NumPy, SciPy, and trimesh, and must be
+able to resolve the URDF mesh paths.
+
+```bash
+python3 scripts/validation/openarm_capsules/gazebo_probe.py --margin-mm 10
+```
+
+To check a sampled path from the measured posture, pass `--goal goals.json`
+with a JSON object mapping arm joint names to targets in radians or metres.
+The margin is chosen by the caller. Capsules conservatively enclose the
+modeled meshes, so they may overlap before the meshes touch. The check
+covers inter-arm link pairs at the sampled poses, with links in the same
+fixed assembly excluded. Obstacles, carried objects, same-arm collisions,
+and the volume swept between samples are outside its scope.
+
+The focused geometry tests run with
+`python3 -m unittest discover -s scripts/validation/openarm_capsules`.
+
 ## Custom benchmarks
 
 Bring your own simulator as a Docker image, Harbor-style: EvoAB adds its
