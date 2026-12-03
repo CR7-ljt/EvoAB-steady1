@@ -147,10 +147,10 @@ class GripperTools(ToolProvider):
                 CHECK_MOVE_FEASIBILITY,
                 "Check IK and the robot's configured kinematic guards along the nominal arm waypoints of a move, starting at "
                 "the measured pose and assuming ideal tracking. Accepts the same arguments as move. "
-                "Returns kinematically_feasible and the checked state_version. On IK failure, "
+                "Returns kinematically_feasible and the checked state_version. If a check fails, "
                 "failure identifies the arm, zero-based waypoint index, and reason. If the step "
                 "budget ends before the target, the reason is step_budget_exhausted. "
-                "This check commands no motion and covers arm kinematics only.",
+                "This check commands no motion and covers only configured model guards.",
                 specs[0].input_schema, readonly=True,
             ))
         return bind_tools([spec for spec in specs if spec.name in self.names], provider_id=self.provider_id,

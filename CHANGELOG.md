@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- OpenArm `check_move_feasibility` checks sampled paths for overlap between
+  configured rigid links of the active arm. A `self_collision` failure reports
+  the link pair, signed clearance in metres, and fraction of the failed
+  waypoint segment.
+
 - Decouple `POST /steps` motion receipts from synchronous camera capture and
   PNG encoding: `EnvironmentService` now publishes sampled step snapshots
   asynchronously off the step path (flushing before `finish`), supports native
