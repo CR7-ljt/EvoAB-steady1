@@ -31,7 +31,6 @@ INTEGRATIONS = ("libero", "libero_pro", "calvin")
 HYBRID = ("calvin", "libero", "libero_pro")
 BASE_TOOLS = {"view_env_state", "capture_scene",
               "locate", "move", "finish"}
-JOBS = set(TOOL_GROUPS["@jobs"])
 
 
 class Environment:
@@ -205,7 +204,6 @@ class CompositionChecks(unittest.TestCase):
                             cfg = config(integration, profile, tool_return_mode=mode)
                             with assembled(cfg, self.directory, command=command) as (assembly, _, owned, actor):
                                 expected = BASE_TOOLS | ({"actor_act"} if profile == "hybrid" else set())
-                                expected |= JOBS if mode == "background" else set()
                                 self.assertEqual(surface(assembly), expected)
                                 self.assertEqual(actor.call_count, int(profile == "hybrid"))
                                 self.assertEqual(len(owned), 2 if profile == "hybrid" else 0)
@@ -217,12 +215,8 @@ class CompositionChecks(unittest.TestCase):
                                 bridge.close()
                                 # Keep actual gripper policies and scheduling; replace only physical work.
                                 result = assembly.executor.call("move", {"steps": 1})
-                                if mode == "immediate":
-                                    self.assertEqual(result.status, "completed")
-                                    self.assertTrue(result.output.success)
-                                else:
-                                    self.assertIsNotNone(result.job_id)
-                                    self.assertTrue(assembly.executor.job_result(result.job_id, 5).output.success)
+                                self.assertEqual(result.status, "completed")
+                                self.assertTrue(result.output.success)
 
     def test_method_validation(self):
         for integration in INTEGRATIONS:
@@ -275,8 +269,8 @@ class CompositionChecks(unittest.TestCase):
             self.assertIn("view_env_state failed", nested.error)
         background = config(tool_return_mode="background", overrides={"roles.main.capabilities": capabilities})
         with assembled(background, self.directory) as (assembly, *_):
-            # In background mode the physical inner call is queued; the user tool waits for it.
-            started = assembly.executor.call("settle", {"steps": 1})
+            # An explicit SDK submission still returns a job handle.
+            started = assembly.executor.submit("settle", {"steps": 1})
             output = started.output or assembly.executor.job_result(started.job_id, 5).output
             self.assertEqual(output.extra, {"held": True})
         with self.assertRaisesRegex(ValueError, "first parameter must be `robot`"):
@@ -284,16 +278,11 @@ class CompositionChecks(unittest.TestCase):
             config(overrides={"roles.main.capabilities": capabilities}).resolve()
 
     def test_recipe_narrows_visibility(self):
-        for mode, jobs in (("background", None), ("background", ["wait_for_tool"])):
-            overrides = {"roles.main.capabilities": [{"id": "episode"}]}
-            if jobs is not None:
-                overrides["roles.main.job_tools"] = jobs
-            with assembled(config(tool_return_mode=mode, overrides=overrides), self.directory) as (assembly, *_):
-                visible = {item["name"] for item in assembly.entry_executor.get_tool_schemas()}
-                self.assertEqual(visible - JOBS, {"finish"})
-                if jobs is not None:
-                    self.assertEqual(visible & JOBS, set(jobs))
-                self.assertFalse(assembly.entry_executor.call("view_env_state", {}).output.success)
+        overrides = {"roles.main.capabilities": [{"id": "episode"}]}
+        with assembled(config(tool_return_mode="background", overrides=overrides),
+                       self.directory) as (assembly, *_):
+            self.assertEqual(surface(assembly), {"finish"})
+            self.assertFalse(assembly.entry_executor.call("view_env_state", {}).output.success)
 
     def test_cli_recipe_and_set(self):
         from evoab.cli import build_parser

@@ -202,15 +202,14 @@ to the active queues. Snapshot timestamps and event IDs are excluded from this
 comparison. Persisted events retain their original event IDs, so the trajectory
 may contain gaps in `event_seq`.
 
-Each tool declares a policy: return mode (`immediate` or `background`) and
-placement (`exclusive` on a resource, or `parallel`). Physical actions,
-`capture_scene` and `finish` share the exclusive `episode` resource and run in
-submission order; background calls return job handles (`wait_for_tool`,
-`get_tool_result`, `cancel_tool`, `flush_queue`). Recipe settings:
+Resource policies determine whether tool executions share an exclusive queue
+or run in parallel. Physical actions, `capture_scene` and `finish` share the
+`episode` resource. Model-facing calls return completed results. SDK callers can
+explicitly submit asynchronous work and retrieve its result through the job API.
 
 | Setting | Values |
 |---|---|
-| `execution.return_mode` | `immediate`, `background` |
+| `execution.return_mode` | Session calls use `immediate`; legacy `background` recipes use the same completed-result behavior |
 | `execution.resource_scheduling` | `per-resource`, `global-serial` |
 | `execution.mode` | `parallel`, or `replanning`: after a failed world-changing action, queued actions are cancelled and new ones are refused until the result is read, the stop is confirmed and a fresh `capture_scene` is taken |
 

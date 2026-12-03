@@ -213,7 +213,7 @@ def apply_to_args(args: Any, compiled: CompiledRecipe, *, explicit: set[str] = f
     inputs = recipe.inputs
     args.depth = inputs.depth
     execution = recipe.execution
-    args.tool_return_mode = execution.return_mode
+    args.tool_return_mode = "immediate"
     args.resource_scheduling = execution.resource_scheduling
     args.execution_mode = execution.mode
     args.observation_profile = entry.observation_profile if entry.observation_profile != "none" \

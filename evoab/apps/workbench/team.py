@@ -6,7 +6,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from evoab.recipe.schema import Brain, Capability, PromptSpec, Role
 from evoab.envs import load_integration
-from evoab.tools.selection import TOOL_GROUPS
 
 DIRECT_TOOL = "actor_act"
 
@@ -24,7 +23,6 @@ def team_catalog(integration: str) -> dict[str, list[str]]:
     spec = load_integration(integration).get_integration_spec()
     groups = {module.name: list(module.tools)
               for module in spec.tool_modules if module.tools and module.name != "hybrid"}
-    groups["jobs"] = list(TOOL_GROUPS["@jobs"])
     return groups
 
 
@@ -59,7 +57,6 @@ def team_roles(integration: str, cards: list[dict]) -> dict:
                 else "Execute the assigned task using the available tools and report the result.")
         instructions = "\n".join(filter(None, (duty, card.instructions.strip())))
         role = Role(description=instructions, prompt=PromptSpec(append=instructions),
-                    job_tools=[name for name in groups["jobs"] if name in selected],
                     capabilities=capabilities)
         if card.model_preset:
             role.brain = Brain(model_preset=card.model_preset)

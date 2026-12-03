@@ -138,7 +138,7 @@ class CalvinActorChecks(unittest.TestCase):
                     output_dir=directory / "agent")
                 session = stack.enter_context(Session(cfg))
                 tools = {spec["name"] for spec in session.tools.list()}
-                self.assertTrue({"actor_act", "capture_scene", "finish", "wait_for_tool"} <= tools)
+                self.assertTrue({"actor_act", "capture_scene", "finish"} <= tools)
                 self.assertFalse({"move", "grasp", "release", "hold"} & tools)
                 job = session.tools.submit("actor_act", {"instruction": "open drawer", "active_groups": ["arm"]})
                 self.assertIsNotNone(job.job_id)

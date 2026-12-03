@@ -85,7 +85,7 @@ class PendingReplan:
 
     def _next_action(self, observation_tools: list[str]) -> str:
         if self.phase == "result_unread":
-            return f"Read the result of job {self.failed_job_id} with wait_for_tool or get_tool_result."
+            return f"Read the result of job {self.failed_job_id} through the job result API."
         if self.phase == "operator_required":
             return ("The stop was not confirmed, execution is unknown or the robot needs an operator. "
                     "No new action can run until an operator recovers the robot; report the condition.")
@@ -191,7 +191,7 @@ class ReplanningToolExecutor(ParallelToolExecutor):
         return policy.mutates_world and not policy.ends_episode
 
     def _admit(self, name: str, arguments: dict[str, Any], *, background: bool) -> ExecutionResult:
-        if name in self._control_names or name not in self._toolkit.get_tool_names():
+        if name not in self._toolkit.get_tool_names():
             return self._call(name, arguments, background=background)
         policy = self._policies.get(name, ToolExecutionPolicy())
         if not policy.mutates_world:
@@ -224,7 +224,7 @@ class ReplanningToolExecutor(ParallelToolExecutor):
         if tracks_read and (job_id := self._unread_actions.get(resource)):
             return ToolOutput(success=False, error="The previous action's result has not been read", extra={
                 "no_execution": True, "reason": "unread_action_result", "blocked_by_job_id": job_id,
-                "next_action": f"Read job {job_id} with wait_for_tool or get_tool_result first."})
+                "next_action": f"Read job {job_id} through the job result API first."})
         return None
 
     def _result_read(self, job: Any) -> None:

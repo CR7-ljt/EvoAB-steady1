@@ -91,7 +91,7 @@ class PromptContext:
     style: str = "full"
     # The first user message already carries a calibrated RGB observation.
     initial_observation: bool = False
-    tool_return_mode: str = "background"
+    tool_return_mode: str = "immediate"
     resource_scheduling: str = "per-resource"
     tool_names: tuple[str, ...] = ()
     tool_prompt_resources: tuple[str, ...] = ()
@@ -127,7 +127,7 @@ def assemble_prompt(
         raise ValueError(f"Invalid ways of acting: {context.act}")
     prompt = _append_resource(prompt, prompts / "runtime" / "process_control.md")
     calls = ("tool_calling.md", "batch.md", f"resource_{context.resource_scheduling}.md",
-             f"return_{context.tool_return_mode}.md")
+             "return_immediate.md")
     if compact:
         resources = ("tool_calling.md", "return_immediate.md")
     elif "code" not in context.act:

@@ -114,7 +114,6 @@ class Role(Spec):
     act: list[Act] = Field(default_factory=lambda: ["tools"])
     capabilities: list[Capability] = Field(default_factory=list)
     # None inherits the executor's controls. An empty list requests completed results.
-    job_tools: list[str] | None = None
     style: Style = "full"
     initial_observation: bool = False
     action: ActionSpec | None = None
@@ -141,10 +140,6 @@ class Role(Spec):
 
     @model_validator(mode="after")
     def act_requirements(self):
-        if self.job_tools is not None:
-            from evoab.tools.selection import TOOL_GROUPS
-            if self.stateless or set(self.job_tools) - set(TOOL_GROUPS["@jobs"]):
-                raise ValueError("job_tools must select executor controls for a role that acts through tools or code")
         ids = [capability.id for capability in self.capabilities]
         if len(set(ids)) != len(ids):
             raise ValueError("a role selects each capability at most once")
@@ -179,7 +174,7 @@ class Loop(Spec):
 
 
 class ExecutionSpec(Spec):
-    return_mode: Literal["immediate", "background"] = "background"
+    return_mode: Literal["immediate", "background"] = "immediate"
     resource_scheduling: Literal["per-resource", "global-serial"] = "per-resource"
     # None selects the integration's mode (IntegrationSpec.execution_mode).
     mode: Literal["parallel", "replanning"] | None = None
@@ -227,8 +222,6 @@ class Recipe(Spec):
                 raise ValueError(f"invalid role name {name!r}")
         if self.loop.entry not in self.roles:
             raise ValueError(f"loop.entry names an unknown role {self.loop.entry!r}")
-        if self.execution.return_mode != "background" and any(role.job_tools for role in self.roles.values()):
-            raise ValueError("job tools require execution.return_mode: background")
         entry = self.roles[self.loop.entry]
         if "programs" in self.loop.episodes.carry and "code" not in entry.act:
             raise ValueError("carrying programs requires code in the entry role's act")

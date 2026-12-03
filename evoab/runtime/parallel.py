@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from contextvars import copy_context
-from contextlib import nullcontext
 import threading
 import uuid
 from collections.abc import Iterable
@@ -24,7 +23,6 @@ from evoab.runtime import (
 from evoab.runtime.scheduler import JobRegistry, ResourceScheduler, ToolExecutionPolicy
 from evoab.records.telemetry import NullTracer
 from evoab.records.telemetry.logging import get_logger
-from evoab.tools.jobs import JobTools
 from evoab.tools.toolkit import Toolkit, ToolOutput
 
 logger = get_logger("runtime.parallel")
@@ -43,7 +41,6 @@ class ParallelToolExecutor(ToolExecutor):
         tracer=None,
         tool_return_mode: str = "background",
         resource_scheduling: str = "per-resource",
-        control_tool_names: Iterable[str] | None = None,
     ) -> None:
         if tool_return_mode not in {"immediate", "background"}:
             raise ValueError(f"Invalid tool return mode: {tool_return_mode}")
@@ -65,22 +62,9 @@ class ParallelToolExecutor(ToolExecutor):
             max_parallel=max_parallel,
             on_change=self._emit_queue_snapshot,
         )
-        self._controls = JobTools(self._registry, self._scheduler, on_result_read=self._result_read)
-        available_controls = set(self._controls.get_tool_names())
-        if control_tool_names is None:
-            control_tool_names = available_controls if tool_return_mode == "background" else ()
-        self._control_names = set(control_tool_names)
-        if unknown := self._control_names - available_controls:
-            raise ValueError(f"Unknown control tools: {sorted(unknown)}")
-        overlap = self._control_names.intersection(toolkit.get_tool_names())
-        if overlap:
-            raise ValueError(f"tool names reserved by runtime controls: {sorted(overlap)}")
 
     def get_tool_schemas(self) -> list[dict[str, Any]]:
-        return self._toolkit.get_tool_schemas() + [
-            spec for spec in self._controls.get_tool_schemas()
-            if spec["name"] in self._control_names
-        ]
+        return self._toolkit.get_tool_schemas()
 
     def call(self, name: str, arguments: dict[str, Any]) -> ExecutionResult:
         return self._admit(name, arguments, background=False)
@@ -116,7 +100,18 @@ class ParallelToolExecutor(ToolExecutor):
             raise KeyError(job_id)
         if job.status in {"queued", "running"}:
             return ExecutionResult.accepted(job.job_id, job.resource_key, job.status, job.queue_position)
-        return self._controls.result_for(job, include_job_metadata=False)
+        return self._completed_job_result(job)
+
+    def _completed_job_result(self, job) -> ExecutionResult:
+        if job.status == "succeeded":
+            output = job.result
+            if not isinstance(output, ToolOutput):
+                output = ToolOutput(success=False, error="Background job returned an invalid result")
+        else:
+            output = ToolOutput(success=False, error=job.error or f"Job {job.status}",
+                                extra=job.cancellation)
+        self._result_read(job)
+        return ExecutionResult.completed(output)
 
     def cancel_job(self, job_id: str) -> bool:
         job = self._registry.get(job_id)
@@ -128,19 +123,6 @@ class ParallelToolExecutor(ToolExecutor):
         return cancelled
 
     def _call(self, name: str, arguments: dict[str, Any], *, background=False, defer_wait=False) -> ExecutionResult:
-        if name in self._control_names:
-            execution_id = uuid.uuid4().hex[:12]
-            self.emit_execution("started", execution_id, name, arguments, "jobs")
-            try:
-                with self._tracer.span("tool.control", tool=name) if self._tracer.enabled else nullcontext():
-                    result = self._controls.call(name, arguments)
-            except Exception as error:
-                self.emit_execution("finished", execution_id, name, arguments, "jobs", success=False, error=str(error))
-                raise
-            self.emit_execution("finished", execution_id, name, arguments, "jobs",
-                                success=result.output.success if result.output is not None else True)
-            return result
-
         # Reject hidden names before scheduling or notifying observation listeners.
         if name not in self._toolkit.get_tool_names():
             return ExecutionResult.completed(ToolOutput(success=False, error=f"Unknown tool: {name}"))
@@ -180,8 +162,8 @@ class ParallelToolExecutor(ToolExecutor):
             self.emit_execution("finished", job.job_id, name, arguments, policy.resource_key,
                                 job_id=job.job_id, success=False, error=str(exc))
             if policy.return_mode == "background":
-                return self._controls.result_for(job)
-            result = self._controls.result_for(job, include_job_metadata=False)
+                return self.job_result(job.job_id)
+            result = self._completed_job_result(job)
             self._registry.discard(job.job_id)
             return result
 
@@ -199,8 +181,7 @@ class ParallelToolExecutor(ToolExecutor):
 
     def _wait_immediate(self, job_id):
         completed_job = self._registry.wait(job_id)
-        result = self._controls.result_for(completed_job, include_job_metadata=False)
-        self._result_read(completed_job)
+        result = self._completed_job_result(completed_job)
         self._registry.discard(job_id)
         return result
 

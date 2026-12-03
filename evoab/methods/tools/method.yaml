@@ -23,4 +23,4 @@ roles:
 loop:
   entry: main
   episodes: {repeat: 1, carry: [], keep: success}   # carry [programs] across repeated episodes
-execution: {return_mode: background, resource_scheduling: per-resource}   # background: reasoning overlaps motion
+execution: {return_mode: immediate, resource_scheduling: per-resource}

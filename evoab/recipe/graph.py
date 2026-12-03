@@ -45,10 +45,6 @@ def recipe_graph(recipe: Recipe) -> dict[str, Any]:
         edges.append({"from": node(f"{name}:context", "context", context), "to": role_id, "kind": "context"})
         if "action" in role.act:
             edges.append({"from": channel, "to": body, "kind": "action chunks"})
-        if role.job_tools:
-            jobs = node(f"{name}:cap:jobs", "capability", "jobs", tools=role.job_tools,
-                        detail=", ".join(role.job_tools))
-            edges.append({"from": channel, "to": jobs, "kind": "calls"})
         for capability in role.capabilities:
             if capability.id == "delegate":
                 for target in capability.options.get("roles", []):

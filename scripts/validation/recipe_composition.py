@@ -131,11 +131,10 @@ class RecipeValidation(unittest.TestCase):
     def test_studio_tool_picker_writes_the_recipe(self):
         from evoab.apps.workbench.launcher import LaunchRequest, resolve_run_recipe
         request = LaunchRequest("libero", "", "m", "medium", method="tools",
-                                visible_tools=["move", "capture_scene", "finish", "wait_for_tool"])
+                                visible_tools=["move", "capture_scene", "finish"])
         role = resolve_run_recipe(request, {"id": "tools"}).entry
         self.assertEqual({item.id: item.tools for item in role.capabilities},
                          {"scene": ["capture_scene"], "gripper": ["move"], "episode": ["finish"]})
-        self.assertEqual(role.job_tools, ["wait_for_tool"])
 
     def test_run_program_tool(self):
         from evoab.agent.act.code.runner import ProgramTools
@@ -323,7 +322,7 @@ class ToolViewChecks(unittest.TestCase):
         for name in ("a", "b"):
             toolkit.register_tools([ToolDef(name, {"name": name, "description": name, "input_schema": {
                 "type": "object", "properties": {}}}, handler=lambda: ToolOutput(extra={"ok": True}))])
-        view = ToolView(SerialToolExecutor(toolkit), {"a"}, registered=toolkit.get_tool_names())
+        view = ToolView(SerialToolExecutor(toolkit), {"a"})
         self.assertEqual([s["name"] for s in view.get_tool_schemas()], ["a"])
         self.assertTrue(view.call("a", {}).output.success)
         result = view.call("b", {})

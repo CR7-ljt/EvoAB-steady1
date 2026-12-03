@@ -173,7 +173,6 @@ def tool_groups(integration: str, method_id: str, agent_id: str) -> dict[str, li
     from evoab.recipe.compiler import compile_recipe
     from evoab.recipe.methods import get_method
     from evoab.envs import load_integration
-    from evoab.tools.selection import TOOL_GROUPS
 
     request = LaunchRequest(integration, "", "", "", method=method_id, agent=agent_id)
     _, method, agent = resolve_selection(request)
@@ -183,8 +182,6 @@ def tool_groups(integration: str, method_id: str, agent_id: str) -> dict[str, li
     compiled = compile_recipe(entry.recipe, load_integration(integration).get_integration_spec(),
                               base_dir=entry.root).entry
     groups = {item.name: list(item.policies) for item in compiled.modules}
-    if entry.recipe.execution.return_mode == "background":
-        groups["jobs"] = list(TOOL_GROUPS["@jobs"])
     return groups
 
 
@@ -323,8 +320,7 @@ def resolve_run_recipe(request: LaunchRequest, method: dict) -> Recipe:
         if recipe.entry.act != ["tools"] or len(recipe.roles) != 1:
             raise ValueError("Agent cards require a single role that acts through tools")
         roles = team_roles(request.integration, request.team)
-        return_mode = "background" if any(role.get("job_tools") for role in roles.values()) else "immediate"
-        recipe = with_overrides(recipe, {"roles": roles, "execution.return_mode": return_mode})
+        recipe = with_overrides(recipe, {"roles": roles})
     spec = load_integration(request.integration).get_integration_spec()
     if request.visible_tools is not None:
         recipe = _narrow_entry_tools(recipe, compile_recipe(recipe, spec, base_dir=entry.root),
@@ -335,7 +331,6 @@ def resolve_run_recipe(request: LaunchRequest, method: dict) -> Recipe:
 
 def _narrow_entry_tools(recipe: Recipe, compiled, chosen: set[str]) -> Recipe:
     """The picker's choice written into the recipe: capabilities keep only the chosen tools."""
-    from evoab.tools.selection import TOOL_GROUPS
 
     entry = compiled.entry
     available = {item.name: item.selection.tools or item.module.tools for item in entry.modules}
@@ -347,9 +342,7 @@ def _narrow_entry_tools(recipe: Recipe, compiled, chosen: set[str]) -> Recipe:
         kept = [name for name in available[capability.id] if name in chosen]
         if kept:
             capabilities.append(capability.model_copy(update={"tools": kept}))
-    jobs = [name for name in TOOL_GROUPS["@jobs"] if name in chosen] \
-        if recipe.execution.return_mode == "background" else None
-    role = entry.role.model_copy(update={"capabilities": capabilities, "job_tools": jobs})
+    role = entry.role.model_copy(update={"capabilities": capabilities})
     return recipe.model_copy(update={"roles": {**recipe.roles, recipe.loop.entry: role}})
 
 

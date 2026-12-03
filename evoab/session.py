@@ -46,7 +46,7 @@ from evoab.runtime import (
 from evoab.records.telemetry import TelemetrySession, create_telemetry
 from evoab.records.telemetry.logging import get_logger
 from evoab.tools.toolkit import Toolkit
-from evoab.runtime.views import ToolView, waits_for_output
+from evoab.runtime.views import ToolView
 
 
 @dataclass
@@ -219,7 +219,6 @@ def assemble_session(args) -> SessionAssembly:
                 provided = module_tools.get(item.name, set())
                 names |= provided if item.selection.tools is None else provided & set(item.selection.tools)
             names |= {tool_name(target) for target in role.delegates}
-            names.update(role.role.job_tools or ())
             return frozenset(names)
 
         role_tools = {name: visible(role) for name, role in compiled.roles.items()}
@@ -249,9 +248,9 @@ def assemble_session(args) -> SessionAssembly:
             if hasattr(provider, "bind_executor"):  # tools that call other tools (user @tool functions)
                 provider.bind_executor(executor)
         entry_executor = executor
-        if multi_role or compiled.entry.role.job_tools is not None:
+        if multi_role:
             entry_executor = ToolView(executor, role_tools[entry_name],
-                                      registered=toolkit.get_tool_names(), job_tools=compiled.entry.role.job_tools, role=entry_name)
+                                      role=entry_name)
         schemas = entry_executor.get_tool_schemas()
         (session_dir / "tools.json").write_text(
             json.dumps(schemas, indent=2, allow_nan=False) + "\n"
@@ -272,7 +271,7 @@ def assemble_session(args) -> SessionAssembly:
             observation_profile=profile_name,
             style=args.tool_style,
             initial_observation=args.initial_observation,
-            tool_return_mode="immediate" if waits_for_output(compiled.entry.role.job_tools) else args.tool_return_mode,
+            tool_return_mode=args.tool_return_mode,
             resource_scheduling=args.resource_scheduling,
             tool_names=prompt_tool_names,
             tool_prompt_resources=tuple(path for item in compiled.entry.modules
@@ -307,7 +306,7 @@ def assemble_session(args) -> SessionAssembly:
                 context = replace(
                     prompt_context, task=task, act=compiled_role.act, style=compiled_role.role.style,
                     initial_observation=False, session_dir=None, observation_profile="none",
-                    tool_return_mode="immediate" if waits_for_output(compiled_role.role.job_tools) else args.tool_return_mode,
+                    tool_return_mode=args.tool_return_mode,
                     tool_names=tuple(sorted(role_tools[compiled_role.name])),
                     tool_prompt_resources=tuple(path for item in compiled_role.modules
                                                 for path in item.module.runtime_prompts))
@@ -581,7 +580,7 @@ class Session:
                         agent.close()
                 else:
                     view = ToolView(assembly.executor, assembly.role_tools[role],
-                                    registered=assembly.toolkit.get_tool_names(), job_tools=compiled.role.job_tools, role=role, role_run=run_dir.name)
+                                    role=role, role_run=run_dir.name)
                     result = _run_agent(agent, act=compiled.act, chunk_tool=assembly.chunk_tool,
                         artifacts=assembly.artifacts,
                         tracer=assembly.telemetry.tracer, prompt=assembly.build_prompt(instruction, role),
