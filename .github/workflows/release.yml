@@ -75,9 +75,6 @@ jobs:
           - os: ubuntu-latest
             python: '3.12'
             installer: uv
-          - os: macos-15
-            python: '3.12'
-            installer: pip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
