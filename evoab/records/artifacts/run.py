@@ -67,6 +67,8 @@ def build_run_result(
     }
     if timing:
         record["timing"] = dict(timing)
+    if pending := outcome.metadata.get("pending_request_id"):
+        record["pending_request_id"] = pending
     errors = dict(storage_errors or {})
     if artifact_storage is not None:
         record["artifact_layout_version"] = 1

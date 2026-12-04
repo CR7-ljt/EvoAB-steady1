@@ -15,7 +15,9 @@ from nanobot.agent.hook import AgentHook
 from nanobot.agent.tools.base import Tool, ToolResult
 from nanobot.utils.helpers import build_image_content_blocks
 
-from evoab.runtime import ToolExecutor
+from evoab.runtime import ExecutionResult, ToolExecutor
+from evoab.runtime.episode import EpisodeControl, EpisodeStopped
+from evoab.tools.toolkit import ToolOutput
 from evoab.runtime.correlation import call_context
 from evoab.records.artifacts.usage import interval_duration
 
@@ -62,6 +64,11 @@ class RobotTool(Tool):
     def parameters(self) -> dict[str, Any]:
         return self._spec.get("input_schema") or self._spec.get("parameters") or {"type": "object", "properties": {}}
 
+    def _call(self, arguments: dict[str, Any]) -> ExecutionResult:
+        if self._hook is not None and (stop := self._hook.control.stopped):
+            return ExecutionResult.completed(ToolOutput(success=False, error=stop.message, extra={"no_execution": True}))
+        return self._executor.call(self.name, arguments)
+
     async def execute(self, **kwargs: Any) -> Any:
         started_at = time.time()
         clock = time.perf_counter()
@@ -69,7 +76,7 @@ class RobotTool(Tool):
         try:
             provider_id = self._hook.call_id if self._hook is not None else None
             with call_context(provider_id) if provider_id else nullcontext():
-                result = await asyncio.to_thread(self._executor.call, self.name, kwargs)
+                result = await asyncio.to_thread(self._call, kwargs)
         finally:
             finished_at = time.time()
             duration_s = round(max(0.0, time.perf_counter() - clock), 4)
@@ -103,8 +110,12 @@ def _scrub(content: Any) -> Any:
 class RecordingHook(AgentHook):
     """Append one record per model round (including LLM vs tool timing) to ``rounds.jsonl``."""
 
-    def __init__(self, root: Path, *, role: str = "main", role_run: str | None = None):
+    def __init__(self, root: Path, *, role: str = "main", role_run: str | None = None,
+                 control: EpisodeControl | None = None):
         super().__init__()
+        self.control = control if control is not None else EpisodeControl()
+        self.round_usages = []
+        self.tools_used: list[str] = []
         self.root = root
         self.role = role
         self.role_run = role_run or ""
@@ -175,6 +186,7 @@ class RecordingHook(AgentHook):
             self._model_intervals.clear()
 
     async def before_model_request(self) -> None:
+        self.control.check()
         if self._model_clock is None:
             self._model_clock = time.perf_counter()
 
@@ -183,6 +195,12 @@ class RecordingHook(AgentHook):
         self._tools_clock = time.perf_counter()
 
     async def after_iteration(self, context) -> None:
+        if (usage := getattr(context, "usage", None)) is not None:
+            self.round_usages.append(usage)
+        self.tools_used.extend(event["name"] for event in context.tool_events if event.get("status") == "ok")
+        stop = self.control.stopped
+        if stop:
+            context.stop_reason = stop.reason
         finished_at = time.time()
         end_clock = time.perf_counter()
         round_s = round(max(0.0, end_clock - self._iter_clock), 4)
@@ -229,3 +247,5 @@ class RecordingHook(AgentHook):
         }
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+        if stop:
+            raise EpisodeStopped(stop)

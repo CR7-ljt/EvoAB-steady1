@@ -292,11 +292,15 @@ class StudioWorkbenchTests(unittest.TestCase):
 
     def test_prepared_episode_finalize_forwards_custom_benchmark_instruction(self):
         from evoab.envs.prepared_episode import Episode
+        from evoab.runtime.episode import EpisodeControl
 
         seen: list[str | None] = []
 
         class _FakeEnv:
             uncertain = False
+
+            def __init__(self):
+                self.control = EpisodeControl()
 
             def attach_artifact_store(self, artifacts):
                 return SimpleNamespace(mirror_ref=lambda _: None)
@@ -304,7 +308,7 @@ class StudioWorkbenchTests(unittest.TestCase):
             def record(self, idx):
                 return {"state": {"native_steps": 0, "state_version": 0, "ended": False, "arms": {}}}
 
-            def finish(self, req):
+            def finish(self, req, *, summary=""):
                 seen.append(req.instruction)
                 return {"outcome": {"task_success": None if req.instruction else False, "native_steps": 4}}
 

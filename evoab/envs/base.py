@@ -11,6 +11,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict
 
 from evoab.records.artifacts.store import ArtifactStore
+from evoab.runtime.episode import EpisodeControl
 from evoab.envs.composition import SelectedModule, ToolAssembly, ToolModule
 from evoab.tools.toolkit import ToolProvider
 
@@ -73,6 +74,7 @@ class IntegrationContext:
     tracer: Any
     # The modules the entry role selected, each with its tool subset, options and style.
     tool_modules: tuple[SelectedModule, ...]
+    control: EpisodeControl = field(default_factory=EpisodeControl)
 
 
 @dataclass(frozen=True)

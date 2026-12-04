@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from evoab.runtime.episode import EpisodeControl
+
 INSTALL_HINT = "the agent runtime is not installed; install it with: pip install 'evoab[agent]'"
 _ACTIVE: Path | None = None
 
@@ -188,14 +190,15 @@ def _usage(usage) -> dict[str, Any]:
 class ModelClient:
     """A provider bound to one preset; synchronous for EvoAB's control loops."""
 
-    def __init__(self, preset: str, *, reasoning_effort: str | None = None, max_tokens: int | None = None):
+    def __init__(self, preset: str, *, reasoning_effort: str | None = None, max_tokens: int | None = None,
+                 control: EpisodeControl | None = None):
         config = load_config()
         resolved = (config.model_presets or {}).get(preset)
         if resolved is None:
             known = ", ".join(sorted(config.model_presets or {})) or "none"
             raise ValueError(f"unknown model preset {preset!r} (configured: {known})")
         from nanobot.llm_usage.service import record_llm_call
-        from .provider import make_provider, physical_run_calls
+        from .provider import EpisodeProvider, make_provider, physical_run_calls
         from evoab.records.artifacts.usage import record_run_llm_call
         self.preset = preset
         self.model = resolved.model
@@ -205,6 +208,8 @@ class ModelClient:
         self.temperature = resolved.temperature
         self.context_window_tokens = resolved.context_window_tokens
         self._provider = make_provider(config, resolved)
+        if control is not None:
+            self._provider = EpisodeProvider(self._provider, control)
 
         def _observe_llm_call(call) -> None:
             try:

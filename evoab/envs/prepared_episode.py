@@ -19,6 +19,7 @@ from evoab.envs.protocol.contracts import (
 )
 from evoab.records.telemetry.logging import get_logger
 from evoab.tools.toolkit import ToolOutput
+from evoab.runtime.episode import EpisodeStopped
 
 logger = get_logger("episode")
 
@@ -39,6 +40,7 @@ class Episode:
         self.task_requirements = ""
         self.latest_snapshot = env.record(0)
         self.state = EnvironmentState.model_validate(self.latest_snapshot["state"])
+        env.control.observe_state(self.state, description.environment.max_episode_steps)
         self.latest_feedback = None
         self.recent_observations = []
         self._sample_cursor = 0
@@ -59,6 +61,7 @@ class Episode:
         return None if self.outcome is None else self.outcome["task_success"]
 
     def require_active(self):
+        self.env.control.check()
         if self.finished or self.env.uncertain or self.state.ended:
             raise RequestRejected("The episode is not available for a new physical action")
 
@@ -71,7 +74,7 @@ class Episode:
                 return ToolOutput(success=False, error=str(error), extra={
                     "no_execution": status == "not_started", "execution_uncertain": status == "unknown",
                     "execution_status": status})
-            if isinstance(error, (RequestRejected, ValidationError, ValueError)):
+            if isinstance(error, (EpisodeStopped, RequestRejected, ValidationError, ValueError)):
                 return ToolOutput(success=False, error=str(error), extra={"no_execution": True})
             logger.exception("Tool %s failed", handler.__name__)
             return ToolOutput(success=False, error="Tool execution failed",
@@ -99,6 +102,7 @@ class Episode:
 
     def publish(self, reply):
         self.state = reply.state_after
+        self.env.control.observe_state(self.state, self.description.environment.max_episode_steps)
         self.latest_feedback = reply.feedback
         # Failed image publication cannot replace an acknowledged state with a stale one.
         self.latest_snapshot = reply.snapshot
@@ -155,7 +159,7 @@ class Episode:
             native_instruction = self.description.metadata.get("instruction", self.description.task)
             custom_instruction = bool(self.instruction and self.instruction != native_instruction)
             instruction = self.instruction if (self.description.integration in ROBOT_BACKENDS or custom_instruction) else None
-            result = self.env.finish(FinishRequest(reason=reason, status=status, instruction=instruction))
+            result = self.env.finish(FinishRequest(reason=reason, status=status, instruction=instruction), summary=summary)
             self._record_finish(result)
         return self.outcome
 
@@ -165,6 +169,8 @@ class Episode:
         # A local write failure cannot undo the service's confirmed outcome.
         self.outcome = result["outcome"]
         self.finished = True
+        if self.finish_request:
+            self.env.control.stop(self.finish_request["reason"], self.finish_request["summary"] or "Episode finalized.")
         self._sync_samples()
         if self._emit_event is not None:
             try:
@@ -213,7 +219,7 @@ class PreparedEpisodeSession:
 
     def start(self):
         args = self.args
-        env = EnvironmentClient(args.env_url, tracer=self.context.tracer)
+        env = EnvironmentClient(args.env_url, tracer=self.context.tracer, control=self.context.control)
         try:
             info = env.connect()
             check_episode_identity(info, args.integration, getattr(args, "runtime_profile", None))
@@ -269,13 +275,23 @@ class PreparedEpisodeSession:
                             episode._record_finish(result)
                 except Exception:
                     logger.exception("Could not reconcile the pending episode request")
+            stop = episode.env.control.stopped
             if episode.env.uncertain:
+                metadata = {"execution_uncertain": True, "pending_request_id": episode.env.pending_request_id}
+                if stop:
+                    metadata["stop_reason"] = stop.reason
                 self.result = EpisodeOutcome(success=None, accepted=False, retryable=True,
-                    failure_category="execution_uncertain", metadata={"execution_uncertain": True})
+                    failure_category="execution_uncertain", metadata=metadata)
             else:
-                reason = "agent_error" if error else getattr(agent_result, "stop_reason", None) or ("session_finished" if agent_result is None else "agent_stopped_early")
+                reason = stop.reason if stop else getattr(agent_result, "stop_reason", None)
+                if error:
+                    reason = "agent_error"
+                elif not reason:
+                    reason = "session_finished" if agent_result is None else "agent_stopped_early"
                 outcome = episode.finalize(reason=reason)
                 metadata = dict(outcome)
+                if stop:
+                    metadata["stop_reason"] = stop.reason
                 if episode.storage_errors:
                     metadata["storage_errors"] = dict(episode.storage_errors)
                 failed = error or episode.task_success is False or (agent_result and not agent_result.success)

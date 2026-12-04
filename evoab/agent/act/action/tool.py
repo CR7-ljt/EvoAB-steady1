@@ -28,7 +28,7 @@ class ActionTools(ToolProvider):
         from evoab.agent.act.action.runner import DirectPolicy
         self.episode = episode
         self.policy = DirectPolicy(episode, None, integration=integration, instruction="",
-                                   output_dir=output_dir, config=config)
+                                   output_dir=output_dir, config=config, control=episode.env.control)
 
     @property
     def name(self) -> str:
@@ -58,17 +58,19 @@ class ActionTools(ToolProvider):
                               action=ActionOutcome(complete=False, executed="none"))
         from evoab.tools.scene.perception import snapshot_images
         executed = len(record["executed"])
-        failure = record.get("execution_error")
+        failure = record.get("execution_error") or record.get("stop_reason")
+        uncertain = record.get("execution_uncertain") is True
         frame = self.policy.frames[-1]
         images = snapshot_images(self.episode.env, self.episode.latest_snapshot, mirror=self.episode.artifact_mirror)
         return ToolOutput(
             success=failure is None, error=failure,
             extra={"requested_rows": len(record["targets"]), "executed_rows": executed,
+                   **({"execution_uncertain": True} if uncertain else {}),
                    "safety_clamped": record["safety_clamped"], "step": frame["step"],
                    "measured": frame["proprio"], "image_cameras": [image.name for image in images]},
             images=images,
             action=ActionOutcome(complete=failure is None and executed == len(record["targets"]),
-                                 executed="some" if executed else "none"))
+                                 executed="unknown" if uncertain else "some" if executed else "none"))
 
 
 def configure_action(session, selection: ModuleSelection) -> ActionTools:

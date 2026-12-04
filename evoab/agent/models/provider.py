@@ -16,6 +16,23 @@ from nanobot.providers.openai_responses import ResponsesBackend
 from nanobot.providers.routing import resolve_provider_route
 
 from evoab.records.artifacts.usage import current_llm_call_scope, normalize_usage, reported_reasoning_counts
+from evoab.runtime.episode import EpisodeControl
+
+
+class EpisodeProvider:
+    """Apply the episode lifetime to agent, compaction and stateless model requests."""
+
+    def __init__(self, provider, control: EpisodeControl):
+        self._provider, self._control = provider, control
+
+    def __getattr__(self, name):
+        return getattr(self._provider, name)
+
+    async def chat_with_retry(self, **kwargs):
+        return await self._control.model_call(self._provider.chat_with_retry, **kwargs)
+
+    async def chat_stream_with_retry(self, **kwargs):
+        return await self._control.model_call(self._provider.chat_stream_with_retry, **kwargs)
 
 
 def _field(obj, name):

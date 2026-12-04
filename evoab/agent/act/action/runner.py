@@ -22,7 +22,6 @@ from __future__ import annotations
 import base64
 import io
 import json
-import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,6 +34,7 @@ from evoab.envs.protocol.contracts import (
 )
 from evoab.records.artifacts.usage import add_usage, direct_attempt, empty_usage
 from evoab.records.telemetry.logging import get_logger
+from evoab.runtime.episode import EpisodeControl, EpisodeStopped
 
 logger = get_logger("direct")
 
@@ -85,7 +85,7 @@ def _data_url(path: str, max_side: int, quality: int) -> str:
 
 class DirectPolicy:
     def __init__(self, episode, model, *, integration: str, instruction: str, output_dir: Path,
-                 config: DirectConfig | None = None):
+                 config: DirectConfig | None = None, control: EpisodeControl | None = None):
         self.episode, self.model, self.integration = episode, model, integration
         self.instruction = instruction
         self.config = config or DirectConfig()
@@ -102,9 +102,7 @@ class DirectPolicy:
         (self.root / "requests").mkdir(parents=True, exist_ok=True)
         self.frames: list[dict] = []
         self.chunk_calls = 0  # chunks executed as agent tool calls
-        self.cancelled = threading.Event()
-        # Monotonic time after which no new inference starts (set by the caller's episode budget).
-        self.deadline: float | None = None
+        self.control = control if control is not None else EpisodeControl()
         self.usage = empty_usage()
 
     # -- observation ----------------------------------------------------------
@@ -237,13 +235,15 @@ class DirectPolicy:
         """Stateless loop: every inference is one request that must return an action chunk."""
         started = time.time()
         result = DirectResult()
+        if stop := self.control.stopped:
+            return DirectResult(stop_reason=stop.reason)
         system, blocks = self._blocks()
         start_step = self.frames[-1]["step"]
         tools = [self.representation.schema(self.horizon, self.arm_names)]
         (self.root / "prompt.md").write_text(system + "\n", encoding="utf-8")
         self._write_policy(blocks, tools, started)
         index = 0
-        while not self.cancelled.is_set():
+        while not self.control.stopped:
             current = self.frames[-1]
             if self.episode.state.ended or current["step"] >= self.description.max_episode_steps:
                 result.stop_reason = "episode_ended"
@@ -251,16 +251,17 @@ class DirectPolicy:
             if self.config.max_calls and index >= self.config.max_calls:
                 result.stop_reason = "call_limit"
                 break
-            if self.deadline is not None and time.monotonic() >= self.deadline:
-                result.stop_reason = "timeout"
-                break
             index += 1
             record = self._inference(index, system, tools)
+            if record is None:
+                break
             _jsonl(self.root / "calls.jsonl", record)
             logger.info("Inference %d: %.1fs, %d attempt(s), %d step(s)%s; %s", index, record["api_latency_s"],
                         record["output_attempts"], record["horizon"], " [safe hold]" if record["safe_hold"] else "",
                         record["note"][:160])
             result.calls = index
+            if self.control.stopped:
+                break
             if record["error"]:
                 result.stop_reason = record["failure_kind"]
                 result.error = record["error"]
@@ -268,15 +269,15 @@ class DirectPolicy:
             if record.get("execution_error"):
                 result.stop_reason, result.error = "execution_error", record["execution_error"]
                 break
-        else:
-            result.stop_reason = "cancelled"
+        if stop := self.control.stopped:
+            result.stop_reason = stop.reason
         # Steps this run executed; a delegated run starts mid-episode.
         result.steps = self.frames[-1]["step"] - start_step
         result.usage = dict(self.usage)
         result.elapsed_s = time.time() - started
         return result
 
-    def _inference(self, index: int, system: str, tools: list[dict]) -> dict:
+    def _inference(self, index: int, system: str, tools: list[dict]) -> dict | None:
         build_started = time.perf_counter()
         history = self._history()
         current = history[-1]
@@ -286,8 +287,14 @@ class DirectPolicy:
         attempts, arguments, targets, error = [], None, None, None
         measured = self._measured_targets(current["proprio"])
         for attempt in range(1 + self.config.repair_attempts):
-            with direct_attempt(index, attempt + 1):
-                completion = self.model.complete(messages, tools=tools, tool_choice="required")
+            try:
+                self.control.check()
+                with direct_attempt(index, attempt + 1):
+                    completion = self.model.complete(messages, tools=tools, tool_choice="required")
+            except EpisodeStopped:
+                if not attempts:
+                    return None
+                break
             add_usage(self.usage, completion.usage, requests=1)
             entry = {"attempt": attempt + 1, "started_at": completion.started_at,
                      "latency_s": round(completion.latency_s, 3), "finish_reason": completion.finish_reason,
@@ -344,17 +351,23 @@ class DirectPolicy:
         record["execution_started_at"] = time.time()
         execution_started = time.perf_counter()
         for row, target in enumerate(targets):
-            if self.cancelled.is_set() or self.episode.state.ended:
+            if self.control.stopped or self.episode.state.ended:
                 break
             try:
                 frame = self._step(target)
+            except EpisodeStopped:
+                break
             except Exception as failure:  # noqa: BLE001 - report and stop the loop
                 logger.exception("Direct step failed")
                 record["execution_error"] = f"{type(failure).__name__}: {failure}"
+                if self.episode.env.uncertain:
+                    record["execution_uncertain"] = True
                 break
             record["executed"].append({"row": row, "step": frame["step"], "at": frame["captured_at"],
                                        "measured": frame["proprio"]})
         record["horizon"] = len(record["executed"])
+        if record["horizon"] < len(targets) and (stop := self.control.stopped):
+            record["stop_reason"] = stop.reason
         elapsed = time.perf_counter() - execution_started if targets else 0.0
         record["execution_s"] = round(elapsed, 3)
         record["execution_finished_at"] = record["execution_started_at"] + elapsed
@@ -389,6 +402,3 @@ class DirectPolicy:
         self._execute(targets, record)
         _jsonl(self.root / "calls.jsonl", record)
         return record
-
-    def cancel(self) -> None:
-        self.cancelled.set()

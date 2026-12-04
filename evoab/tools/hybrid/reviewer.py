@@ -20,7 +20,7 @@ class ReviewerError(RuntimeError):
 class ChunkReviewer:
     """Review action proposals with a model preset, without executing or retrying physical actions."""
 
-    def __init__(self, *, enabled, model, prompt_path, validator, tracer=None):
+    def __init__(self, *, enabled, model, prompt_path, validator, tracer=None, control=None):
         self.enabled, self.model, self.validator = enabled, model, validator
         self.prompt = Path(prompt_path).read_text() if enabled else ""
         self._client = None
@@ -28,7 +28,7 @@ class ChunkReviewer:
             if not model:
                 raise ValueError("An enabled reviewer needs a model preset (--vla-review-model or the run's model)")
             from evoab.agent.models.catalog import ModelClient
-            self._client = ModelClient(model, reasoning_effort="medium")
+            self._client = ModelClient(model, reasoning_effort="medium", control=control)
 
     def close(self):
         if self._client is not None:

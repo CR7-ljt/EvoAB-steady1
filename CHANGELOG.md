@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Agents stop at a confirmed finish, native episode end, cancellation or deadline.
+  A confirmed finish supplies the final summary. Consumers of agent traces should
+  accept a final tool round without a subsequent model-written answer.
+
 - Load R1 Lite MuJoCo pose-path preflight geometry from the stock robot URDF
   and capsule profile. The simulator supplies measured state, and the offline
   checker can load the same stock profile without MuJoCo.

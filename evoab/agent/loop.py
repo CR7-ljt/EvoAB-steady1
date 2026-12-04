@@ -21,6 +21,7 @@ from typing import Any
 from evoab.agent.contracts import AgentLaunch, AgentResult
 from evoab.agent.models.probe import probe_native_preset
 from evoab.runtime.correlation import execution_role
+from evoab.runtime.episode import EpisodeControl, EpisodeStopped
 from evoab.records.artifacts.usage import (
     llm_call_scope,
     normalize_usage,
@@ -65,19 +66,14 @@ class NativeAgent:
     def config_options(cls, args) -> dict[str, Any]:
         return {"reasoning_effort": args.reasoning_effort, "direct": getattr(args, "direct_config", None)}
 
-    def __init__(self, *, model: str, timeout_s: float | None = None, reasoning_effort: str | None = None,
+    def __init__(self, *, model: str, control: EpisodeControl | None = None, reasoning_effort: str | None = None,
                  direct=None, role: str = "main", accounting_dir: Path | None = None):
         self.preset = model
-        self.timeout_s = timeout_s
+        self.control = control if control is not None else EpisodeControl()
         self.reasoning_effort = reasoning_effort
         self.direct_config = direct
         self.role = role
         self.accounting_dir = accounting_dir
-        self._policy = None
-
-    def cancel(self, reason: str) -> None:
-        if self._policy is not None:
-            self._policy.cancel()
 
     def close(self) -> None:
         return None
@@ -90,21 +86,19 @@ class NativeAgent:
         call_dir = self.accounting_dir or session_dir
         role_run = Path(session_dir).name if self.accounting_dir is not None else None
         started = time.time()
-        client = ModelClient(self.preset, reasoning_effort=self.reasoning_effort)
-        self._policy = DirectPolicy(episode, client, integration=integration, instruction=instruction,
-                                    output_dir=session_dir, config=self.direct_config)
-        if self.timeout_s:
-            self._policy.deadline = time.monotonic() + self.timeout_s
+        client = ModelClient(self.preset, reasoning_effort=self.reasoning_effort, control=self.control)
         try:
+            policy = DirectPolicy(episode, client, integration=integration, instruction=instruction,
+                                  output_dir=session_dir, config=self.direct_config, control=self.control)
             with (execution_role(resolved_role, role_run or ""),
                   llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="direct", preset=self.preset)):
-                outcome = self._policy.run()
+                outcome = policy.run()
         finally:
             client.close()
         usage = normalize_usage(outcome.usage, requests=outcome.usage.get("requests", 0))
         return AgentResult(
             success=outcome.error is None and outcome.stop_reason not in {"timeout", "cancelled"},
-            message=f"{outcome.calls} inferences, {outcome.steps} control steps",
+            message=stop.message if (stop := self.control.stopped) else f"{outcome.calls} inferences, {outcome.steps} control steps",
             error=outcome.error, stop_reason=outcome.stop_reason, turns_used=outcome.calls,
             provider_error=outcome.error if outcome.stop_reason == "provider_error" else None,
             tool_calls=outcome.calls, steps_used=outcome.steps, elapsed_s=time.time() - started,
@@ -115,7 +109,7 @@ class NativeAgent:
             session_dir: Path | None = None, role: str | None = None) -> AgentResult:
         """Tool calling with only EvoAB's robot tools registered."""
 
-        from nanobot.agent.runner import AgentRunner, AgentRunSpec
+        from nanobot.agent.runner import AgentRunner, AgentRunResult, AgentRunSpec
         from nanobot.agent.tools.registry import ToolRegistry
         from nanobot.llm_usage.context import llm_usage_source
         from nanobot.utils.llm_runtime import LLMRuntime
@@ -127,11 +121,11 @@ class NativeAgent:
         call_dir = self.accounting_dir or session_dir
         role_run = Path(session_dir).name if self.accounting_dir is not None else None
         started = time.time()
-        client = ModelClient(self.preset, reasoning_effort=self.reasoning_effort)
+        client = ModelClient(self.preset, reasoning_effort=self.reasoning_effort, control=self.control)
         registry = ToolRegistry()
         inbox = ImageInbox()
         root = Path(session_dir or ".") / "agent"
-        hook = RecordingHook(root, role=resolved_role, role_run=role_run)
+        hook = RecordingHook(root, role=resolved_role, role_run=role_run, control=self.control)
         for tool in robot_tools(executor, inbox, hook=hook):
             registry.register(tool)
         runtime = LLMRuntime.capture(client._provider, client.model, context_window_tokens=200_000,
@@ -173,6 +167,9 @@ class NativeAgent:
             event_bus.subscribe(observer)
         try:
             outcome = client._loop.run_until_complete(go())
+        except EpisodeStopped as stopped:
+            outcome = AgentRunResult(final_content=stopped.stop.message, messages=[], stop_reason=stopped.stop.reason,
+                                     tools_used=hook.tools_used, round_usages=hook.round_usages)
         finally:
             if event_bus is not None:
                 event_bus.unsubscribe(observer)
@@ -180,7 +177,8 @@ class NativeAgent:
         round_usages = getattr(outcome, "round_usages", None) or ()
         usage = sum_usages(round_usages, requests_per_item=1)
         return AgentResult(
-            success=outcome.error is None, message=outcome.final_content or "", error=outcome.error,
+            success=outcome.error is None and outcome.stop_reason not in {"timeout", "cancelled"},
+            message=outcome.final_content or "", error=outcome.error,
             stop_reason=None if outcome.stop_reason == "completed" else outcome.stop_reason,
             turns_used=len(outcome.round_usages), tool_calls=len(outcome.tools_used),
             steps_used=len(outcome.round_usages) + len(outcome.tools_used), elapsed_s=time.time() - started,

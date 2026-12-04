@@ -23,6 +23,7 @@ from evoab.envs.protocol.contracts import (
     ArmDescription, CameraDescription, EnvironmentDescription, EpisodeInfo,
 )
 from evoab.session import assemble_session
+from evoab.runtime.episode import EpisodeControl
 from evoab.tools.hybrid.contracts import HybridCapabilities
 from evoab.tools.selection import TOOL_GROUPS
 from evoab.tools.toolkit import ToolOutput
@@ -35,6 +36,7 @@ BASE_TOOLS = {"view_env_state", "capture_scene",
 
 class Environment:
     def __init__(self, integration):
+        self.control = EpisodeControl()
         self.closed = False
         self.uncertain = False
         self.info = EpisodeInfo(episode_id="fixture", task="validation-task",
@@ -366,7 +368,7 @@ class CompositionChecks(unittest.TestCase):
                 env.info = service.info()
                 identity = RequestIdentity(episode_id=env.info.episode_id, request_id="finish", sequence=1)
                 with patch("evoab.envs.prepared_episode.EnvironmentClient", return_value=env), patch.object(
-                        env, "finish", create=True, side_effect=lambda request: service.finish(identity, request)):
+                        env, "finish", create=True, side_effect=lambda request, **_: service.finish(identity, request)):
                     with Session(cfg) as session:
                         self.assertIn("move", {item["name"] for item in session.tools.list()})
                 self.assertEqual(session.result.exit_code, 0)

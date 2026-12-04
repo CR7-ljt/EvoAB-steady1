@@ -163,6 +163,7 @@ class GripperTools(ToolProvider):
             # A program that failed after acknowledged steps did move, whatever its error says.
             uncertain = output.extra.get("execution_uncertain") is True
             if uncertain or self.episode.state.state_version != before:
+                output.extra["no_execution"] = False
                 executed = "unknown" if uncertain else "some"
                 output.action = ActionOutcome(complete=False, executed=executed, stopped=self._stopped(executed))
         return output

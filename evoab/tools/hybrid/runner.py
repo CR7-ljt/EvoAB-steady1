@@ -63,6 +63,7 @@ class ActorRunner:
                 inputs = ObservationInputs.capture(episode, manifest, active_groups=active_groups)
                 paths = inputs.images
                 observation = binding.encode_observation(inputs, instruction)
+                episode.require_active()
                 prediction = self.actor.predict(observation)
                 proposal = binding.decode_prediction(prediction.prediction, manifest, paths, scope)
                 info = self.actor.info

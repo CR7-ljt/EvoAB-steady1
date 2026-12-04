@@ -77,7 +77,7 @@ def configure_hybrid(session, selection=None):
         raise ValueError("The selected binding does not support actor review")
     reviewer = session.own(ChunkReviewer(enabled=enabled, model=args.vla_review_model,
         prompt_path=binding.reviewer_prompt, validator=binding.validate_decision,
-        tracer=session.context.tracer))
+        tracer=session.context.tracer, control=session.context.control))
     session.action_model_name = actor.info.model
     return HybridTools(episode, actor=actor, binding=binding, reviewer=reviewer)
 

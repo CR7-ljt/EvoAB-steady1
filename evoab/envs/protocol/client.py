@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 from pydantic import ValidationError
 
 from evoab.records.artifacts.mirror import RemoteArtifactMirror
+from evoab.runtime.episode import EpisodeControl
 from evoab.envs.protocol.contracts import (
     GoalRegionRequest,
     GoalRegionReply,
@@ -42,7 +44,7 @@ class ExecutionUncertain(RuntimeError):
 
 
 class EnvironmentClient:
-    def __init__(self, episode_url: str, *, tracer=None, timeout_s: float = 450):
+    def __init__(self, episode_url: str, *, tracer=None, timeout_s: float = 450, control: EpisodeControl | None = None):
         parsed = urlsplit(episode_url)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.query or parsed.fragment:
             raise ValueError("episode_url must be an absolute HTTP(S) base URL without query or fragment")
@@ -52,6 +54,7 @@ class EnvironmentClient:
         self.info: EpisodeInfo | None = None
         self._next_sequence = 1
         self._write_lock = threading.RLock()
+        self.control = control if control is not None else EpisodeControl()
         self.uncertain = False
         self._pending_identity: RequestIdentity | None = None
         self._closed = False
@@ -93,7 +96,10 @@ class EnvironmentClient:
         the call here also makes the one-shot request boundary explicit: the
         service never receives a ``move`` or ``grasp`` intent.
         """
-        return self._post("steps", request, reply_type=ActionReply)
+        with self._write_lock:
+            reply = self._post("steps", request, reply_type=ActionReply, before_send=self.control.check)
+            self.control.observe_state(reply.state_after, self.info.environment.max_episode_steps)
+            return reply
 
     def preview(self, request: PreviewRequest) -> dict:
         return self._post("previews", request)
@@ -139,8 +145,12 @@ class EnvironmentClient:
     def artifact_bytes(self, artifact_id: str) -> bytes:
         return self._request("GET", "artifacts/" + quote(artifact_id, safe=""))
 
-    def finish(self, request: FinishRequest) -> dict:
-        return self._post("finish", request, exclude_none=True)
+    def finish(self, request: FinishRequest, *, summary: str = "") -> dict:
+        with self._write_lock:
+            result = self._post("finish", request, exclude_none=True,
+                                before_send=self.control.check if request.status is not None else None)
+            self.control.stop(request.reason, summary or "Episode finalized.")
+            return result
 
     def outcome(self) -> dict:
         return self._get("outcome")
@@ -183,7 +193,8 @@ class EnvironmentClient:
         self._closed = True
         self._transport.close()
 
-    def _post(self, path: str, payload, *, reply_type=None, exclude_none=False):
+    def _post(self, path: str, payload, *, reply_type=None, exclude_none=False,
+              before_send: Callable[[], None] | None = None):
         from evoab.runtime import current_execution_id
 
         with self._write_lock:
@@ -199,6 +210,8 @@ class EnvironmentClient:
             )
             fields = payload.model_dump(mode="json", exclude_none=exclude_none)
             body = RequestEnvelope(identity=identity, payload=fields).model_dump_json().encode()
+            if before_send is not None:
+                before_send()
             self._pending_identity = identity
             try:
                 result = json.loads(self._request("POST", path, body))

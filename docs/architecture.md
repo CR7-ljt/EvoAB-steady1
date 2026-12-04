@@ -169,6 +169,15 @@ check stopping conditions; the service exposes one primitive step per request.
 
 ## Session verification
 
+All roles in a session share one stop condition. A confirmed finish, terminal
+state receipt, exhausted native step budget, cancellation or session deadline
+ends planning. The final agent message uses the submitted summary or the stop
+reason. Pending model calls and their retries can be cancelled. Queued tools
+and each new primitive check the same condition before dispatch. A primitive
+already sent keeps its request identity through acknowledgement or reconciliation.
+An unresolved receipt leaves the outcome unknown. The environment supplies the
+official task result during finalization.
+
 The environment service owns the sampled-image index. Its `GET /samples?start=N`
 endpoint returns references to durable manifests and PNGs. The Session emits
 one `observation_sampled` event per camera group, including groups collected
@@ -266,6 +275,7 @@ before solving.
 ```bash
 python scripts/validation/recipe_composition.py     # recipes, roles, experience, run_program
 python scripts/validation/tool_composition.py       # tool schemas, visibility, prompts, act combinations
+python scripts/validation/episode_stop.py           # terminal rounds, queued commands, receipt reconciliation
 python scripts/validation/calvin_actor.py           # CALVIN Hybrid execution against fixture services
 python scripts/validation/libero_actor.py           # LIBERO policy observation and native action binding
 python scripts/validation/observation_toolpackage.py

@@ -47,6 +47,7 @@ from evoab.records.telemetry import TelemetrySession, create_telemetry
 from evoab.records.telemetry.logging import get_logger
 from evoab.tools.toolkit import Toolkit
 from evoab.runtime.views import ToolView
+from evoab.runtime.episode import EpisodeControl
 
 
 @dataclass
@@ -107,9 +108,10 @@ def _union_modules(compiled) -> tuple:
     return tuple(merged.values())
 
 
-def assemble_session(args) -> SessionAssembly:
+def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionAssembly:
     """Assemble tools and executor through IntegrationSession without depending on transport details."""
     from evoab.agent.memory import experience
+    control = control if control is not None else EpisodeControl()
     session = None
     executor = None
     observation_profile = None
@@ -163,6 +165,7 @@ def assemble_session(args) -> SessionAssembly:
                 artifacts=artifacts,
                 tracer=telemetry.tracer,
                 tool_modules=selected,
+                control=control,
             )
         )
         session.start()
@@ -230,7 +233,7 @@ def assemble_session(args) -> SessionAssembly:
 
         prompt_tool_names = tuple(sorted(role_tools[entry_name]))
 
-        toolkit = Toolkit()
+        toolkit = Toolkit(stop_condition=lambda: control.stopped)
         # Preserve tool order so provider composition does not change model-visible schema order.
         toolkit.register_tools(sorted(tools, key=lambda tool: tool.name))
         listeners = ()
@@ -424,10 +427,8 @@ class Session:
         self._started = time.time()
         self._ready_at: float | None = None
         self._agent_started_at: float | None = None
-        self._deadline = None
+        self._control = EpisodeControl()
         self._tools = None
-        # Agents of delegated roles currently running; cancel() reaches them too.
-        self._role_agents: set = set()
         self._role_runs = 0
         self._role_lock = threading.Lock()
         self.result: RunResult | None = None
@@ -454,31 +455,30 @@ class Session:
     def _require_active(self):
         if self._closed or self._assembly is None:
             raise RuntimeError("Session is not open")
-        if self._deadline is not None and time.monotonic() >= self._deadline:
+        if (stop := self._control.stopped) and stop.reason == "timeout":
             raise TimeoutError("Session episode budget exhausted")
 
     def start(self) -> Session:
         if self._closed:
             raise RuntimeError("Session is closed; create a new Session for a new episode")
         if self._assembly is not None:
-            self._require_active()
             return self
         args = self._args
         self._started = time.time()
         timeout_s = args.episode_timeout_s or None
-        if deadline := getattr(args, "_episode_deadline", None):
-            timeout_s = max(0.001, deadline - time.time())
-        if timeout_s:
-            self._deadline = time.monotonic() + timeout_s
+        if (deadline := getattr(args, "_episode_deadline", None)) is not None:
+            self._control.deadline = time.monotonic() + (deadline - time.time())
+        elif timeout_s:
+            self._control.deadline = time.monotonic() + timeout_s
         try:
             entry_role = getattr(getattr(getattr(args, "compiled_recipe", None), "recipe", None), "loop", None)
             entry_role_name = getattr(entry_role, "entry", "main") or "main"
             if args.agent_backend is not None:
                 self._agent = NativeAgent(
-                    model=args.model, timeout_s=timeout_s, role=entry_role_name,
+                    model=args.model, control=self._control, role=entry_role_name,
                     **NativeAgent.config_options(args),
                 )
-            self._assembly = assemble_session(args)
+            self._assembly = assemble_session(args, control=self._control)
             assembly = self._assembly
             if self._console:
                 self._subscriptions.add(ConsoleSubscriber())
@@ -510,7 +510,6 @@ class Session:
             raise RuntimeError("This session has already run an agent")
         try:
             self.start()
-            self._require_active()
         except BaseException as error:
             self.finish(error=f"Agent startup failed: {error}")
             raise
@@ -561,13 +560,10 @@ class Session:
             self._role_runs += 1
             run_dir = assembly.session_dir / "roles" / f"{self._role_runs:03d}_{role}"
         (run_dir / "scratch").mkdir(parents=True, exist_ok=True)
-        timeout_s = None if self._deadline is None else max(0.001, self._deadline - time.monotonic())
         started = time.time()
         agent_name = role_args.agent_backend
-        agent = NativeAgent(model=role_args.model, timeout_s=timeout_s, role=role, accounting_dir=assembly.session_dir,
+        agent = NativeAgent(model=role_args.model, control=self._control, role=role, accounting_dir=assembly.session_dir,
                             **NativeAgent.config_options(role_args))
-        with self._role_lock:
-            self._role_agents.add(agent)
         try:
             with assembly.telemetry.tracer.span("role.run", role=role, agent_backend=agent_name,
                                                 model=role_args.model, act=",".join(compiled.act)):
@@ -591,9 +587,6 @@ class Session:
             logger.exception("Role %s failed", role)
             return {"role": role, "act": list(compiled.act), "error": f"{type(error).__name__}: {error}",
                     "run_dir": str(run_dir), "elapsed_s": round(time.time() - started, 3)}
-        finally:
-            with self._role_lock:
-                self._role_agents.discard(agent)
         finished_at = time.time()
         role_timing = None
         try:
@@ -620,13 +613,7 @@ class Session:
 
     def cancel(self) -> None:
         """Request planner cancellation; this is not a physical emergency stop."""
-        if self._closed:
-            return
-        with self._role_lock:
-            agents = [self._agent, *self._role_agents]
-        for agent in agents:
-            if agent is not None:
-                agent.cancel("interrupted")
+        self._control.stop("cancelled", "Session cancelled.")
 
     def finish(self, *, error: str | None = None) -> RunResult | None:
         """Drain work, finalize once, persist and close owned connections."""
@@ -988,9 +975,6 @@ def _run_direct(agent, args, assembly, event_bus):
     try:
         result = agent.run_direct(episode=assembly.integration_session.episode, integration=args.integration,
                                   instruction=args.instruction, session_dir=assembly.session_dir)
-    except KeyboardInterrupt:
-        agent.cancel("interrupted")
-        raise
     finally:
         agent.close()
     solved = getattr(assembly.toolkit, "task_succeeded", None)
@@ -1018,12 +1002,6 @@ def _run_agent(
     interruption = None
     cleanup_errors = []
 
-    def cancel_agent(reason):
-        try:
-            agent.cancel(reason)
-        except Exception as exc:
-            cleanup_errors.append(f"Cancellation failed: {exc}")
-
     try:
         if "code" in act:
             from evoab.agent.context.code_as_policy import prepare_code_policy
@@ -1050,15 +1028,9 @@ def _run_agent(
             request["executor"] = ProgramTools(direct, cwd=code_root / "scratch", env=env,
                                                image_dir=code_root / "images" / "code_as_policy")
         result = agent.run(**request)
-        if result.stop_reason or result.error:
-            cancel_agent(result.stop_reason or "agent_error")
     except AgentInterrupted as error:
         result = error.result
         interruption = error
-        cancel_agent("interrupted")
-    except BaseException:
-        cancel_agent("interrupted")
-        raise
     finally:
         if code_bridge is not None:
             code_bridge.revoke()
