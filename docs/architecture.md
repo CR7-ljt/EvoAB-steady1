@@ -261,7 +261,9 @@ Tools report what an action did in `ToolOutput.action` (`executed` none/some/unk
 
 Mobile robots may declare `base_motion` and/or `torso_motion` to extend
 `move`, its read-only check, and measured status. The tool selects one group;
-the typed command uses the existing versioned step and receipt. Native wheel or
+the typed command carries the state version observed by the caller. The service
+rejects a stale move before execution. A read-only check takes its own fresh
+measurement and leaves the caller's action version unchanged. Native wheel or
 joint control, collision geometry and feedback tracking belong to the backend.
 
 ### Read-only move feasibility
@@ -295,6 +297,7 @@ before solving.
 ```bash
 python scripts/validation/recipe_composition.py     # recipes, roles, experience, run_program
 python scripts/validation/tool_composition.py       # tool schemas, visibility, prompts, act combinations
+python scripts/validation/body_motion.py            # body tools and receipts; set H1_NATIVE_ROOT for MuJoCo limit checks
 python scripts/validation/episode_stop.py           # terminal rounds, queued commands, receipt reconciliation
 python scripts/validation/calvin_actor.py           # CALVIN Hybrid execution against fixture services
 python scripts/validation/libero_actor.py           # LIBERO policy observation and native action binding
