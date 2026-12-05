@@ -18,6 +18,8 @@
   `base` and `torso` targets are capability-gated; existing arm clients keep their
   arguments. A supported episode can include jaw targets in its pose-path check.
   Update the client and simulation service together when enabling these capabilities.
+  Body moves use the caller's observed version. H1 preflight and execution
+  accept independent torso moves when a held joint settles past a soft limit.
 
 - Agents stop at a confirmed finish, native episode end, cancellation or deadline.
   A confirmed finish supplies the final summary. Consumers of agent traces should

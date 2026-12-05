@@ -222,8 +222,11 @@ counterclockwise and travel follows the new heading. Each call accepts up to
 1.5 m of signed travel and half a turn in either direction. A torso target such
 as `{"torso":{"lift_m":0.30,"pitch_rad":0.04,"yaw_rad":0.06}}` specifies absolute
 joint positions. The model permits 0 to 0.8 m of lift, −0.05236 to 1.309 rad of
-pitch and ±1.0472 rad of yaw. Omitted axes hold their measured position. Each call addresses
-one group. Both arms can cooperate within the arm group.
+pitch and ±1.0472 rad of yaw. Omitted torso axes hold their measured position
+within these limits. If a joint settles just past a soft limit, its hold target
+is the nearest limit. Both preflight and execution check the path from the
+actual measured position. Each call addresses one group. Both arms can
+cooperate within the arm group.
 
 `check_move_feasibility` accepts the same targets, samples the swept robot
 collision proxies and identifies a colliding pair or violated limit. For a base

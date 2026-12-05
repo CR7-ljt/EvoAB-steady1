@@ -163,9 +163,15 @@ class Planner:
         else:
             start = self.work.qpos[self.torso.qpos].copy()
             values = (command.lift_m, command.pitch_rad, command.yaw_rad)
-            end = np.array([old if value is None else value for old, value in zip(start, values)])
-            if np.any(end < self.torso.limits[:, 0] - 1e-6) or np.any(end > self.torso.limits[:, 1] + 1e-6):
-                return [], BodyPathFailure(group="torso", reason="joint_limits")
+            lower, upper = self.torso.limits.T
+            # Soft limits can leave a held joint just outside its range.
+            end = np.clip(start, lower, upper)
+            for axis, value in enumerate(values):
+                if value is None:
+                    continue
+                if not lower[axis] - 1e-6 <= value <= upper[axis] + 1e-6:
+                    return [], BodyPathFailure(group="torso", reason="joint_limits")
+                end[axis] = value
             stages = [Stage("torso", start, end)]
         origin = self.work.qpos.copy()
         axle = base_pose(self.work)

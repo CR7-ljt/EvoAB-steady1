@@ -333,8 +333,9 @@ class GripperTools(ToolProvider):
             targets, profile, max_steps, steps, position_tolerance_m, orientation_tolerance_rad, base=base, torso=torso)
         if isinstance(request, (BaseCommand, TorsoCommand)):
             self.episode.require_active()
-            measured = self.episode.env.measure_state()
-            reply = self.episode.env.step(StepRequest(command=request, expected_state_version=measured.state.state_version))
+            reply = self.episode.env.step(StepRequest(
+                command=request, expected_state_version=self.episode.state.state_version,
+            ))
             self.episode.accept_primitive(reply)
             facts = reply.feedback
             accepted = facts["accepted"]
