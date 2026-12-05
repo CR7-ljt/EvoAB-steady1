@@ -13,6 +13,7 @@ from evoab import Session, SessionConfig
 from evoab.records.artifacts.store import ArtifactStore
 from evoab.envs.calvin.adapter import CalvinAdapter
 from evoab.envs.calvin.relative_action import BINDING_NAME
+from evoab.envs.observation.hub import ObservationStore
 from evoab.servers.actor.calvin_profile import actor_profile
 from evoab.servers.actor.contracts import ActorInfo, NumericChunk
 from evoab.servers.actor.images import decode_image
@@ -106,24 +107,47 @@ def adapter_fixture(native):
                              metadata={"task_id": "open_drawer"}, observation=native.observation())
 
 
+def start_environment(stack, directory, native):
+    artifacts = ArtifactStore(directory / "environment")
+    stack.callback(artifacts.close)
+    adapter = adapter_fixture(native)
+    info = EpisodeInfo(episode_id=adapter.episode_id, task=adapter.instruction, integration="calvin",
+        environment=adapter.description, metadata=adapter.metadata,
+        capabilities=["pose", "native", "published_observations"])
+    environment = EnvironmentService(adapter, info, artifacts)
+    stack.callback(environment.close)
+    environment.initialize()
+    server = HttpServer(create_app(environment_router(environment)))
+    stack.callback(server.stop)
+    return server.start_background()
+
+
 class CalvinActorChecks(unittest.TestCase):
-    def test_hybrid_only_round_trip_and_native_terminal(self):
+    def test_published_observation_is_callable_and_reopens_with_both_frames(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            directory = Path(tmp)
+            native = NativeFixture()
+            url = start_environment(stack, directory, native)
+            with Session(SessionConfig(benchmark="calvin", env_url=url, output_dir=directory / "agent")) as session:
+                run_dir = session.session_dir
+                capture = session.tools.call("capture_observation")
+                self.assertTrue(capture.success, capture.error)
+                frames = {image.name: image.data for image in capture.images}
+                self.assertEqual(set(frames), {"static", "gripper"})
+                entry = capture.extra["observation"]
+                latest = session.tools.call("get_observation", {"observation_id": entry["observation_id"]})
+                self.assertTrue(latest.success, latest.error)
+                self.assertEqual(latest.extra["observation"], entry)
+            snapshot = ObservationStore(run_dir).get(entry["observation_id"])
+            self.assertEqual({name: Path(path).read_bytes() for name, path in snapshot.image_paths.items()}, frames)
+            self.assertEqual(native.actions, [])
+
+    def test_connected_actor_round_trip_and_native_terminal(self):
         for rows in (None, [ROW, [*ROW[:-1], 0.]]):
             with self.subTest(valid=rows is None), ExitStack() as stack:
                 directory = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-                artifacts = ArtifactStore(directory / "environment")
-                stack.callback(artifacts.close)
                 native = NativeFixture()
-                adapter = adapter_fixture(native)
-                info = EpisodeInfo(episode_id=adapter.episode_id, task=adapter.instruction, integration="calvin",
-                    environment=adapter.description, metadata=adapter.metadata,
-                    capabilities=["pose", "native", "published_observations"])
-                environment = EnvironmentService(adapter, info, artifacts)
-                stack.callback(environment.close)
-                environment.initialize()
-                env_server = HttpServer(create_app(environment_router(environment)))
-                stack.callback(env_server.stop)
-                env_server.start_background()
+                url = start_environment(stack, directory, native)
                 fixture = ActorFixture(rows)
                 actor = ActorService(fixture, max_batch_size=1)
                 stack.callback(actor.close)
@@ -131,15 +155,15 @@ class CalvinActorChecks(unittest.TestCase):
                 stack.callback(actor_server.stop)
                 actor_server.start_background()
 
-                cfg = SessionConfig(benchmark="calvin", env_url=env_server.url,
-                    action_model_url=actor_server.url, recipe=str(Path(__file__).resolve().parents[2] / "examples" / "recipes" / "policy.yaml"),
-                    recipe_overrides={"roles.main.capabilities": "[scene, hybrid, episode]"},
+                policy = Path(__file__).resolve().parents[2] / "examples" / "recipes" / "policy.yaml"
+                cfg = SessionConfig(benchmark="calvin", env_url=url,
+                    action_model_url=actor_server.url, recipe=str(policy),
                     benchmark_options={"action_model_checkpoint_sha256": CHECKPOINT},
                     output_dir=directory / "agent")
                 session = stack.enter_context(Session(cfg))
                 tools = {spec["name"] for spec in session.tools.list()}
                 self.assertTrue({"actor_act", "capture_scene", "finish"} <= tools)
-                self.assertFalse({"move", "grasp", "release", "hold"} & tools)
+                self.assertIn("move", tools)
                 job = session.tools.submit("actor_act", {"instruction": "open drawer", "active_groups": ["arm"]})
                 self.assertIsNotNone(job.job_id)
                 result = job.result(timeout=10)

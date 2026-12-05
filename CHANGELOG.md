@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Tool and code roles automatically receive every tool their connected episode
+  and services provide. Remove `roles.*.capabilities` and Studio tool lists
+  (including `visible_tools` and card `tools`). Move delegation targets to
+  `roles.*.delegates`, custom Python tools to `inputs.tools_file`, and actor settings to
+  `policy.binding` / `policy.review`. Supply a SAM3 URL for segmentation, or a
+  supported actor URL and checkpoint for `actor_act`. Replace reads of offline
+  `selected_tools` with the run's `tools.json` or `session.tools.list()`.
+  Remove `execution.observation_profile`. Episodes advertising `published_observations`
+  supply the shared snapshot and insight tools to every tool and code role.
+  Compact recipes also expose the complete supported tool set.
+
 - Add the Zerith H1 Pro MuJoCo robot with separately commanded base, torso and
   dual arms, live body state and collision-aware motion previews. The additional
   `base` and `torso` targets are capability-gated; existing arm clients keep their

@@ -27,8 +27,10 @@ and snapshot manifests in `artifacts/` under the environment's output directory
 (`environment/images/` and `environment/artifacts/` inside a managed run
 directory). The manifests identify the archived groups by `sampled_step` and
 `captured_at`. Fresh camera observations for policy inference and tools use
-temporary storage. Rebuild and restart existing environment services to use this
-policy.
+temporary storage. An explicit `capture_observation` call keeps the published
+frames it references in the agent's run archive so roles can retrieve that
+observation by ID. Rebuild and restart existing environment services to use
+this policy.
 
 ## Benchmark images
 
@@ -134,15 +136,13 @@ with `backend = "starvla_libero"`.
 ```bash
 evoab run --benchmark libero --env-url http://127.0.0.1:18801 \
   --recipe examples/recipes/policy.yaml --model MODEL_PRESET \
-  --set 'roles.main.capabilities=[scene, hybrid, episode]' \
   --action-model-url http://127.0.0.1:8601 \
   --action-model-checkpoint-sha256 CHECKPOINT_SHA256
 ```
 
 The binding uses `active_groups=["arm"]` and delivers the agent-view and wrist
 images in the benchmark's training orientation. Each prediction is a chunk of
-native relative OSC actions. Use the policy recipe's default capabilities for
-mixed control. Initial state index and hash are recorded by the native service.
+native relative OSC actions. The agent can call both the actor and the episode's motion tools. Initial state index and hash are recorded by the native service.
 For LIBERO-PRO, select `--benchmark libero_pro`. The task ID names the exact
 suite (`--task libero_spatial_lan/TASK`) and `--init-state-index` selects the
 official starting state. The episode instruction comes from the selected
@@ -171,12 +171,11 @@ checkpoint = "/path/to/the/prepared/checkpoint.pt"
 checkpoint_sha256 = "<checkpoint SHA-256>"
 ```
 
-For an Agent trial with only `actor_act` available for motion:
+Run an Agent trial with the connected policy:
 
 ```bash
 evoab run --benchmark calvin --task open_drawer \
   --recipe examples/recipes/policy.yaml --model MY_PRESET \
-  --set 'roles.main.capabilities=[scene, hybrid, episode]' \
   --action-model-url http://127.0.0.1:8601 \
   --action-model-checkpoint-sha256 CHECKPOINT_SHA256
 ```
@@ -184,8 +183,7 @@ evoab run --benchmark calvin --task open_drawer \
 When delegating a CALVIN subtask, use `active_groups=["arm"]`. The binding
 sends the original static and wrist RGB and native robot state. It executes
 the policy's relative actions through CALVIN's controller, using one full
-model chunk by default. Use the policy recipe's default capabilities to enable
-both `actor_act` and the motion tools. The CALVIN binding runs without a chunk
+model chunk by default. The agent can also call the episode's motion tools. The CALVIN binding runs without a chunk
 reviewer.
 
 Each benchmark package's `SOURCE.md` pins the sources, assets and weights it was

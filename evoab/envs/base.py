@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict
 
 from evoab.records.artifacts.store import ArtifactStore
 from evoab.runtime.episode import EpisodeControl
-from evoab.envs.composition import SelectedModule, ToolAssembly, ToolModule
+from evoab.envs.composition import ToolAssembly, ToolModule
 from evoab.tools.toolkit import ToolProvider
 
 
@@ -49,7 +49,7 @@ class IntegrationSpec:
     name: str
     create_session: Callable[[Any], Any]
     add_cli_args: Callable[[argparse.ArgumentParser], None] = _add_no_cli_args
-    # Every tool module this integration can assemble; recipe roles select among them.
+    # Providers this integration can bind to a connected episode.
     tool_modules: tuple[ToolModule, ...] = ()
     # Method used when a run names no recipe (see evoab/methods/).
     default_recipe: str = "tools"
@@ -72,8 +72,8 @@ class IntegrationContext:
     session_dir: Path
     artifacts: ArtifactStore
     tracer: Any
-    # The modules the entry role selected, each with its tool subset, options and style.
-    tool_modules: tuple[SelectedModule, ...]
+    # Provider factories for this session, including any method-specific action interface.
+    tool_modules: tuple[ToolModule, ...]
     control: EpisodeControl = field(default_factory=EpisodeControl)
 
 

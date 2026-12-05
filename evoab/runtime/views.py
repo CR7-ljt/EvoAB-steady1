@@ -7,7 +7,8 @@ through a :class:`ToolView`; scheduling is unchanged.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import replace
 from typing import Any
 
 from evoab.runtime import ExecutionResult, ToolExecutor
@@ -20,12 +21,13 @@ class ToolView(ToolExecutor):
 
     def __init__(self, executor: ToolExecutor, names: Iterable[str], *,
                  denial: str | None = None, role: str = "",
-                 role_run: str | None = None):
+                 role_run: str | None = None, model_view: Callable[[dict], dict] | None = None):
         self._executor = executor
         self._names = frozenset(names)
         self._denial = denial
         self._role = role
         self._role_run = role_run
+        self._model_view = model_view
 
     @property
     def names(self) -> frozenset[str]:
@@ -40,16 +42,21 @@ class ToolView(ToolExecutor):
         message = self._denial or f"Tool {name!r} is not available to this role"
         return ExecutionResult.completed(ToolOutput(success=False, error=message, extra={"no_execution": True}))
 
+    def _present(self, result: ExecutionResult) -> ExecutionResult:
+        if self._model_view is None or result.output is None:
+            return result
+        return replace(result, output=replace(result.output, model_view=self._model_view))
+
     def call(self, name: str, arguments: dict[str, Any]) -> ExecutionResult:
         with execution_role(self._role, self._role_run):
-            return self._admit(name) or self._executor.call(name, arguments)
+            return self._present(self._admit(name) or self._executor.call(name, arguments))
 
     def submit(self, name: str, arguments: dict[str, Any]) -> ExecutionResult:
         with execution_role(self._role, self._role_run):
-            return self._admit(name) or self._executor.submit(name, arguments)
+            return self._present(self._admit(name) or self._executor.submit(name, arguments))
 
     def job_result(self, job_id: str, timeout: float | None = 0) -> ExecutionResult:
-        return self._executor.job_result(job_id, timeout)
+        return self._present(self._executor.job_result(job_id, timeout))
 
     def cancel_job(self, job_id: str) -> bool:
         return self._executor.cancel_job(job_id)

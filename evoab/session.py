@@ -29,7 +29,6 @@ from evoab.records.events.subscribers import (
 from evoab.config import runtime_env
 from evoab.agent.context.prompt import PromptContext, assemble_prompt, get_prompt_builder
 from evoab.records.events import ErrorEvent, EventBus, AgentRunFinished, Event
-from evoab.envs.observation import load_observation_profile
 from evoab.agent.loop import NativeAgent
 from evoab.agent.contracts import AgentInterrupted
 from evoab.envs import load_integration
@@ -60,7 +59,6 @@ class SessionAssembly:
     integration_session: IntegrationSession
     session_dir: Path
     artifacts: ArtifactStore
-    observation_profile: Any | None
     telemetry: TelemetrySession
     allow_automatic_retry: bool = True
     # What the entry role sees of the shared executor (the executor itself for one-role recipes).
@@ -88,24 +86,10 @@ class RoleDispatch:
         return self._run(role, instruction)
 
 
-def _union_modules(compiled) -> tuple:
-    """Instantiate each module once for all roles: the union of their tool subsets."""
-    from evoab.envs.composition import ModuleSelection, SelectedModule
-    merged: dict[str, SelectedModule] = {}
-    order = [compiled.entry, *(role for name, role in compiled.roles.items() if name != compiled.recipe.loop.entry)]
-    for role in order:
-        for item in role.modules:
-            current = merged.get(item.name)
-            if current is None:
-                merged[item.name] = item
-                continue
-            a, b = current.selection, item.selection
-            if a.options != b.options or a.style != b.style:
-                raise ValueError(f"roles select capability {item.name!r} with different options or styles; "
-                                 "one episode instantiates each capability once")
-            tools = None if a.tools is None or b.tools is None else tuple(dict.fromkeys(a.tools + b.tools))
-            merged[item.name] = SelectedModule(item.module, ModuleSelection(tools, a.options, a.style))
-    return tuple(merged.values())
+def _role_view(executor, names, role, *, role_run=None):
+    from evoab.tools.clean import result_view
+    return ToolView(executor, names, role=role.name, role_run=role_run,
+                    model_view=result_view if role.role.style == "compact" else None)
 
 
 def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionAssembly:
@@ -114,7 +98,6 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
     control = control if control is not None else EpisodeControl()
     session = None
     executor = None
-    observation_profile = None
     obs_proxy = None
     experience_lock = None
     output_dir = args.output_dir
@@ -141,9 +124,15 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
              "overrides": getattr(args, "recipe_overrides", {}),
              "recipe": compiled.recipe.model_dump(mode="json")}, indent=2, allow_nan=False) + "\n")
         multi_role = len(compiled.roles) > 1
-        selected = _union_modules(compiled) if multi_role else compiled.entry.modules
         integration_mod = load_integration(args.integration)
         integration_spec = integration_mod.get_integration_spec()
+        modules = integration_spec.tool_modules if not compiled.entry.stateless else ()
+        if compiled.user_tools:
+            from evoab.envs.episode_tools import USER_TOOLS_MODULE
+            modules = (*modules, USER_TOOLS_MODULE)
+        if any(role.emits_chunks for role in compiled.roles.values()):
+            from evoab.agent.act.action.tool import ACTION_MODULE
+            modules = (*modules, ACTION_MODULE)
         if getattr(args, "obs_pipeline", None) and not getattr(args, "_obs_proxied", False):
             from evoab.envs.observation.toolpackage import ObservationProxyServer, load_pipeline_config
 
@@ -164,7 +153,7 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
                 session_dir=session_dir,
                 artifacts=artifacts,
                 tracer=telemetry.tracer,
-                tool_modules=selected,
+                tool_modules=modules,
                 control=control,
             )
         )
@@ -172,6 +161,9 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
         from evoab.recipe.compiler import check_inputs
         check_inputs(args.recipe.inputs, getattr(session.episode, "description", None))
 
+        assembly = session.tool_assembly
+        args.tool_modules = tuple(bound.module.name for bound in assembly.bindings)
+        args.observation_profile = args.integration if "observation" in args.tool_modules else "none"
         telemetry.annotate(
             integration=args.integration,
             agent_backend=args.agent_backend,
@@ -183,16 +175,15 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
             tool_modules=args.tool_modules,
         )
 
-        assembly = session.tool_assembly
         tools = assembly.tools
         policies = assembly.policies
-        # Tool names each module actually provides, for per-role visibility.
-        module_tools = {item.name: {tool.name for tool in provider.get_tools()}
-                        for item, provider in zip(assembly.selected, assembly.providers)}
+        episode_tools = {tool.name for bound in assembly.bindings if bound.module.name != "action" for tool in bound.tools}
+        chunk_tool = next((tool.name for bound in assembly.bindings if bound.module.name == "action"
+                           for tool in bound.tools), None)
         dispatch = None
         targets = {}
         for role in compiled.roles.values():
-            for name in role.delegates:
+            for name in role.role.delegates:
                 target = compiled.roles[name]
                 from evoab.agent.team.delegation.provider import DelegateTarget
                 targets[name] = DelegateTarget(name, target.role.description, target.act, target.stateless)
@@ -202,44 +193,24 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
             tools.extend(DelegationTools(targets, dispatch).get_tools())
             policies.update(delegation_policies(targets))
 
-        profile_name = getattr(args, "observation_profile", "none")
-        if profile_name != "none":
-            if args.resource_scheduling != "per-resource":
-                raise ValueError(
-                    "observation profiles currently require resource_scheduling per-resource"
-                )
-            profile_mod = load_observation_profile(profile_name)
-            observation_profile = profile_mod.create_observation_profile(
-                session.episode,
-                session_dir,
-            )
-            tools.extend(observation_profile.tools)
-
         def visible(role) -> frozenset[str]:
             from evoab.agent.team.delegation.provider import tool_name
-            names = set()
-            for item in role.modules:
-                provided = module_tools.get(item.name, set())
-                names |= provided if item.selection.tools is None else provided & set(item.selection.tools)
-            names |= {tool_name(target) for target in role.delegates}
+            if role.stateless:
+                return frozenset()
+            names = episode_tools | {tool_name(target) for target in role.role.delegates}
+            if role.emits_chunks and chunk_tool:
+                names.add(chunk_tool)
             return frozenset(names)
 
         role_tools = {name: visible(role) for name, role in compiled.roles.items()}
         entry_name = compiled.recipe.loop.entry
-        extra_entry = {tool.name for tool in tools} - set().union(*module_tools.values()) - {
-            f"delegate_{name}" for name in targets}
-        # Workspace (TUI) and observation-profile tools belong to the entry role.
-        role_tools[entry_name] = role_tools[entry_name] | frozenset(extra_entry)
 
         prompt_tool_names = tuple(sorted(role_tools[entry_name]))
 
         toolkit = Toolkit(stop_condition=lambda: control.stopped)
         # Preserve tool order so provider composition does not change model-visible schema order.
         toolkit.register_tools(sorted(tools, key=lambda tool: tool.name))
-        listeners = ()
-        if observation_profile is not None:
-            policies.update(observation_profile.policies)
-            listeners = observation_profile.listeners
+        listeners = tuple(listener for provider in assembly.providers for listener in getattr(provider, "listeners", ()))
         execution_mode = getattr(args, "execution_mode", None) or integration_spec.execution_mode
         telemetry.annotate(execution_mode=execution_mode)
         executor = create_executor(
@@ -251,9 +222,8 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
             if hasattr(provider, "bind_executor"):  # tools that call other tools (user @tool functions)
                 provider.bind_executor(executor)
         entry_executor = executor
-        if multi_role:
-            entry_executor = ToolView(executor, role_tools[entry_name],
-                                      role=entry_name)
+        if multi_role or args.tool_style == "compact":
+            entry_executor = _role_view(executor, role_tools[entry_name], compiled.entry)
         schemas = entry_executor.get_tool_schemas()
         (session_dir / "tools.json").write_text(
             json.dumps(schemas, indent=2, allow_nan=False) + "\n"
@@ -271,16 +241,13 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
             action_model_name=session.action_model_name,
             episode=session.episode,
             session_dir=session_dir,
-            observation_profile=profile_name,
             style=args.tool_style,
             initial_observation=args.initial_observation,
             tool_return_mode=args.tool_return_mode,
             resource_scheduling=args.resource_scheduling,
             tool_names=prompt_tool_names,
-            tool_prompt_resources=tuple(path for item in compiled.entry.modules
-                                        for path in item.module.runtime_prompts),
+            tool_prompt_resources=tuple(path for bound in assembly.bindings for path in bound.module.runtime_prompts),
         )
-        contributions = tuple(getattr(observation_profile, "prompt_contributions", ()))
         references = session.episode.robot_resources() if hasattr(session.episode, "robot_resources") else []
         if references:
             (session_dir / "robot_resources.json").write_text(
@@ -308,11 +275,9 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
             else:
                 context = replace(
                     prompt_context, task=task, act=compiled_role.act, style=compiled_role.role.style,
-                    initial_observation=False, session_dir=None, observation_profile="none",
+                    initial_observation=False, session_dir=None,
                     tool_return_mode=args.tool_return_mode,
-                    tool_names=tuple(sorted(role_tools[compiled_role.name])),
-                    tool_prompt_resources=tuple(path for item in compiled_role.modules
-                                                for path in item.module.runtime_prompts))
+                    tool_names=tuple(sorted(role_tools[compiled_role.name])))
             base_prompt = prompt_builder(context)
             if references:
                 base_prompt = base_prompt.append(user=(
@@ -325,7 +290,7 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
                     user="Initial RGB observation (images in observation.image_cameras order):\n"
                          + json.dumps(model_metadata, allow_nan=False, separators=(",", ":")),
                 )
-            for contribution in assembly.contributions_for(compiled_role.tool_modules):
+            for contribution in assembly.contributions_for(role_tools[compiled_role.name], compiled_role.role.style):
                 base_prompt = base_prompt.append(
                     system=contribution.system, user=contribution.user, source=contribution.source,
                 )
@@ -335,7 +300,7 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
             if is_entry and getattr(args, "programs_dir", None):
                 base_prompt = base_prompt.append(system=experience.PROGRAMS_NOTE.format(path=args.programs_dir),
                                                  source="experience:programs")
-            prompt = assemble_prompt(base_prompt, context, contributions if is_entry else ())
+            prompt = assemble_prompt(base_prompt, context)
             if not is_entry:
                 directory = session_dir / "prompts"
                 directory.mkdir(exist_ok=True)
@@ -349,7 +314,6 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
             integration_session=session,
             session_dir=session_dir,
             artifacts=artifacts,
-            observation_profile=observation_profile,
             telemetry=telemetry,
             allow_automatic_retry=integration_spec.allow_automatic_retry,
             entry_executor=entry_executor,
@@ -357,12 +321,11 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
             delegation=dispatch,
             obs_proxy=obs_proxy,
             experience_lock=experience_lock,
-            chunk_tool=next((tool.name for item, provider in zip(assembly.selected, assembly.providers)
-                             if item.name == "action" for tool in provider.get_tools()), None),
+            chunk_tool=chunk_tool,
         )
     except BaseException as exc:
         # Stop producers and finish persistence before publishing even a failed startup.
-        for resource in (experience_lock, executor, observation_profile, session, obs_proxy, telemetry):
+        for resource in (experience_lock, executor, session, obs_proxy, telemetry):
             close_resource(resource)
         artifact_storage = finish_artifacts(artifacts)
         try:
@@ -485,7 +448,7 @@ class Session:
             self._subscriptions.add(EventJsonlSubscriber(assembly.session_dir, artifacts=assembly.artifacts))
             assembly.toolkit.set_event_bus(self.events)
             connect_execution_events(assembly.executor, self.events)
-            self._tools = ToolClient(assembly.executor, self._require_active)
+            self._tools = ToolClient(assembly.entry_executor, self._require_active)
             if args.instruction is None:
                 args.instruction = assembly.integration_session.episode.instruction
             self.events.emit(SessionOpened(integration=args.integration, instruction=args.instruction))
@@ -575,8 +538,7 @@ class Session:
                     finally:
                         agent.close()
                 else:
-                    view = ToolView(assembly.executor, assembly.role_tools[role],
-                                    role=role, role_run=run_dir.name)
+                    view = _role_view(assembly.executor, assembly.role_tools[role], compiled, role_run=run_dir.name)
                     result = _run_agent(agent, act=compiled.act, chunk_tool=assembly.chunk_tool,
                         artifacts=assembly.artifacts,
                         tracer=assembly.telemetry.tracer, prompt=assembly.build_prompt(instruction, role),
@@ -753,8 +715,6 @@ def _finalize_run(
             retryable=True,
             failure_category="execution_uncertain",
         )
-
-    close_resource(assembly.observation_profile)
 
     # Integration sessions own sealing and outcome reads; finalize before closing resources.
     # Persistent simulators and hardware both require this order, not agent-reported success.

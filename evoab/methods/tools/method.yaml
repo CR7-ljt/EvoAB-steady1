@@ -12,10 +12,8 @@ inputs:                            # what the episode gives the agent; null keep
   depth: null
 roles:
   main:
-    description: Plans and acts with the shared scene, motion and episode tools.
+    description: Plans and acts with the tools supported by the connected episode.
     act: [tools]
-    capabilities: [scene, gripper, episode]
-    # A VLA or world-action policy is a tool too: add `hybrid` (actor_act); your own: {id: user_tools, options: {file: my_tools.py}}
     style: full                    # compact: short results for minimal-harness baselines (act: [tools] only)
     initial_observation: false     # put an RGB observation in the first message (needs scene)
     prompt: {append: ""}           # extra method instructions

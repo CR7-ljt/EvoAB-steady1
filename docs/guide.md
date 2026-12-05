@@ -471,14 +471,11 @@ A recipe has **inputs**, one or more **roles** and the **loop** connecting them.
 ```yaml
 id: tools_and_policy
 label: Tools and a VLA policy
+policy: {review: false}                # chunk review for the connected actor
 inputs: {depth: false}                 # optional; null keeps the environment's default
 roles:
   main:
     act: [tools]
-    capabilities:
-      - {id: scene, tools: [view_env_state, capture_scene], options: {segmentation: false}}
-      - {id: hybrid, tools: [actor_act], options: {review: false}}
-      - episode
     max_turns: 0
 loop: {entry: main}
 execution: {return_mode: immediate}
@@ -486,29 +483,31 @@ execution: {return_mode: immediate}
 
 | Part | Settings |
 |---|---|
-| `inputs` | `depth` (applied when EvoAB starts the environment) |
+| `inputs` | `depth` when EvoAB starts the environment, and an optional `tools_file` of Python functions |
 | Role `act` | Any of `tools`, `code`, `action`; `action` settings (`representation`: `abs_eef`, `delta_eef`, `joint_abs`; `horizon`, `step_limits`, and `history` when acting only through action) |
-| Role `capabilities` | Tool modules, optionally narrowed (`tools`) and configured (`options`); `{id: X, optional: true}` is skipped where missing. `scene` has `segmentation` (SAM3 for `locate`); `hybrid`, the policy tool, has `binding` and `review` |
+| Role `delegates` | Names of the other roles this role can call |
+| `policy` | Binding and chunk-review settings for a connected action-model service (`binding`, `review`) |
 | Role `prompt`, `max_turns`, `brain` | Method instructions, turn budget, an optional model preset or effort for this role |
 | `loop` | Entry role; `episodes.repeat`, `carry: [programs]`, `keep: success\|always` |
 | `execution` | Return mode, resource scheduling, replanning ([architecture](architecture.md#scheduling)) |
 
-Every built-in `method.yaml` writes out its settings with a comment on each, so
-reading the file is the documentation. Change a value in a copy of the file, or
-for one run with `--set` and the value's dotted path; capabilities are addressed
-by id and values are read as YAML:
+Every tool or code role receives all operations supported by the connected episode.
+Episodes advertising `published_observations` also provide snapshot and visual insight tools.
+The run's `tools.json` lists the entry role's registered episode tools. Optional services
+supply additional operations: `--sam3-url` provides segmentation for `locate`, and an
+actor URL and checkpoint provide `actor_act` on integrations with a policy binding.
+Use dotted paths with `--set` to override a recipe value for one run.
 
 ```bash
 --set 'roles.main.act=[tools,action]'
 --set 'roles.main.action.horizon=[16,32]'
---set 'roles.main.capabilities.gripper.tools=[move,hold]'
 --set inputs.depth=false
 ```
 
 **Your own tools.** A Python function marked `@tool` is an agent tool: the
 docstring is the description the model sees, type hints are the arguments, and
-the first parameter, `robot`, calls the episode's other tools. Select the file
-with the `user_tools` capability; it works with any environment and way of acting.
+the first parameter, `robot`, calls the episode's other tools. Supply the file once
+in `inputs.tools_file` to register all its functions for tool and code roles.
 
 ```python
 from evoab import tool
@@ -524,16 +523,15 @@ def lift_by(robot, arm: str, height_m: float = 0.05) -> str:
 ```
 
 ```yaml
-capabilities: [scene, gripper, episode, {id: user_tools, options: {file: my_tools.py}}]
+inputs: {tools_file: my_tools.py}
 ```
 
 A tool returns text, a dict, a PIL image or `(text, [images])`; a failing inner
 call reaches the model as this tool's error. See `examples/tools/lift.py`.
 
-`delegate` exposes other roles as `delegate_<role>(instruction)`: the role runs
+A role with `delegates: [helper]` can call `delegate_helper(instruction)`. The helper runs
 with its own brain, ways of acting and tools against the same episode and returns a
-report. Validation is offline and strict: unknown fields, unreachable roles and
-missing capabilities fail before anything starts.
+report. Offline validation checks recipe fields, delegation targets and custom tool signatures.
 
 ```bash
 evoab methods list --benchmark calvin         # ids and where each method.yaml lives
@@ -541,8 +539,8 @@ evoab methods components --benchmark calvin
 evoab methods validate ./my_method.yaml --benchmark calvin
 ```
 
-**Add a method**: copy the closest `method.yaml` or example recipe, choose `act`
-and capabilities, put instructions in `prompt.append`, record the paper in
+**Add a method**: copy the closest `method.yaml` or example recipe, choose `act`,
+put instructions in `prompt.append`, record the paper in
 `references`, validate against every target benchmark, run one episode and
 check `recipe.json` and `effective_prompt.md`. Run it with `--recipe ./my_method.yaml`
 or add a root with `EVOAB_METHODS_DIR`. If it needs something missing, add a component

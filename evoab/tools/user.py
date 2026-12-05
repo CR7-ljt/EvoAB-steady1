@@ -9,8 +9,7 @@
         ...
         return "lifted"
 
-A recipe selects a file of such functions with the ``user_tools`` capability,
-``{id: user_tools, options: {file: my_tools.py}}``. The docstring is the
+Supply the file in the recipe's ``inputs.tools_file`` field. The docstring is the
 description the model sees and the type hints are the argument schema. The first
 parameter, ``robot``, calls the episode's other tools through the same executor
 the agent uses, so scheduling, receipts and records are unchanged. A tool returns
@@ -23,6 +22,7 @@ import inspect
 import io
 import types
 import typing
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Callable, Literal, get_args, get_origin
 
@@ -139,7 +139,7 @@ class UserTools(ToolProvider):
 
     provider_id = "user_tools"
 
-    def __init__(self, episode, functions: list[Callable]):
+    def __init__(self, episode, functions: Sequence[Callable]):
         self.episode = episode
         self._functions = {getattr(fn, _MARK)["name"]: fn for fn in functions}
         self._executor = None

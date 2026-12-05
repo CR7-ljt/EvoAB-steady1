@@ -6,24 +6,11 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict
-
 from evoab.envs.base import IntegrationOptions
 from evoab.envs.composition import ToolModule
 from evoab.servers.actor.client import ActorClient
-from evoab.tools.hybrid.provider import NAMES as HYBRID_NAMES, HybridTools, tool_policies
+from evoab.tools.hybrid.provider import HybridTools, tool_policies
 from evoab.tools.hybrid.reviewer import ChunkReviewer
-
-
-class PolicyToolOptions(BaseModel):
-    """How the agent's policy tool behaves: the environment binding and the chunk reviewer.
-
-    ``None`` keeps the environment's default binding and the binding's reviewer default.
-    """
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    binding: str | None = None
-    review: bool | None = None
 
 
 class HybridOptions(IntegrationOptions):
@@ -33,7 +20,7 @@ class HybridOptions(IntegrationOptions):
 
 def add_hybrid_cli_args(parser: argparse.ArgumentParser) -> None:
     """Configure actor execution independently of the environment embodiment."""
-    group = parser.add_argument_group("Policy service (the hybrid capability's binding and reviewer are recipe options)")
+    group = parser.add_argument_group("Action-model service")
     group.add_argument("--action-model-checkpoint-sha256",
         dest="action_model_checkpoint_sha256",
     )
@@ -44,9 +31,8 @@ def validate_hybrid_cli(args: Any) -> None:
     """Validate actor and reviewer settings without opening a service."""
     # The reviewer is a model preset, like the agent's; by default the run's own model.
     args.vla_review_model = args.vla_review_model or args.model
-    binding = getattr(args, "action_model_binding", None)
     checkpoint = getattr(args, "action_model_checkpoint_sha256", None)
-    if "hybrid" in args.tool_modules or binding:
+    if args.action_model_url or checkpoint:
         if not args.action_model_url:
             raise ValueError("Hybrid requires --action-model-url")
         if not checkpoint or re.fullmatch(r"[0-9a-f]{64}", checkpoint) is None:
@@ -58,13 +44,15 @@ def validate_hybrid_cli(args: Any) -> None:
             raise ValueError("Actor endpoint must be an absolute HTTP(S) base URL")
 
 
-def configure_hybrid(session, selection=None):
+def configure_hybrid(session):
     """Own services here; bindings only translate between declared contracts."""
     args, episode = session.args, session.episode
+    if not args.action_model_url or episode.description.environment.metadata.get("read_only"):
+        return None
     binding_factory = session.binding_factory
     if binding_factory is None:
         raise ValueError("This integration has no hybrid binding factory")
-    options = selection.options if selection is not None else PolicyToolOptions()
+    options = args.recipe.policy
     name = options.binding or getattr(episode.description.environment, "action_binding", None)
     checkpoint = args.action_model_checkpoint_sha256
     if not checkpoint:
@@ -82,6 +70,6 @@ def configure_hybrid(session, selection=None):
     return HybridTools(episode, actor=actor, binding=binding, reviewer=reviewer)
 
 
-HYBRID_MODULE = ToolModule("hybrid", configure_hybrid, tool_policies(), tools=HYBRID_NAMES, options=PolicyToolOptions,
+HYBRID_MODULE = ToolModule("hybrid", configure_hybrid, tool_policies(),
     label="Action model (Hybrid)", description="Ask a VLA / world-action model for bounded, reviewed action chunks.",
     runtime_prompts=("hybrid.md",))

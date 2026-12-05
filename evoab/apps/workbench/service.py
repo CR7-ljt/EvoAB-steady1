@@ -25,7 +25,7 @@ from evoab.embody import ROBOT_BACKENDS
 from evoab.apps.workbench.build import build_info
 from evoab.apps.workbench import benchmarks, direct_trace, jobs, trace
 from evoab.apps.workbench.launcher import (
-    REASONING_EFFORTS, LaunchRequest, launch, methods, resolve_selection, tool_groups, validate,
+    REASONING_EFFORTS, LaunchRequest, launch, methods, resolve_selection, validate,
 )
 from evoab.apps.workbench.runs import STUDIO_DIR, load_launches, run_directories, scan_runs, usage_totals
 from evoab.records import default_runs_root
@@ -143,26 +143,17 @@ class Workbench:
 
     def run_graph(self, run_id: str) -> dict[str, Any]:
         """The recipe a run used, as a graph annotated with executed tool calls."""
-        from evoab.recipe.graph import annotate_with_trace, recipe_graph
-        from evoab.recipe.schema import Recipe
+        from evoab.recipe.graph import recorded_graph
         run_dir = self.run_dir(run_id)
         try:
             recorded = json.loads((run_dir / "recipe.json").read_text(encoding="utf-8"))
-            recipe = Recipe.model_validate(recorded["recipe"])
+            graph = recorded_graph(recorded["recipe"], run_dir)
         except (OSError, ValueError, KeyError) as error:
             raise NotFound("this run has no recorded recipe") from error
-        graph = annotate_with_trace(recipe_graph(recipe), run_dir)
         graph["overrides"] = recorded.get("overrides") or {}
         return graph
 
     # -- benchmarks -----------------------------------------------------------
-
-    def team_tools(self, integration: str) -> dict[str, list[str]]:
-        from evoab.apps.workbench.team import team_catalog
-        try:
-            return team_catalog(integration)
-        except ValueError as error:
-            raise Invalid(str(error)) from error
 
     def team_preview(self, integration: str, payload: dict, *, graph: bool = False) -> dict:
         from evoab.recipe.graph import recipe_graph
@@ -175,14 +166,6 @@ class Workbench:
             return recipe_graph(recipe) if graph else recipe.model_dump(mode="json", exclude_defaults=True)
         except (KeyError, ValueError, TypeError) as error:
             raise Invalid(str(error)) from error
-
-    def tool_groups(self, integration: str, method: str, agent: str) -> dict[str, list[str]]:
-        try:
-            return tool_groups(integration, method, agent)
-        except ValueError as error:
-            raise Invalid(str(error)) from error
-        except RuntimeError as error:
-            raise Unavailable(str(error)) from error
 
     def benchmarks(self) -> list[dict[str, Any]]:
         return benchmarks.overview(self.runs_root)

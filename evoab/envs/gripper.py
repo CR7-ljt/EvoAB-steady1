@@ -11,6 +11,7 @@ from evoab.envs.episode_tools import EPISODE_MODULE, SCENE_MODULE
 from evoab.envs.hybrid import (
     HYBRID_MODULE, HybridOptions, add_hybrid_cli_args, validate_hybrid_cli,
 )
+from evoab.envs.observation.episode import OBSERVATION_MODULE
 from evoab.envs.prepared_episode import PreparedEpisodeSession
 from evoab.tools.gripper.provider import GripperTools
 from evoab.tools.gripper import provider as gripper
@@ -37,23 +38,13 @@ def validate_gripper_cli(args: Any) -> None:
             raise ValueError("Perception endpoint must be an absolute HTTP(S) base URL")
 
 
-def gripper_module(names=gripper.NAMES) -> ToolModule:
-    description = ("Use move for pose goals, grasp, release and hold." if "move" in names
-                   else "Check kinematic feasibility from the measured pose.")
-    return ToolModule("gripper",
-        lambda session, selection: GripperTools(session.episode, names=selection.tools or names),
-        gripper.tool_policies(names), tools=names, compact_prompt_contributions=RESULT_NOTES,
-        label="Gripper motion", description=description)
+GRIPPER_MODULE = ToolModule("gripper", lambda session: GripperTools(session.episode),
+    gripper.tool_policies(), compact_prompt_contributions=RESULT_NOTES,
+    label="Gripper motion", description="Move the robot or check a planned motion against measured state.")
 
-
-GRIPPER_MODULE = gripper_module()
-GRIPPER_IK_MODULE = gripper_module((*gripper.NAMES, gripper.CHECK_MOVE_FEASIBILITY))
-
-#: Modules a Direct gripper environment can assemble; recipes select among them.
-DIRECT_TOOL_MODULES = (SCENE_MODULE, GRIPPER_MODULE, EPISODE_MODULE)
-DIRECT_IK_TOOL_MODULES = (SCENE_MODULE, GRIPPER_IK_MODULE, EPISODE_MODULE)
+DIRECT_TOOL_MODULES = (SCENE_MODULE, GRIPPER_MODULE, EPISODE_MODULE, OBSERVATION_MODULE)
 #: Gripper environments with an actor binding also offer Hybrid collaboration.
-HYBRID_TOOL_MODULES = (SCENE_MODULE, GRIPPER_MODULE, HYBRID_MODULE, EPISODE_MODULE)
+HYBRID_TOOL_MODULES = (SCENE_MODULE, GRIPPER_MODULE, HYBRID_MODULE, EPISODE_MODULE, OBSERVATION_MODULE)
 
 
 def create_session(context, *, requirements_loader=None, binding_factory=None):

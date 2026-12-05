@@ -13,10 +13,39 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from evoab.recipe.schema import Recipe
+from evoab.recipe.schema import Loop, Recipe, Role
 
 
 def recipe_graph(recipe: Recipe) -> dict[str, Any]:
+    return _graph(recipe.id, recipe.roles, recipe.loop)
+
+
+def recorded_graph(document: dict, run_dir: Path) -> dict[str, Any]:
+    """Display an archived run using its recorded roles and actual entry schemas."""
+    roles = {name: Role.model_validate({key: value for key, value in data.items() if key in Role.model_fields})
+             for name, data in document["roles"].items()}
+    loop = Loop.model_validate(document["loop"])
+    graph = _graph(document["id"], roles, loop)
+    path = run_dir / "tools.json"
+    if path.is_file():
+        schemas = json.loads(path.read_text(encoding="utf-8"))
+        names = [schema["name"] for schema in schemas]
+        for node in graph["nodes"]:
+            if node["id"] == f"{loop.entry}:tools":
+                node["detail"] = ", ".join(names)
+        for name in names:
+            if name.startswith("delegate_") and name.removeprefix("delegate_") in roles:
+                _delegation_edge(graph["edges"], loop.entry, name.removeprefix("delegate_"))
+    return annotate_with_trace(graph, run_dir)
+
+
+def _delegation_edge(edges, source, target):
+    edge = {"from": f"{source}:channel", "to": f"role:{target}", "kind": "delegates"}
+    if edge not in edges:
+        edges.append(edge)
+
+
+def _graph(recipe_id: str, roles: dict[str, Role], loop: Loop) -> dict[str, Any]:
     nodes: list[dict] = []
     edges: list[dict] = []
 
@@ -25,8 +54,8 @@ def recipe_graph(recipe: Recipe) -> dict[str, Any]:
         return id_
 
     body = node("body", "body", "Environment", detail="Simulation benchmark in Docker")
-    for name, role in recipe.roles.items():
-        role_id = node(f"role:{name}", "role", name, entry=name == recipe.loop.entry,
+    for name, role in roles.items():
+        role_id = node(f"role:{name}", "role", name, entry=name == loop.entry,
                        detail=role.description)
         brain = role.brain
         label = "model" if role.stateless else "agent"
@@ -45,33 +74,25 @@ def recipe_graph(recipe: Recipe) -> dict[str, Any]:
         edges.append({"from": node(f"{name}:context", "context", context), "to": role_id, "kind": "context"})
         if "action" in role.act:
             edges.append({"from": channel, "to": body, "kind": "action chunks"})
-        for capability in role.capabilities:
-            if capability.id == "delegate":
-                for target in capability.options.get("roles", []):
-                    edges.append({"from": channel, "to": f"role:{target}", "kind": "delegates"})
-                continue
-            detail = ", ".join(capability.tools) if capability.tools else ""
-            if capability.options:
-                detail = "; ".join(filter(None, [detail, json.dumps(capability.options, sort_keys=True)]))
-            cap = node(f"{name}:cap:{capability.id}", "capability", capability.id, detail=detail,
-                       tools=capability.tools, style=role.style,
-                       **({"binding": capability.options["binding"]} if capability.id == "hybrid"
-                          and capability.options.get("binding") else {}))
+        for target in role.delegates:
+            _delegation_edge(edges, name, target)
+        if not role.stateless:
+            cap = node(f"{name}:tools", "capability", "Episode tools",
+                       detail="All tools registered by the connected episode")
             edges.append({"from": channel, "to": cap, "kind": "calls"})
             edges.append({"from": cap, "to": body, "kind": "operates"})
-    episodes = recipe.loop.episodes
+    episodes = loop.episodes
     if episodes.repeat > 1 or episodes.carry:
-        loop = node("loop", "loop", f"{episodes.repeat} episodes",
+        sequence = node("loop", "loop", f"{episodes.repeat} episodes",
                     detail=f"carry {', '.join(episodes.carry) or 'nothing'} (keep: {episodes.keep})")
-        edges.append({"from": loop, "to": f"role:{recipe.loop.entry}", "kind": "repeats"})
-    return {"recipe": recipe.id, "nodes": nodes, "edges": edges}
+        edges.append({"from": sequence, "to": f"role:{loop.entry}", "kind": "repeats"})
+    return {"recipe": recipe_id, "nodes": nodes, "edges": edges}
 
 
 def annotate_with_trace(graph: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     """Count executed tool calls per capability from a run's trajectory (read-only)."""
     tools = Counter()
     role_calls = Counter()
-    has_role_records = False
     trajectory = Path(run_dir) / "trajectory.jsonl"
     if trajectory.is_file():
         for line in trajectory.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -80,35 +101,22 @@ def annotate_with_trace(graph: dict[str, Any], run_dir: Path) -> dict[str, Any]:
             except ValueError:
                 continue
             if event.get("type") == "ToolExecution" and event.get("phase") == "started" and event.get("tool_name"):
-                has_role_records |= "role" in event
                 name = event["tool_name"]
                 tools[name] += 1
                 role_calls[event.get("role") or "", name] += 1
 
-    capabilities = {item["id"]: item["tools"] if item.get("tools") is not None else
-                    [name for name in tools if _owner(name) == item["label"]]
-                    for item in graph["nodes"] if item["kind"] == "capability"}
-    owners = Counter(name for names in capabilities.values() for name in names)
+    for role, name in role_calls:
+        if role and name.startswith("delegate_"):
+            _delegation_edge(graph["edges"], role, name.removeprefix("delegate_"))
+    episode_calls = [name for name in tools if not name.startswith("delegate_")]
+    agents = sum(item["kind"] == "capability" for item in graph["nodes"])
     for item in graph["nodes"]:
         if item["kind"] == "role" and not item.get("entry"):
             item["calls"] = tools.get(f"delegate_{item['label']}", 0)
         if item["kind"] == "capability":
-            names = capabilities[item["id"]]
             role = item["id"].split(":", 1)[0]
-            ambiguous = any(role_calls["", name] and owners[name] > 1 for name in names)
-            if item["label"] == "jobs" and not has_role_records and not any(tools[name] for name in names):
-                ambiguous = True
-            item["calls"] = None if ambiguous else sum(role_calls[role, name] + role_calls["", name] for name in names)
+            ambiguous = agents > 1 and any(role_calls["", name] for name in episode_calls)
+            item["calls"] = None if ambiguous else sum(role_calls[role, name] + role_calls["", name]
+                                                       for name in episode_calls)
     graph["tool_calls"] = tools
     return graph
-
-
-_OWNERS = {"move": "gripper",
-           "view_env_state": "scene", "capture_scene": "scene", "locate": "scene",
-           "finish": "episode", "actor_act": "hybrid"}
-
-
-def _owner(tool: str) -> str:
-    if tool.startswith("delegate_"):
-        return "delegate"
-    return _OWNERS.get(tool, "")

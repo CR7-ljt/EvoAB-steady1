@@ -6,7 +6,7 @@ step limits and decoding as a stateless action role, executed one row per
 control step through the environment's controller. The result reports what ran
 and attaches the camera images measured afterwards.
 
-The recipe compiler adds :data:`ACTION_MODULE` to every such role, so the chunk
+The session binds :data:`ACTION_MODULE` for roles that emit chunks, so the chunk
 tool is assembled, scheduled, shown and prompted like any other capability.
 """
 
@@ -16,7 +16,7 @@ from functools import cached_property
 from pathlib import Path
 
 from evoab.agent.act.action.actions import REPRESENTATIONS, OutputError
-from evoab.envs.composition import ModuleSelection, ToolModule
+from evoab.envs.composition import ToolModule
 from evoab.runtime.scheduler import ToolExecutionPolicy
 from evoab.tools.toolkit import ActionOutcome, ToolOutput, ToolProvider, ToolSpec, bind_tools
 
@@ -73,7 +73,9 @@ class ActionTools(ToolProvider):
                                  executed="unknown" if uncertain else "some" if executed else "none"))
 
 
-def configure_action(session, selection: ModuleSelection) -> ActionTools:
+def configure_action(session) -> ActionTools | None:
+    if session.episode.description.environment.metadata.get("read_only"):
+        return None
     # The compiler checks that every role emitting chunks in a session shares one action setting.
     config = next(role.direct for role in session.args.compiled_recipe.roles.values() if role.emits_chunks)
     return ActionTools(session.episode, config, integration=session.args.integration,

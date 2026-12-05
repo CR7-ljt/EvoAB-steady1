@@ -1,21 +1,19 @@
 """Compile a recipe against one integration into resolved run settings.
 
 The compiler is the only place where a recipe becomes runtime settings. It
-checks every role against the integration's module catalog and the ways it
-acts, then writes the entry role's settings onto the run namespace that
-``session.py`` assembles. Other roles are compiled too and reached through the
-delegate capability.
+checks the roles and their ways of acting, then writes the entry role's settings
+onto the run namespace that ``session.py`` assembles. Other roles are compiled too and reached through the
+delegation graph.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from evoab.recipe.components import HARNESS_CAPABILITIES
 from evoab.recipe.schema import Recipe, Role
-from evoab.envs.composition import SelectedModule, module_catalog
 
 
 @dataclass(frozen=True)
@@ -24,9 +22,6 @@ class CompiledRole:
 
     name: str
     role: Role
-    modules: tuple[SelectedModule, ...] = ()
-    delegates: tuple[str, ...] = ()
-    observation_profile: str = "none"
     direct: Any | None = None
     prompt_text: str = ""
 
@@ -43,21 +38,13 @@ class CompiledRole:
         """Action chunks as a tool in an agent session (``action`` next to tools or code)."""
         return "action" in self.role.act and not self.role.stateless
 
-    @property
-    def tool_modules(self) -> tuple[str, ...]:
-        return tuple(item.name for item in self.modules)
-
-    @property
-    def selected_tools(self) -> tuple[str, ...]:
-        # A module without selectable tools is selected whole and shown as "<module>.*".
-        return tuple(name for item in self.modules
-                     for name in (item.selection.tools or item.module.tools or (f"{item.name}.*",)))
 
 @dataclass(frozen=True)
 class CompiledRecipe:
     recipe: Recipe
     roles: dict[str, CompiledRole]
     base_dir: Path | None = None
+    user_tools: tuple[Callable, ...] = ()
 
     @property
     def entry(self) -> CompiledRole:
@@ -68,59 +55,24 @@ def compile_recipe(recipe: Recipe, spec: Any, *, base_dir: Path | None = None) -
     """Check a recipe against an integration without opening any service."""
     if recipe.integrations is not None and spec.name not in recipe.integrations:
         raise ValueError(f"method {recipe.id!r} supports {', '.join(recipe.integrations)}, not {spec.name!r}")
-    catalog = module_catalog(spec)
-    roles = {name: _compile_role(name, role, catalog, spec, base_dir) for name, role in recipe.roles.items()}
+    roles = {name: CompiledRole(name, role, _direct_config(role, base_dir) if "action" in role.act else None,
+                                _prompt_text(role, base_dir)) for name, role in recipe.roles.items()}
+    user_tools = ()
+    if recipe.inputs.tools_file:
+        if recipe.entry.stateless:
+            raise ValueError("inputs.tools_file requires a tool or code role")
+        from evoab.tools.user import load_tools, resolve_file
+        user_tools = tuple(load_tools(resolve_file(recipe.inputs.tools_file, base_dir)))
     if len({repr(role.direct) for role in roles.values() if role.emits_chunks}) > 1:
         raise ValueError("roles that emit action chunks in an agent session must share one action setting")
     for name, role in roles.items():
-        if role.observation_profile != "none" and name != recipe.loop.entry:
-            raise ValueError("the observation capability is available to the loop entry role only")
-        for target in role.delegates:
+        if role.role.initial_observation and not any(module.name == "scene" for module in spec.tool_modules):
+            raise ValueError(f"role {name!r}: initial_observation requires scene observations")
+        for target in role.role.delegates:
             if not roles[target].stateless and recipe.execution.resource_scheduling == "global-serial":
                 raise ValueError(f"role {name!r} delegates to the agent role {target!r}, whose "
                                  "tool calls would wait behind the delegation under global-serial scheduling")
-    return CompiledRecipe(recipe, roles, base_dir)
-
-
-def _compile_role(name: str, role: Role, catalog: dict, spec: Any, base_dir: Path | None) -> CompiledRole:
-    where = f"role {name!r}"
-    modules, delegates, observation = [], (), "none"
-    for capability in role.capabilities:
-        if capability.id == "delegate":
-            delegates = tuple(capability.options.get("roles") or ())
-            if not delegates or set(capability.options) - {"roles"} or capability.tools:
-                raise ValueError(f"{where}: delegate takes options.roles only")
-            continue
-        if capability.id == "action":
-            raise ValueError(f"{where}: action chunks are a way of acting; add action to act instead of capabilities")
-        if capability.id == "observation":
-            if set(capability.options) - {"profile"} or capability.tools:
-                raise ValueError(f"{where}: observation takes options.profile only")
-            observation = capability.options.get("profile") or spec.name
-            continue
-        module = catalog.get(capability.id)
-        if module is None and capability.optional:
-            continue
-        if module is None:
-            available = sorted(set(catalog) | set(HARNESS_CAPABILITIES))
-            raise ValueError(f"{where}: integration {spec.name!r} has no capability {capability.id!r}; "
-                             f"choose from {', '.join(available)}")
-        options = capability.options
-        if capability.id == "user_tools":
-            from evoab.tools.user import load_tools, resolve_file
-            if not isinstance(options.get("file"), str):
-                raise ValueError(f"{where}: user_tools needs options.file, a Python file of @tool functions")
-            options = {**options, "file": str(resolve_file(options["file"], base_dir))}
-            load_tools(options["file"])  # import and check every signature offline
-        modules.append(module.select(capability.tools, options, role.style))
-    if role.initial_observation and not any(item.name == "scene" for item in modules):
-        raise ValueError(f"{where}: initial_observation requires the scene capability")
-    direct = _direct_config(role, base_dir) if "action" in role.act else None
-    if "action" in role.act and not role.stateless:
-        from evoab.agent.act.action.tool import ACTION_MODULE
-        modules.append(ACTION_MODULE.select())
-    return CompiledRole(name, role, tuple(modules), delegates, observation, direct,
-                        _prompt_text(role, base_dir))
+    return CompiledRecipe(recipe, roles, base_dir, user_tools)
 
 
 def _direct_config(role: Role, base_dir: Path | None):
@@ -199,31 +151,20 @@ def apply_to_args(args: Any, compiled: CompiledRecipe, *, explicit: set[str] = f
     args.act = entry.act
     args.tool_style = entry.role.style
     args.initial_observation = entry.role.initial_observation
-    args.selected_modules = entry.modules
-    args.tool_modules = entry.tool_modules
-    args.selected_tools = entry.selected_tools
-    args.delegates = entry.delegates
+    args.delegates = entry.role.delegates
     args.direct_config = entry.direct
     args.prompt_append = entry.prompt_text
-    selections = [item for role in compiled.roles.values() for item in role.modules]
-    args.segmentation = any(item.name == "scene" and item.selection.options.segmentation for item in selections)
-    policy = next((item.selection.options for item in selections if item.name == "hybrid"), None)
-    args.action_model_binding = policy.binding if policy else None
-    args.vla_review = policy.review if policy else None
-    inputs = recipe.inputs
-    args.depth = inputs.depth
+    args.depth = recipe.inputs.depth
     execution = recipe.execution
     args.tool_return_mode = "immediate"
     args.resource_scheduling = execution.resource_scheduling
     args.execution_mode = execution.mode
-    args.observation_profile = entry.observation_profile if entry.observation_profile != "none" \
-        else execution.observation_profile
     if args.tool_style == "compact":
         # The compact style exposes completed results only.
         if execution.return_mode != "immediate":
             raise ValueError("the compact tool style requires execution.return_mode: immediate")
-        if args.observation_profile != "none" or entry.act != ("tools",):
-            raise ValueError("the compact tool style requires act: [tools] without observation")
+        if entry.act != ("tools",):
+            raise ValueError("the compact tool style requires act: [tools]")
 
 
 def check_inputs(inputs: Any, description: Any) -> None:
@@ -240,7 +181,7 @@ def check_inputs(inputs: Any, description: Any) -> None:
 # -- process boundary ---------------------------------------------------------------
 
 #: Compiled objects on the run namespace; they cross process boundaries as recipe data.
-RUNTIME_OBJECTS = ("compiled_recipe", "selected_modules", "direct_config")
+RUNTIME_OBJECTS = ("compiled_recipe", "direct_config")
 
 
 def portable_args(args: Any) -> dict:
@@ -260,4 +201,4 @@ def restore_compiled(args: Any) -> None:
     compiled = compile_recipe(recipe, spec, base_dir=Path(args.recipe_dir) if args.recipe_dir else None)
     entry = compiled.entry
     args.recipe, args.compiled_recipe = recipe, compiled
-    args.selected_modules, args.direct_config = entry.modules, entry.direct
+    args.direct_config = entry.direct

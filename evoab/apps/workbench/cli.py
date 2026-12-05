@@ -303,8 +303,8 @@ def _methods(bench, args) -> None:
         compiled = compile_recipe(method.recipe, load_integration(args.integration).get_integration_spec(),
                                   base_dir=method.root)
         for name, role in compiled.roles.items():
-            print(f"{name:12} {'+'.join(role.act):18} tools={', '.join(role.selected_tools) or '—'}"
-                  + (f" delegates={', '.join(role.delegates)}" if role.delegates else ""))
+            print(f"{name:12} {'+'.join(role.act):18}"
+                  + (f" delegates={', '.join(role.role.delegates)}" if role.role.delegates else ""))
         print(f"{method.id}: valid for {args.benchmark or args.integration}")
 
 

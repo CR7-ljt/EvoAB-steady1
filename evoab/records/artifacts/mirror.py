@@ -53,10 +53,13 @@ class RemoteArtifactMirror:
         self._refs[remote_id] = result
         return dict(result)
 
-    def local_path(self, reference: dict) -> Path:
-        """Return the verified file owned by the shared artifact store."""
+    def local_path(self, reference: dict, *, retain: bool = False) -> Path:
+        """Return the verified file, retaining it in the run archive when requested."""
         local = self.mirror_ref(reference)
-        return self.store.local_path(local["artifact_id"])
+        artifact_id = local["artifact_id"]
+        if retain and self.store.describe(artifact_id).get("temporary"):
+            self.store.put_bytes(self.store.read_bytes(artifact_id), local["media_type"], retain=True)
+        return self.store.local_path(artifact_id)
 
 
 def _artifact_id(reference: dict) -> str:

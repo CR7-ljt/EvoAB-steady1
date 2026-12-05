@@ -84,7 +84,6 @@ class PromptContext:
     action_model_name: str | None = None
     episode: Any | None = None
     session_dir: Path | None = None
-    observation_profile: str = "none"
     # How the role acts: any of "tools" (calls), "code" (programs) and "action" (chunks).
     act: tuple[str, ...] = ("tools",)
     # "compact" is the minimal baseline presentation.
@@ -113,7 +112,6 @@ TaskPromptBuilder = Callable[[str], Prompt]
 def assemble_prompt(
     base: Prompt,
     context: PromptContext,
-    contributions: tuple[PromptContribution, ...] = (),
 ) -> Prompt:
     """Append enabled runtime guidance, then persist the complete agent input."""
     prompts = get_prompts_dir()
@@ -141,13 +139,6 @@ def assemble_prompt(
     for name in context.tool_prompt_resources:
         prompt = _append_resource(prompt, prompts / "runtime" / name)
         prompt = _append_integration_resource(prompt, context.integration_name, name)
-    if context.observation_profile != "none":
-        for contribution in contributions:
-            prompt = prompt.append(
-                system=contribution.system,
-                user=contribution.user,
-                source=contribution.source,
-            )
     if context.session_dir is not None and not compact:
         path = prompts / "runtime" / "storage_access.md"
         prompt = prompt.append(

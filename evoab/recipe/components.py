@@ -1,11 +1,9 @@
-"""The component catalog: every building block a recipe can name.
+"""The component catalog describes methods, environment providers and ways of acting.
 
 Components are grouped by the slot they fill in a role. Tool-module components
 come from each integration's catalog (``IntegrationSpec.tool_modules``); the
 others are owned by the harness and listed here. The catalog is what Studio's
-graph view and ``evoab methods components`` show, and what the compiler checks
-recipes against. Register additional harness components with
-:func:`register_component`.
+graph view and ``evoab methods components`` show, for offline inspection.
 """
 
 from __future__ import annotations
@@ -71,20 +69,13 @@ for _component in (
               channels=("action",)),
     Component("delegate", "capability", "Delegate to role",
               "Expose other roles as tools: the caller hands a sub-goal to a role, which runs with its own "
-              "brain, ways of acting and capabilities against the same episode and returns a report.",
-              channels=("tools", "code"), options={"roles": "list of role names"}),
-    Component("observation", "capability", "Observation sidecar",
-              "Integration observation profile: snapshots, freshness and observer insights.",
-              channels=("tools",), options={"profile": "integration name"}),
+              "brain and ways of acting against the same episode and returns a report.",
+              channels=("tools", "code"), options={"delegates": "role names"}),
     Component("single", "loop", "Single episode", "The entry role runs one episode."),
     Component("episodes", "loop", "Episode sequence",
               "Repeat episodes and carry programs forward between them."),
 ):
     register_component(_component)
-
-#: Harness capabilities that are not integration tool modules.
-HARNESS_CAPABILITIES = ("delegate", "observation")
-
 
 def components(slot: Slot | None = None, *, integration: str | None = None) -> list[Component]:
     """Harness components plus, when an integration is given, its tool modules and brains."""
@@ -103,9 +94,8 @@ def integration_capabilities(integration: str) -> list[Component]:
 
 
 def module_component(module) -> Component:
-    options = {name: str(field.annotation) for name, field in module.options.model_fields.items()}
     return Component(module.name, "capability", module.label or module.name, module.description,
-                     channels=("tools", "code"), tools=module.tools, options=options, owner="integration")
+                     channels=("tools", "code"), tools=tuple(module.policies), owner="integration")
 
 
 def _brains() -> list[Component]:

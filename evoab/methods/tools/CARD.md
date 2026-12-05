@@ -8,14 +8,14 @@ reasoning overlap motion.
 | | |
 |---|---|
 | Acts through | `tools` (combine with `code` and `action` in `act`) |
-| Capabilities | scene, gripper, episode |
+| Tools | All operations supplied by the episode and connected services |
 | Context | Full transcript |
 
 ## Variations in one line
 
 - RGB-only: `--set inputs.depth=false`
-- With a VLA policy as a tool: add `hybrid` to the capabilities (see `examples/recipes/policy.yaml`)
-- Three tools, compact results: `examples/recipes/clean.yaml`
+- With a VLA policy as a tool: connect an actor URL and checkpoint (see `examples/recipes/policy.yaml`)
+- Compact results and initial RGB: `examples/recipes/clean.yaml`
 - Tools and action chunks in one session: `--set 'roles.main.act=[tools,action]'`
 
 ## Results

@@ -122,7 +122,7 @@ def build_parser(integration_spec=None) -> argparse.ArgumentParser:
     services.add_argument("--env-url", dest="env_url",
                           help="HTTP(S) address of an already prepared episode service")
     services.add_argument("--sam3-url", dest="sam3_url",
-                          help="Address of a running SAM3 service, for recipes that enable scene segmentation")
+                          help="Address of a running SAM3 service for object segmentation with locate")
     services.add_argument("--action-model-url", dest="action_model_url")
     services.add_argument(
         "--obs-pipeline",

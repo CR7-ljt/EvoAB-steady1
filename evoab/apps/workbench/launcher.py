@@ -38,7 +38,6 @@ class LaunchRequest:
     # Overrides the entry role's agent runtime; None keeps the recipe's.
     agent: str | None = None
     agent_options: dict[str, int] | None = None
-    visible_tools: list[str] | None = None
     team: list[dict] | None = None
     # Evaluation seed, for benchmarks whose tasks declare selectable seeds.
     seed: int | None = None
@@ -168,23 +167,6 @@ def _override_flags(request: LaunchRequest) -> list[str]:
     return flags
 
 
-def tool_groups(integration: str, method_id: str, agent_id: str) -> dict[str, list[str]]:
-    """The entry role's tools by capability, for Studio's per-run tool picker (written into the run recipe)."""
-    from evoab.recipe.compiler import compile_recipe
-    from evoab.recipe.methods import get_method
-    from evoab.envs import load_integration
-
-    request = LaunchRequest(integration, "", "", "", method=method_id, agent=agent_id)
-    _, method, agent = resolve_selection(request)
-    if method["stateless"] or len(method["roles"]) > 1:
-        raise ValueError("Tool selection applies to one-role methods that act through tools or code")
-    entry = get_method(method_id)
-    compiled = compile_recipe(entry.recipe, load_integration(integration).get_integration_spec(),
-                              base_dir=entry.root).entry
-    groups = {item.name: list(item.policies) for item in compiled.modules}
-    return groups
-
-
 def _agent_option_flags(request: LaunchRequest, agent: AgentLaunch) -> list[str]:
     options = {option.name: option for option in agent.options}
     if request.agent_options is not None and not isinstance(request.agent_options, dict):
@@ -278,13 +260,6 @@ def validate(request: LaunchRequest) -> dict:
     if request.verifier_model is not None and (not isinstance(request.verifier_model, str) or not request.verifier_model.strip()):
         raise ValueError("verifier_model must be a non-empty preset name")
     _agent_option_flags(request, agent)
-    if request.visible_tools is not None:
-        if not isinstance(request.visible_tools, list) or not all(isinstance(name, str) for name in request.visible_tools):
-            raise ValueError("visible_tools must be a list of tool names")
-        groups = tool_groups(request.integration, request.method, request.agent)
-        allowed = {name for names in groups.values() for name in names}
-        if set(request.visible_tools) - allowed:
-            raise ValueError("Selection contains tools not available for this benchmark and Agent")
     _override_flags(request)
     recipe = resolve_run_recipe(request, method)
     if request.team and recipe.entry.brain.model_preset not in (None, request.model):
@@ -315,35 +290,15 @@ def resolve_run_recipe(request: LaunchRequest, method: dict) -> Recipe:
     recipe = with_overrides(entry.recipe, dict(request.params or {}))
     if request.team is not None:
         from evoab.apps.workbench.team import team_roles
-        if request.params or request.visible_tools is not None:
-            raise ValueError("Agent cards already define the tools and role parameters")
+        if request.params:
+            raise ValueError("Agent cards already define the role parameters")
         if recipe.entry.act != ["tools"] or len(recipe.roles) != 1:
             raise ValueError("Agent cards require a single role that acts through tools")
-        roles = team_roles(request.integration, request.team)
+        roles = team_roles(request.team)
         recipe = with_overrides(recipe, {"roles": roles})
     spec = load_integration(request.integration).get_integration_spec()
-    if request.visible_tools is not None:
-        recipe = _narrow_entry_tools(recipe, compile_recipe(recipe, spec, base_dir=entry.root),
-                                     set(request.visible_tools))
     compile_recipe(recipe, spec, base_dir=entry.root)
     return recipe
-
-
-def _narrow_entry_tools(recipe: Recipe, compiled, chosen: set[str]) -> Recipe:
-    """The picker's choice written into the recipe: capabilities keep only the chosen tools."""
-
-    entry = compiled.entry
-    available = {item.name: item.selection.tools or item.module.tools for item in entry.modules}
-    capabilities = []
-    for capability in entry.role.capabilities:
-        if capability.id not in available:  # harness capabilities (delegate) are not narrowed
-            capabilities.append(capability)
-            continue
-        kept = [name for name in available[capability.id] if name in chosen]
-        if kept:
-            capabilities.append(capability.model_copy(update={"tools": kept}))
-    role = entry.role.model_copy(update={"capabilities": capabilities})
-    return recipe.model_copy(update={"roles": {**recipe.roles, recipe.loop.entry: role}})
 
 
 def _mark_hardware_claim(fd: int) -> None:
@@ -367,7 +322,7 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: i
     launch_id = f"{time.strftime('%Y%m%d-%H%M%S')}_{secrets.token_hex(3)}"
     request, method, agent = resolve_selection(request)
     recipe_path = None
-    if request.team is not None or request.visible_tools is not None:
+    if request.team is not None:
         recipe = resolve_run_recipe(request, method)
         recipe_path = (runs_root / STUDIO_DIR / "recipes" / f"{launch_id}.json").resolve()
         recipe_path.parent.mkdir(parents=True, exist_ok=True)
@@ -427,6 +382,5 @@ def launch(request: LaunchRequest, task: dict, runs_root: Path, *, episode_fd: i
         act=method["act"],
         params=request.params,
         agent_options=request.agent_options,
-        visible_tools=request.visible_tools,
     )
     return launch_id

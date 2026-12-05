@@ -91,24 +91,15 @@ assert resolved.recipe_id == 'tools' and resolved.act == ('tools',)
 mixed = SessionConfig(benchmark='libero_pro', env_url='http://127.0.0.1:18760', recipe='tools',
                       recipe_overrides={'roles.main.act': ['tools', 'code', 'action']}).resolve()
 assert mixed.act == ('tools', 'code', 'action') and mixed.direct_config.representation == 'abs_eef'
-assert resolved.tool_modules == ('scene', 'gripper', 'episode')
-clean = SessionConfig(benchmark='libero_pro', env_url='http://127.0.0.1:18760', recipe='tools', recipe_overrides={
-    'roles.main.style': 'compact', 'execution.return_mode': 'immediate', 'roles.main.capabilities': [
-        {'id': 'gripper', 'tools': ['move']}, {'id': 'scene', 'tools': ['capture_scene']}, 'episode']}).resolve()
-assert clean.selected_tools == ('move', 'capture_scene', 'finish')
-hybrid = SessionConfig(benchmark='calvin', env_url='http://127.0.0.1:18760',
-    recipe='tools', action_model_url='http://127.0.0.1:18769',
-    benchmark_options={'action_model_checkpoint_sha256': 'a' * 64},
-    recipe_overrides={'roles.main.capabilities': ['scene', 'gripper',
-                                                  {'id': 'hybrid', 'options': {'review': False}}, 'episode']}).resolve()
-assert hybrid.tool_modules == ('scene', 'gripper', 'hybrid', 'episode')
-pro_policy = SessionConfig(benchmark='libero_pro', env_url='http://127.0.0.1:18782',
-    recipe='tools', action_model_url='http://127.0.0.1:18769',
-    benchmark_options={'action_model_checkpoint_sha256': 'a' * 64},
-    recipe_overrides={'roles.main.capabilities': [
-        'scene', {'id': 'hybrid', 'options': {'review': False}}, 'episode']}).resolve()
-assert pro_policy.tool_modules == ('scene', 'hybrid', 'episode')
-assert 'actor_act' in pro_policy.selected_tools and 'move' not in pro_policy.selected_tools
+assert not hasattr(resolved, 'selected_tools')
+clean = SessionConfig(benchmark='libero_pro', env_url='http://127.0.0.1:18760', recipe='tools',
+                      recipe_overrides={'roles.main.style': 'compact'}).resolve()
+assert clean.tool_style == 'compact'
+for benchmark in ('calvin', 'libero_pro'):
+    hybrid = SessionConfig(benchmark=benchmark, env_url='http://127.0.0.1:18760', recipe='tools',
+        action_model_url='http://127.0.0.1:18769', benchmark_options={'action_model_checkpoint_sha256': 'a' * 64},
+        recipe_overrides={'policy.review': False}).resolve()
+    assert hybrid.recipe.policy.review is False
 from evoab.servers.actor.config import resolve_actor
 rmbench_actor = resolve_actor(dict(backend='simplememvla_rmbench', native_root='/runtime',
                                  checkpoint='/weights', checkpoint_sha256='a' * 64))

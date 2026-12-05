@@ -20,8 +20,8 @@ from evoab.tools.scene.perception import snapshot_images, snapshot_metadata
 POSE6 = {"type": "array", "items": {"type": "number"}, "minItems": 6, "maxItems": 6,
          "description": "Absolute world grasp-site [x,y,z,roll,pitch,yaw]; metres and fixed-axis XYZ radians, R=Rz(yaw)@Ry(pitch)@Rx(roll)."}
 OPENING = {"type": "number", "minimum": 0, "maximum": 1, "description": "Normalized opening: 0=closed, 1=open."}
-NAMES = ("move",)
 CHECK_MOVE_FEASIBILITY = "check_move_feasibility"
+NAMES = ("move", CHECK_MOVE_FEASIBILITY)
 GRIPPER_COMMANDS = {"close": 0.0, "open": 1.0}
 # Motion stops after which the requested action did not finish as planned.
 INCOMPLETE_STOPS = frozenset({"planning_rejected", "unsafe_motion", "tracking_interrupted", "native_end",
@@ -36,13 +36,12 @@ def supports_move_check(capabilities: Collection[str]) -> bool:
     return {LIVE_ROBOT_STATE, POSE_PATH_IK}.issubset(capabilities)
 
 
-def tool_policies(names=NAMES):
-    policies = {
+def tool_policies():
+    return {
         "move": ToolExecutionPolicy(resource_key="episode", return_mode="background",
                                     concurrency="exclusive", mutates_world=True),
         CHECK_MOVE_FEASIBILITY: ToolExecutionPolicy(resource_key="episode", concurrency="exclusive"),
     }
-    return {name: policies[name] for name in names}
 
 
 def tool_specs(arms, *, opening_models=None, profiles=MOTION_PROFILES, normalized_opening_tolerance=None,
@@ -110,12 +109,10 @@ def tool_specs(arms, *, opening_models=None, profiles=MOTION_PROFILES, normalize
 class GripperTools(ToolProvider):
     provider_id = "gripper"
 
-    def __init__(self, episode, *, names=NAMES):
-        if not names or len(set(names)) != len(names) or not set(names) <= {*NAMES, CHECK_MOVE_FEASIBILITY}:
-            raise ValueError("Select distinct supported gripper tools")
+    def __init__(self, episode):
         can_check = supports_move_check(getattr(episode.description, "capabilities", ()))
         read_only = episode.description.environment.metadata.get("read_only", False)
-        self.names = tuple(name for name in names if (name != CHECK_MOVE_FEASIBILITY or can_check)
+        self.names = tuple(name for name in NAMES if (name != CHECK_MOVE_FEASIBILITY or can_check)
                            and (name != "move" or not read_only))
         self.episode = episode
         self.opening_models = episode.description.environment.metadata.get("gripper_opening_models", {})
