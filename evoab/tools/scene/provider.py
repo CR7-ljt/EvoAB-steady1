@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from evoab.agent.context.prompt import PromptContribution
 from evoab.runtime.scheduler import ToolExecutionPolicy
-from evoab.envs.protocol.contracts import LIVE_ROBOT_STATE, CaptureRequest, EnvironmentDescription
+from evoab.envs.protocol.contracts import BODY_CAPABILITIES, LIVE_ROBOT_STATE, CaptureRequest, EnvironmentDescription
 from evoab.tools.presentation import round_physical, state_for_model
 from evoab.tools.scene.perception import locate, snapshot_images, snapshot_metadata
 from evoab.tools.toolkit import ToolOutput, ToolProvider, ToolSpec, bind_tools, schema
@@ -136,7 +136,9 @@ class SceneTools(ToolProvider):
                 "Measure the robot's current state without taking images or executing actions. "
                 "Returns named joint angles in radians, end-effector poses in each arm's control frame "
                 "(position in metres, quaternion wxyz), normalized gripper openings (0 closed, 1 open), "
-                "and the measurement time in seconds.",
+                "and the measurement time in seconds."
+                + (" Measured base pose and torso joints are included when available."
+                   if set(BODY_CAPABILITIES.values()).intersection(self.episode.description.capabilities) else ""),
                 schema({}), True,
             ))
         if not any(spec.name == "locate" for spec in specs):
@@ -212,6 +214,8 @@ class SceneTools(ToolProvider):
         return ToolOutput(extra={
             "measured_at": measurement.measured_at,
             "arms": round_physical(arms),
+            **{name: round_physical(group.model_dump()) for name in ("base", "torso")
+               if (group := getattr(measurement.state, name, None)) is not None},
         })
 
     def locate(self, **arguments):

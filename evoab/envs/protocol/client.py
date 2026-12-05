@@ -19,7 +19,10 @@ from evoab.envs.protocol.contracts import (
     EpisodeInfo,
     FinishRequest,
     PosePathCheckReply,
-    PosePathCheckRequest,
+    BodyPathCheckRequest,
+    BodyPathFailure,
+    PathCheckRequest,
+    PosePathFailure,
     PreviewRequest,
     ProtocolError,
     RequestEnvelope,
@@ -104,18 +107,25 @@ class EnvironmentClient:
     def preview(self, request: PreviewRequest) -> dict:
         return self._post("previews", request)
 
-    def check_pose_path(self, request: PosePathCheckRequest) -> PosePathCheckReply:
-        body = self._request("POST", "pose-path-checks", request.model_dump_json().encode(), read_only=True)
-        result = PosePathCheckReply.model_validate_json(body)
+    def check_pose_path(self, request: PathCheckRequest) -> PosePathCheckReply:
+        payload = self._request("POST", "pose-path-checks", request.model_dump_json().encode(), read_only=True)
+        result = PosePathCheckReply.model_validate_json(payload)
         if result.state_version != request.start.state.state_version:
             raise ValueError("Pose path check result is stale")
+        is_body = isinstance(request, BodyPathCheckRequest)
+        count = 1 if is_body else len(request.waypoints)
         if result.failure is None:
-            if result.solved_waypoints != len(request.waypoints):
+            if result.solved_waypoints != count:
                 raise ValueError("Pose path check omitted waypoints")
         else:
             index = result.failure.waypoint_index
-            if (index != result.solved_waypoints or index >= len(request.waypoints)
-                    or result.failure.arm not in request.waypoints[index]):
+            if index != result.solved_waypoints or index >= count:
+                raise ValueError("Pose path check returned invalid failure index")
+            if is_body:
+                valid = isinstance(result.failure, BodyPathFailure) and result.failure.group == request.command.kind
+            else:
+                valid = isinstance(result.failure, PosePathFailure) and result.failure.arm in request.waypoints[index]
+            if not valid:
                 raise ValueError("Pose path check returned invalid failure evidence")
         return result
 

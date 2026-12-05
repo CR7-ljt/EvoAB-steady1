@@ -196,6 +196,43 @@ The SDK accepts `SessionConfig(robot=robot, backend=backend, env_url=url, instru
 A robot run with a different instruction from the prepared task preserves the scene verdict as evidence.
 Its task outcome is unverified unless a matching evaluation is available.
 
+### Zerith H1 in MuJoCo
+
+The `zerith_h1` robot has a `mujoco` backend built from the H1 **Pro** model.
+On the Linux simulation host, install EvoAB and MuJoCo and check out the pinned
+[PhyAgentOS model and meshes](https://github.com/PhyAgentOS/adapter-robot-zerith-h1-pro/tree/caa04ebd32a4cfb8460a1426bf34d6ce08e8a78a/assets/mjcf).
+The adapter adds a mobile chassis with tire and caster contacts, collision
+proxies, and a table with a graspable block. No vendor hardware SDK is required.
+
+```bash
+python -m pip install -e . mujoco==3.11.0
+git clone --filter=blob:none --no-checkout https://github.com/PhyAgentOS/adapter-robot-zerith-h1-pro.git ../zerith-h1-model
+git -C ../zerith-h1-model sparse-checkout set --no-cone '/assets/mjcf/' '/assets/urdf/Zerith_H1_PRO.urdf'
+git -C ../zerith-h1-model checkout --detach caa04ebd32a4cfb8460a1426bf34d6ce08e8a78a
+MUJOCO_GL=egl python -m evoab.embody.zerith_h1.mujoco_sim \
+  --native-root ../zerith-h1-model --task pick_block --run-id h1-01 \
+  --output-dir ./runs/h1-01 --port 18792 --depth
+```
+
+Connect using `--robot zerith_h1 --backend mujoco --env-url http://127.0.0.1:18792`
+(add that URL to `EVOAB_STUDIO_ROBOT_URLS` when using Studio). An arm move uses
+the existing world-frame `targets`. To turn or drive, pass e.g.
+`{"base":{"turn_rad":0.2,"forward_m":0.08}}` to `move`; positive turns are
+counterclockwise and travel follows the new heading. Each call accepts up to
+1.5 m of signed travel and half a turn in either direction. A torso target such
+as `{"torso":{"lift_m":0.30,"pitch_rad":0.04,"yaw_rad":0.06}}` specifies absolute
+joint positions. The model permits 0 to 0.8 m of lift, −0.05236 to 1.309 rad of
+pitch and ±1.0472 rad of yaw. Omitted axes hold their measured position. Each call addresses
+one group. Both arms can cooperate within the arm group.
+
+`check_move_feasibility` accepts the same targets, samples the swept robot
+collision proxies and identifies a colliding pair or violated limit. For a base
+collision it reports the turn or drive phase and the fraction reached. A check leaves the
+live episode untouched. `get_robot_status` reads the drive axle centre and
+heading in the world frame, torso joints, and world-frame hand poses. Moving
+cameras publish extrinsics at capture time. The `pick_block` task succeeds
+when a gripper holds the red block at least 5 cm above its starting position.
+
 ### Galaxea R1 Lite in MuJoCo
 
 The [R1 Lite MuJoCo adapter](../evoab/embody/r1_lite/mujoco_sim.py) serves a

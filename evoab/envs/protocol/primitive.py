@@ -10,6 +10,7 @@ from collections.abc import Callable
 from evoab.envs.protocol.contracts import (
     ActionCommand,
     ArmCommand,
+    BaseCommand,
     EnvironmentState,
     HoldTarget,
     JointCommand,
@@ -18,6 +19,7 @@ from evoab.envs.protocol.contracts import (
     PoseCommand,
     RequestRejected,
     StepReceipt,
+    TorsoCommand,
 )
 
 from .backend import EnvironmentBackend
@@ -45,6 +47,11 @@ class PrimitiveExecutor:
             receipt = self.backend.step_joints(command)
         elif isinstance(command, NativeCommand):
             receipt = self.backend.step_native(command)
+        elif isinstance(command, (BaseCommand, TorsoCommand)):
+            step_body = getattr(self.backend, "step_body", None)
+            if step_body is None:
+                raise RequestRejected(f"This environment cannot move its {command.kind}")
+            receipt = step_body(command)
         elif isinstance(command, PathCommand):
             step_path = getattr(self.backend, "step_path", None)
             if step_path is None:

@@ -244,6 +244,27 @@ Tools report what an action did in `ToolOutput.action` (`executed` none/some/unk
 | **An action model** | An `ActorBackend` registered in `servers/actor/registry.py`; environment-specific conversion stays in the integration's binding. |
 | **A model vendor** | Add a provider and preset with `evoab models` (or Studio, 设置 → 模型); no code changes. |
 
+### Adapting a robot simulation
+
+1. Pin the model revision and identify the controllable groups, units, frames,
+   joint order and permitted combinations.
+2. Verify actuators, joint limits, collision shapes and contacts in the native
+   simulator. For a mobile base, measure chassis travel and settling.
+3. Register a peer robot backend in `embody/` and expose its prepared episode
+   through the existing environment service. Advertise only supported capabilities.
+4. Bind the shared motion and observation tools to native execution, measured
+   state, calibrated cameras and definitive or partial execution receipts.
+5. Bind read-only path checks to the same model and starting state as execution.
+   Exercise unreachable targets, intermediate collisions and stale state versions.
+6. Drive a successful task and a refused motion through the public tool path on
+   the simulation host. Record the model revision, measured results and regression
+   results for existing integrations.
+
+Mobile robots may declare `base_motion` and/or `torso_motion` to extend
+`move`, its read-only check, and measured status. The tool selects one group;
+the typed command uses the existing versioned step and receipt. Native wheel or
+joint control, collision geometry and feedback tracking belong to the backend.
+
 ### Read-only move feasibility
 
 The gripper tools expose `check_move_feasibility` when the selected episode
