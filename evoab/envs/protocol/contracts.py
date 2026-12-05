@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 FiniteFloat = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 Vector3 = tuple[FiniteFloat, FiniteFloat, FiniteFloat]
@@ -16,6 +16,9 @@ Quaternion = tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
 LIVE_ROBOT_STATE = "live_robot_state"
 HOLD_CURRENT_POSE = "hold_current_pose"
 POSE_PATH_IK = "pose_path_ik"
+GRIPPER_PATH_CHECK = "gripper_path_check"
+BASE_MOTION = "base_motion"
+TORSO_MOTION = "torso_motion"
 INSTRUCTION_AWARE_FINISH = "instruction_aware_finish"
 
 
@@ -75,7 +78,6 @@ class CameraDescription(Contract):
     has_depth: bool = True
     has_calibration: bool = True
 
-
 class EnvironmentDescription(Contract):
     arms: list[ArmDescription] = Field(min_length=1)
     cameras: list[CameraDescription] = Field(default_factory=list)
@@ -122,13 +124,37 @@ class ArmState(Contract):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class BaseState(Contract):
+    """Measured planar pose in the world frame."""
+
+    x_m: FiniteFloat
+    y_m: FiniteFloat
+    yaw_rad: FiniteFloat
+
+
+class TorsoState(Contract):
+    lift_m: FiniteFloat
+    pitch_rad: FiniteFloat
+    yaw_rad: FiniteFloat
+
+
 class EnvironmentState(Contract):
     arms: dict[str, ArmState]
+    base: BaseState | None = None
+    torso: TorsoState | None = None
     state_version: int = Field(ge=0)
     native_steps: int = Field(ge=0)
     ended: bool = False
     # Public metadata must never contain privileged task-success or score fields.
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def serialize_present_groups(self, handler):
+        state = handler(self)
+        for name in ("base", "torso"):
+            if state.get(name) is None:
+                state.pop(name, None)
+        return state
 
 
 class StateMeasurement(Contract):
@@ -173,6 +199,39 @@ class NativeCommand(Contract):
     values: list[FiniteFloat] = Field(min_length=1)
 
 
+class BaseCommand(Contract):
+    """Turn about the starting base, then travel along its new forward axis."""
+
+    kind: Literal["base"] = "base"
+    forward_m: FiniteFloat = 0.
+    turn_rad: FiniteFloat = 0.
+
+    @model_validator(mode="after")
+    def has_target(self):
+        if not {"forward_m", "turn_rad"}.intersection(self.model_fields_set):
+            raise ValueError("Specify base travel or turn")
+        return self
+
+
+class TorsoCommand(Contract):
+    """Absolute torso joint targets. Omitted axes hold their measured positions."""
+
+    kind: Literal["torso"] = "torso"
+    lift_m: FiniteFloat | None = None
+    pitch_rad: FiniteFloat | None = None
+    yaw_rad: FiniteFloat | None = None
+
+    @model_validator(mode="after")
+    def has_target(self):
+        if self.lift_m is None and self.pitch_rad is None and self.yaw_rad is None:
+            raise ValueError("Specify a torso axis")
+        return self
+
+
+BodyCommand = Annotated[BaseCommand | TorsoCommand, Field(discriminator="kind")]
+BODY_CAPABILITIES = {"base": BASE_MOTION, "torso": TORSO_MOTION}
+
+
 class PathCommand(Contract):
     """One whole path for every arm, preflighted by the environment and run without intermediate stops.
 
@@ -190,7 +249,8 @@ class PathCommand(Contract):
     min_duration_s: FiniteFloat = Field(default=0., ge=0)
 
 
-ActionCommand = Annotated[PoseCommand | JointCommand | NativeCommand | PathCommand, Field(discriminator="kind")]
+ActionCommand = Annotated[PoseCommand | JointCommand | NativeCommand | PathCommand | BaseCommand | TorsoCommand,
+                          Field(discriminator="kind")]
 
 
 class StepReceipt(Contract):
@@ -237,10 +297,31 @@ class PosePathCheckRequest(Contract):
     start: StateMeasurement
 
 
+class GripperPathCheckRequest(PosePathCheckRequest):
+    """Include explicit jaw targets in the robot's pose-path clearance check."""
+
+    grippers: dict[str, Annotated[FiniteFloat, Field(ge=0, le=1)]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def named_arms(self):
+        if any(not self.grippers.keys() <= waypoint.keys() for waypoint in self.waypoints):
+            raise ValueError("Grippers must name arms in each waypoint")
+        return self
+
+
+class BodyPathCheckRequest(Contract):
+    command: BodyCommand
+    start: StateMeasurement
+
+
+PathCheckRequest = GripperPathCheckRequest | PosePathCheckRequest | BodyPathCheckRequest
+
+
 class PosePathFailure(Contract):
     arm: str
     waypoint_index: int = Field(ge=0, strict=True)
-    reason: Literal["ik_no_solution", "joint_limits", "joint_jump_rejected", "singular_configuration", "self_collision"]
+    reason: Literal["ik_no_solution", "joint_limits", "joint_jump_rejected", "singular_configuration",
+                    "self_collision", "obstacle_collision"]
     exceeded_joint_indices: list[int] | None = None
     max_joint_delta_rad: FiniteFloat | None = None
     joint_delta_limit_rad: FiniteFloat | None = None
@@ -251,10 +332,19 @@ class PosePathFailure(Contract):
     segment_fraction: FiniteFloat | None = Field(default=None, ge=0, le=1)
 
 
+class BodyPathFailure(Contract):
+    group: Literal["base", "torso"]
+    waypoint_index: Literal[0] = 0
+    reason: Literal["joint_limits", "motion_limit", "self_collision", "obstacle_collision"]
+    phase: Literal["turn", "drive", "torso"] | None = None
+    collision_links: tuple[str, str] | None = None
+    segment_fraction: FiniteFloat | None = Field(default=None, ge=0, le=1)
+
+
 class PosePathCheckReply(Contract):
     state_version: int = Field(ge=0, strict=True)
     solved_waypoints: int = Field(ge=0, strict=True)
-    failure: PosePathFailure | None = None
+    failure: PosePathFailure | BodyPathFailure | None = None
 
 
 class GoalRegionRequest(Contract):

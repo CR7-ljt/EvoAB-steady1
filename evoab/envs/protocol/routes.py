@@ -13,7 +13,7 @@ from .contracts import (
     CaptureRequest,
     FinishRequest,
     PosePathCheckReply,
-    PosePathCheckRequest,
+    PathCheckRequest,
     PreviewRequest,
     ProtocolError,
     RequestIdentity,
@@ -142,7 +142,7 @@ def build_router(service: EnvironmentService | None = None, *,
         return current.preview(body.identity, body.payload)
 
     @router.post("/pose-path-checks")
-    def check_pose_path(body: PosePathCheckRequest, current: Current, response: Response) -> PosePathCheckReply:
+    def check_pose_path(body: PathCheckRequest, current: Current, response: Response) -> PosePathCheckReply:
         response.headers["Cache-Control"] = "no-store"
         return current.check_pose_path(body)
 

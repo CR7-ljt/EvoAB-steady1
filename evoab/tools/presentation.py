@@ -17,6 +17,9 @@ def state_for_model(state):
     """Keep provenance and timing intact while formatting measured robot state."""
     from evoab.agent.context.prompt import without_evaluation_facts
     result = without_evaluation_facts(state)
+    for group in ("base", "torso"):
+        if group in result:
+            result[group] = round_physical(result[group])
     for arm in result["arms"].values():
         for key in ("control_pose", "joints", "gripper", "gripper_command"):
             arm[key] = round_physical(arm[key])
