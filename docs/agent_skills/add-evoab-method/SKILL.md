@@ -6,7 +6,7 @@ description: Add or reproduce an agent method in EvoAB as a recipe over tools, c
 # Add an EvoAB method
 
 A method is a recipe over the three ways of acting (`act`: tools, code, action)
-and capabilities. `evoab/methods/` holds only `tools`, `code` and `action`;
+with the connected episode's tools. `evoab/methods/` holds only `tools`, `code` and `action`;
 reproductions are recipe files (see `examples/recipes/`). Read the
 "Methods and recipes" section of `docs/guide.md` and the "Components" section
 of `docs/architecture.md` before starting.
@@ -16,11 +16,10 @@ of `docs/architecture.md` before starting.
 1. Map the paper onto recipe axes. For each agent in the paper decide:
    - act: any combination of `tools` (calls robot tools), `code` (writes
      programs) and `action` (emits action chunks; alone it is stateless);
-   - capabilities: `scene`, `gripper`, `hybrid`, `episode`,
-     `delegate`, `observation` (`evoab methods components --benchmark X`);
+   - delegates: the names of the roles this agent can call;
    - brain: an optional model preset and effort per role (every role runs on
      EvoAB's built-in agent).
-   Multiple agents become roles connected with `delegate`. Cross-episode learning
+   Multiple agents become roles connected through `delegates`. Cross-episode learning
    becomes `loop.episodes` with `carry: [programs]`.
 2. Copy the closest built-in `method.yaml` or example recipe into a new file.
 3. Write method instructions in `prompt.append` or `prompts/*.md`. Do not edit

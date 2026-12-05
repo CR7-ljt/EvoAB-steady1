@@ -1,7 +1,7 @@
 """The recipe: one serializable description of how agents control a robot.
 
 A recipe is the single source of truth for a run's method. It names one or more
-roles (each an agent with a brain, the ways it acts, capabilities and a context
+roles (each an agent with a brain, the ways it acts and a context
 policy), the loop that connects them, and the execution settings shared by their
 tools. Recipes are validated offline, before any environment or model service starts.
 
@@ -13,10 +13,10 @@ An agent acts in three ways, in any combination (``act``):
   by row. Alone, every inference is one stateless request with a window of recent
   frames; next to tools or code, the chunk is one more call in the agent's session.
 
-``capabilities`` select the tools that ``tools`` and ``code`` reach.
+Tool and code roles share every tool the connected episode provides.
 
 The loop connects roles: the entry role runs the episode and other roles are
-reachable only through ``delegate`` capabilities. ``loop.episodes`` repeats
+reachable only through their callers' ``delegates``. ``loop.episodes`` repeats
 whole episodes while carrying experience (programs) between them.
 """
 
@@ -57,23 +57,6 @@ class Brain(Spec):
         return self
 
 
-class Capability(Spec):
-    """One tool module selected for a role, optionally narrowed to some of its tools."""
-
-    id: str = Field(min_length=1)
-    tools: list[str] | None = None
-    options: dict[str, Any] = Field(default_factory=dict)
-    # Skip this capability, instead of rejecting the recipe, where the integration lacks it.
-    optional: bool = False
-
-    @field_validator("tools")
-    @classmethod
-    def distinct_tools(cls, value):
-        if value is not None and (not value or len(set(value)) != len(value)):
-            raise ValueError("tools must be a non-empty list of distinct names")
-        return value
-
-
 class ActionSpec(Spec):
     """Action chunks: representation, size, step limits and, when acting only this way, the frame window."""
 
@@ -112,19 +95,12 @@ class Role(Spec):
     description: str = ""
     brain: Brain = Field(default_factory=Brain)
     act: list[Act] = Field(default_factory=lambda: ["tools"])
-    capabilities: list[Capability] = Field(default_factory=list)
-    # None inherits the executor's controls. An empty list requests completed results.
+    delegates: list[str] = Field(default_factory=list)
     style: Style = "full"
     initial_observation: bool = False
     action: ActionSpec | None = None
     prompt: PromptSpec = Field(default_factory=PromptSpec)
     max_turns: int = Field(default=0, ge=0)
-
-    @field_validator("capabilities", mode="before")
-    @classmethod
-    def shorthand(cls, value):
-        """Accept ``- scene`` as shorthand for ``- {id: scene}``."""
-        return [{"id": item} if isinstance(item, str) else item for item in (value or [])]
 
     @field_validator("act")
     @classmethod
@@ -140,12 +116,10 @@ class Role(Spec):
 
     @model_validator(mode="after")
     def act_requirements(self):
-        ids = [capability.id for capability in self.capabilities]
-        if len(set(ids)) != len(ids):
-            raise ValueError("a role selects each capability at most once")
-        if self.stateless and self.capabilities:
-            raise ValueError("a role that acts only through action has no tools; remove its capabilities "
-                             "or add tools or code to act")
+        if len(set(self.delegates)) != len(self.delegates):
+            raise ValueError("a role may name each delegation target only once")
+        if self.stateless and self.delegates:
+            raise ValueError("a stateless action role cannot delegate")
         if "action" in self.act:
             if self.action is None:
                 self.action = ActionSpec()
@@ -154,9 +128,6 @@ class Role(Spec):
         if self.initial_observation and self.stateless:
             raise ValueError("a stateless action role always observes; initial_observation applies to agent sessions")
         return self
-
-    def capability(self, name: str) -> Capability | None:
-        return next((item for item in self.capabilities if item.id == name), None)
 
 
 class Experience(Spec):
@@ -178,8 +149,6 @@ class ExecutionSpec(Spec):
     resource_scheduling: Literal["per-resource", "global-serial"] = "per-resource"
     # None selects the integration's mode (IntegrationSpec.execution_mode).
     mode: Literal["parallel", "replanning"] | None = None
-    observation_profile: str = "none"
-
 
 
 class Inputs(Spec):
@@ -190,6 +159,14 @@ class Inputs(Spec):
     """
 
     depth: bool | None = None
+    tools_file: str | None = Field(default=None, min_length=1)
+
+
+class PolicySettings(Spec):
+    """Binding and chunk review for a connected action-model service."""
+
+    binding: str | None = None
+    review: bool | None = None
 
 
 class Reference(Spec):
@@ -208,6 +185,7 @@ class Recipe(Spec):
     integrations: list[str] | None = None
     references: list[Reference] = Field(default_factory=list)
     inputs: Inputs = Field(default_factory=Inputs)
+    policy: PolicySettings = Field(default_factory=PolicySettings)
     roles: dict[str, Role]
     loop: Loop = Field(default_factory=Loop)
     execution: ExecutionSpec = Field(default_factory=ExecutionSpec)
@@ -229,8 +207,7 @@ class Recipe(Spec):
         frontier = [self.loop.entry]
         while frontier:
             role = self.roles[frontier.pop()]
-            delegate = role.capability("delegate")
-            for target in (delegate.options.get("roles", []) if delegate else []):
+            for target in role.delegates:
                 if target not in self.roles:
                     raise ValueError(f"delegate names an unknown role {target!r}")
                 if target == self.loop.entry:
@@ -270,10 +247,6 @@ def get_path(data: dict, path: str) -> Any:
 
 
 def _list_item(items: list, part: str, path: str):
-    """Capabilities are addressed by id (``capabilities.scene.options.segmentation``)."""
-    for item in items:
-        if isinstance(item, dict) and item.get("id") == part:
-            return item
     if part.isdigit() and int(part) < len(items):
         return items[int(part)]
     raise ValueError(f"recipe path {path!r} does not exist")

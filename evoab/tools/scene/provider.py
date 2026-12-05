@@ -25,6 +25,9 @@ def tool_policies():
 
 def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibrated_cameras=None,
                scene_geometry=False):
+    if not cameras:
+        return [ToolSpec("view_env_state", "Read a completed robot state without advancing physics.",
+                         schema({"step": {"type": "integer", "minimum": -1, "default": -1}}), True)]
     calibrated_cameras = list(cameras) if calibrated_cameras is None else list(calibrated_cameras)
     depth_cameras = list(cameras) if depth_cameras is None else list(depth_cameras)
     depth_cameras = [name for name in depth_cameras if name in calibrated_cameras]
@@ -118,19 +121,14 @@ def camera_tool_specs(environment: EnvironmentDescription, *, segmentation_enabl
 class SceneTools(ToolProvider):
     provider_id = "scene"
 
-    def __init__(self, episode, *, perception=None, names=NAMES):
+    def __init__(self, episode, *, perception=None):
         self.episode = episode
         self.perception = perception
-        if not names or len(set(names)) != len(names) or not set(names) <= set(NAMES):
-            raise ValueError("Select distinct supported scene tools")
-        self.names = tuple(names)
 
     def _specs(self):
         cameras = self.episode.description.environment.cameras
         specs = camera_tool_specs(self.episode.description.environment, segmentation_enabled=self.perception is not None)
-        specs = [spec for spec in specs if spec.name in self.names]
-        if ("get_robot_status" in self.names
-                and LIVE_ROBOT_STATE in getattr(self.episode.description, "capabilities", ())):
+        if LIVE_ROBOT_STATE in getattr(self.episode.description, "capabilities", ()):
             specs.append(ToolSpec(
                 "get_robot_status",
                 "Measure the robot's current state without taking images or executing actions. "
@@ -183,7 +181,8 @@ class SceneTools(ToolProvider):
 
     def view_env_state(self, step=-1, cameras=None):
         manifest = self.episode.env.record(step)
-        images = snapshot_images(self.episode.env, manifest, cameras, mirror=self.episode.artifact_mirror)
+        images = (snapshot_images(self.episode.env, manifest, cameras, mirror=self.episode.artifact_mirror)
+                  if manifest["cameras"] else [])
         return ToolOutput(extra={"record_index": manifest.get("record_index", step),
             "state": state_for_model(manifest["state"]), "state_version": manifest["state_version"],
             "step": manifest["state"]["native_steps"], "snapshot_id": manifest["snapshot_id"],

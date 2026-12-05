@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tool_composition import assembled, config, surface  # noqa: E402
+from tool_composition import BASE_TOOLS, assembled, config, surface  # noqa: E402
 
 from evoab.recipe.compiler import compile_recipe  # noqa: E402
 from evoab.recipe.graph import annotate_with_trace, recipe_graph  # noqa: E402
@@ -36,8 +36,7 @@ def delegation_recipe() -> Recipe:
     data = recipe(
         planner={
             "act": ["tools"],
-            "capabilities": [{"id": "scene", "tools": ["view_env_state", "capture_scene"]}, "episode",
-                             {"id": "delegate", "options": {"roles": ["controller"]}}],
+            "delegates": ["controller"],
             "prompt": {"append": "Split the task into sub-goals and hand them to the controller."},
         },
         controller={"act": ["action"], "action": {"max_calls": 6}},
@@ -49,18 +48,18 @@ def delegation_recipe() -> Recipe:
 class RecipeValidation(unittest.TestCase):
     def test_structure_errors(self):
         cases = {
-            "not reachable": recipe(main={"capabilities": ["scene"]}, spare={}),
-            "unknown role": recipe(main={"capabilities": [{"id": "delegate", "options": {"roles": ["ghost"]}}]}),
-            "back to the loop entry": recipe(main={"capabilities": [{"id": "delegate", "options": {"roles": ["sub"]}}]},
-                                             sub={"capabilities": [{"id": "delegate", "options": {"roles": ["main"]}}]}),
-            "only through action has no tools": recipe(main={"act": ["action"], "capabilities": ["scene"]}),
+            "not reachable": recipe(main={}, spare={}),
+            "unknown role": recipe(main={"delegates": ["ghost"]}),
+            "back to the loop entry": recipe(main={"delegates": ["sub"]}, sub={"delegates": ["main"]}),
+            "cannot delegate": recipe(main={"act": ["action"], "delegates": ["helper"]}, helper={}),
             "require action in act": recipe(main={"action": {}}),
-            "at most once": recipe(main={"capabilities": ["scene", "scene"]}),
+            "only once": recipe(main={"delegates": ["sub", "sub"]}, sub={}),
+            "Extra inputs": recipe(main={"capabilities": ["scene"]}),
         }
         for message, data in cases.items():
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 Recipe.model_validate(data)
-        data = recipe(main={"act": ["tools"], "capabilities": ["scene"]})
+        data = recipe(main={"act": ["tools"]})
         data["loop"]["episodes"] = {"carry": ["programs"]}
         with self.assertRaisesRegex(ValueError, "code in the entry role"):
             Recipe.model_validate(data)
@@ -81,8 +80,8 @@ class RecipeValidation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "horizon"):
             with_overrides(method, {"roles.main.action.horizon": "[9, 2]"})
         tools = get_method("tools").recipe
-        narrowed = with_overrides(tools, {"roles.main.capabilities.gripper.tools": ["move"]})
-        self.assertEqual(narrowed.entry.capability("gripper").tools, ["move"])
+        with self.assertRaisesRegex(ValueError, "Extra inputs"):
+            with_overrides(tools, {"roles.main.capabilities.gripper.tools": ["move"]})
 
     def test_every_method_runs_on_the_built_in_agent(self):
         from types import SimpleNamespace
@@ -105,19 +104,13 @@ class RecipeValidation(unittest.TestCase):
         self.assertEqual((rgb.depth, rgb.sam3_url), (False, None))
         with self.assertRaisesRegex(ValueError, "Extra inputs"):
             SessionConfig(**base, recipe_overrides={"inputs.calibration": False}).resolve()
-        segmented = {"roles.main.capabilities.scene.options": {"segmentation": True}}
-        with self.assertRaisesRegex(ValueError, "--sam3-url"):
-            SessionConfig(**base, recipe_overrides=segmented).resolve()
-        self.assertEqual(SessionConfig(**base, recipe_overrides=segmented,
-                                       sam3_url="http://127.0.0.1:18762").resolve().sam3_url,
-                         "http://127.0.0.1:18762")
-        # Without segmentation the SAM3 address is ignored: the recipe, not the command line, decides.
-        self.assertIsNone(SessionConfig(**base, sam3_url="http://127.0.0.1:18762").resolve().sam3_url)
+        address = "http://127.0.0.1:18762"
+        self.assertEqual(SessionConfig(**base, sam3_url=address).resolve().sam3_url, address)
         policy = SessionConfig(benchmark="calvin", env_url=base["env_url"], recipe=str(EXAMPLES / "policy.yaml"),
                                action_model_url="http://127.0.0.1:18761",
                                benchmark_options={"task": "t", "action_model_checkpoint_sha256": "a" * 64},
-                               recipe_overrides={"roles.main.capabilities.hybrid.options": {"review": False}}).resolve()
-        self.assertEqual((policy.action_model_binding, policy.vla_review), (None, False))
+                               recipe_overrides={"policy.review": False}).resolve()
+        self.assertEqual((policy.recipe.policy.binding, policy.recipe.policy.review), (None, False))
 
         def described(depth):
             camera = SimpleNamespace(has_depth=depth)
@@ -128,13 +121,16 @@ class RecipeValidation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provides depth"):
             check_inputs(inputs.model_copy(update={"depth": False}), described(True))
 
-    def test_studio_tool_picker_writes_the_recipe(self):
+    def test_studio_cards_only_configure_roles_and_delegation(self):
         from evoab.apps.workbench.launcher import LaunchRequest, resolve_run_recipe
-        request = LaunchRequest("libero", "", "m", "medium", method="tools",
-                                visible_tools=["move", "capture_scene", "finish"])
-        role = resolve_run_recipe(request, {"id": "tools"}).entry
-        self.assertEqual({item.id: item.tools for item in role.capabilities},
-                         {"scene": ["capture_scene"], "gripper": ["move"], "episode": ["finish"]})
+        cards = [{"role": "planner", "delegate_to": [2]}, {"role": "actor", "delegate_to": []}]
+        request = LaunchRequest("libero", "", "m", "medium", method="tools", team=cards)
+        recipe = resolve_run_recipe(request, {"id": "tools"})
+        self.assertEqual(recipe.entry.delegates, ["actor_2"])
+        self.assertNotIn("capabilities", recipe.entry.model_dump())
+        with self.assertRaisesRegex(ValueError, "Extra inputs"):
+            resolve_run_recipe(LaunchRequest("libero", "", "m", "medium", method="tools",
+                               team=[{**cards[0], "tools": ["move"]}, cards[1]]), {"id": "tools"})
 
     def test_run_program_tool(self):
         from evoab.agent.act.code.runner import ProgramTools
@@ -168,7 +164,7 @@ class RecipeValidation(unittest.TestCase):
             root = Path(directory) / "tools"
             root.mkdir()
             (root / "method.yaml").write_text(
-                "id: tools\nlabel: Replaced\nroles: {main: {capabilities: [scene]}}\n")
+                "id: tools\nlabel: Replaced\nroles: {main: {}}\n")
             with patch.dict(os.environ, {"EVOAB_METHODS_DIR": directory}):
                 method = get_method("tools")
                 self.assertEqual((method.recipe.label, method.source), ("Replaced", "user"))
@@ -183,7 +179,7 @@ class RecipeValidation(unittest.TestCase):
                                 {"execution.resource_scheduling": "global-serial"})
         compile_recipe(serial, spec)  # an action delegate steps the environment itself
         data = delegation_recipe().model_dump(mode="json")
-        data["roles"]["controller"] = {"act": ["tools"], "capabilities": ["scene"]}
+        data["roles"]["controller"] = {"act": ["tools"]}
         data["execution"]["resource_scheduling"] = "global-serial"
         with self.assertRaisesRegex(ValueError, "global-serial"):
             compile_recipe(Recipe.model_validate(data), spec)
@@ -210,7 +206,7 @@ class RecipeValidation(unittest.TestCase):
                 {"type": "ToolExecution", "phase": "started", "tool_name": "delegate_controller"},
             )) + "\n")
             annotated = annotate_with_trace(graph, Path(directory))
-            scene = next(n for n in annotated["nodes"] if n["id"] == "planner:cap:scene")
+            scene = next(n for n in annotated["nodes"] if n["id"] == "planner:tools")
             self.assertEqual(scene["calls"], 1)
 
 
@@ -228,10 +224,8 @@ class MultiRoleAssembly(unittest.TestCase):
             path.write_text(delegation_recipe().model_dump_json())
             cfg = config(recipe=str(path))
             with assembled(cfg, self.directory) as (assembly, *_):
-                self.assertEqual(surface(assembly) & {"move", "grasp"}, set())
                 visible = {spec["name"] for spec in assembly.entry_executor.get_tool_schemas()}
-                self.assertEqual(visible, {"view_env_state", "capture_scene",
-                                           "finish", "delegate_controller"})
+                self.assertEqual(visible, BASE_TOOLS | {"delegate_controller"})
                 self.assertEqual(assembly.role_tools["controller"], frozenset())
                 # Unbound dispatch reports instead of raising.
                 result = assembly.entry_executor.call("delegate_controller", {"instruction": "reach"})
@@ -242,27 +236,38 @@ class MultiRoleAssembly(unittest.TestCase):
                 self.assertTrue(result.output.success)
                 self.assertEqual(result.output.extra["report"]["steps"], 3)
                 self.assertEqual(calls, [("controller", "reach the cup")])
-                denied = assembly.entry_executor.call("move", {})
-                self.assertFalse(denied.output.success)
                 prompt = assembly.build_prompt("Stack the cups").flatten()
                 self.assertIn("Split the task into sub-goals", prompt)
                 self.assertIn("delegate_controller", (self.directory / "tools.json").read_text())
                 recorded = json.loads((self.directory / "recipe.json").read_text())
                 self.assertEqual(recorded["id"], "fixture")
 
+    def test_observation_tools_are_shared_and_formatting_is_per_role(self):
+        from evoab.session import _role_view
+        from evoab.tools.clean import result_view
+        data = recipe(main={"delegates": ["helper"]}, helper={"style": "compact"})
+        path = self.directory.parent / "team.yaml"
+        path.write_text(json.dumps(data))
+        with assembled(config(recipe=str(path)), self.directory, capabilities=("published_observations",)) as (assembly, *_):
+            compiled = assembly.integration_session.args.compiled_recipe
+            worker = _role_view(assembly.executor, assembly.role_tools["helper"], compiled.roles["helper"])
+            self.assertEqual(assembly.role_tools["main"], worker.names | {"delegate_helper"})
+            self.assertIn("get_latest_observation", worker.names)
+            self.assertIsNone(assembly.entry_executor.call("move", {}).output.model_view)
+            self.assertIs(worker.call("move", {}).output.model_view, result_view)
+
     def test_sub_role_prompt_is_separate(self):
         data = delegation_recipe().model_dump(mode="json")
-        data["roles"]["helper"] = {"description": "Moves only.",
-                                   "act": ["tools"], "capabilities": [{"id": "gripper", "tools": ["move"]}]}
-        data["roles"]["planner"]["capabilities"][-1]["options"]["roles"].append("helper")
+        data["roles"]["helper"] = {"description": "Motion helper.", "act": ["tools"]}
+        data["roles"]["planner"]["delegates"].append("helper")
         path = self.directory.parent / "custom.yaml"
         path.write_text(json.dumps(data))
         with patch("evoab.agent.models.catalog.presets", return_value=[{"name": "fixture"}]):
             with assembled(config(recipe=str(path)), self.directory) as (assembly, *_):
-                self.assertEqual(assembly.role_tools["helper"], frozenset({"move"}))
+                self.assertEqual(assembly.role_tools["helper"], BASE_TOOLS)
                 self.assertIn("move", surface(assembly))
                 visible = {spec["name"] for spec in assembly.entry_executor.get_tool_schemas()}
-                self.assertNotIn("move", visible)
+                self.assertEqual(visible, BASE_TOOLS | {"delegate_controller", "delegate_helper"})
                 assembly.build_prompt("Stack the cups")
                 helper = assembly.build_prompt("Move up", "helper").flatten()
                 self.assertTrue((self.directory / "prompts" / "helper.md").is_file())
@@ -282,9 +287,8 @@ class MultiRoleAssembly(unittest.TestCase):
             return AgentResult(success=True, message="helped")
 
         data = delegation_recipe().model_dump(mode="json")
-        data["roles"]["helper"] = {"act": ["tools"],
-                                   "capabilities": [{"id": "gripper", "tools": ["move"]}]}
-        data["roles"]["planner"]["capabilities"][-1]["options"]["roles"].append("helper")
+        data["roles"]["helper"] = {"act": ["tools"]}
+        data["roles"]["planner"]["delegates"].append("helper")
         path = self.directory.parent / "fixture.yaml"
         path.write_text(json.dumps(data))
         from unittest import mock
@@ -308,7 +312,7 @@ class MultiRoleAssembly(unittest.TestCase):
             self.assertEqual(report["steps"], 4)
             self.assertTrue((self.directory / "roles" / "001_controller" / "report.json").is_file())
             report = session._run_role("helper", "hold still")
-            self.assertEqual(seen["tools"], ["move"])
+            self.assertEqual(set(seen["tools"]), BASE_TOOLS)
             self.assertIn("hold still", seen["prompt"])
             self.assertEqual(report["message"], "helped")
 

@@ -14,8 +14,8 @@ method as a **recipe** over them:
 |---|---|---|
 | What the model sees | Multi-view RGB, proprioception, calibration; optional depth and perception | `inputs.depth: false`, SAM3 segmentation |
 | How it acts | Any combination of tool calls, code and action chunks; end-effector targets with host-side IK, or joints | `act: [tools]`, `act: [code]` (Code as Policies), `act: [action]` (Astranomy Direct), `act: [tools, code, action]` |
-| Policies | A VLA/WAM or other policy as one callable tool, or none | `hybrid` capability (`actor_act`) |
-| Roles | One agent, or roles that delegate to each other | `delegate` capability |
+| Policies | A VLA/WAM or other policy as one callable tool, or none | Connected actor service (`actor_act`) |
+| Roles | One agent, or roles that delegate to each other | Role `delegates` |
 | Experience | Programs carried across episodes | `loop.episodes.carry: [programs]` (RAX) |
 | Context | Full history, or a stateless window of frames | per role |
 
@@ -38,8 +38,8 @@ Two rules hold everywhere:
    checkpoint, never environment-specific tool code. Users can add their own tools
    the same way.
 
-How the agent works is configured only in the recipe (inputs, ways of acting, tools and
-their options, context, budgets, loop); the command line selects the run (task,
+The recipe specifies inputs, ways of acting, context, budgets and the loop. The
+connected environment supplies the tools. The command line selects the run (task,
 services, model, outputs). New capabilities land in the CLI, recipes and SDK
 first; Studio follows later.
 
@@ -81,13 +81,14 @@ editing them changes method behavior.
 
 ## One run
 
-1. Configuration loads the method, applies `--set` overrides and compiles every
-   role against the integration's tool modules (`recipe/compiler.py`).
+1. Configuration loads the method, applies `--set` overrides and compiles the roles,
+   delegation graph and action settings (`recipe/compiler.py`).
    Errors stop the run here, before any service starts.
 2. The environment is started in its Docker container or, on the developer
    path, connected (`--env-url`), and its description supplies arms, cameras,
    calibration, limits and instruction.
-3. All roles share one executor; each role sees its own tools through a view.
+3. All tool and code roles share the episode tools and executor. Their delegation
+   targets and action-chunk interface follow the role graph and ways of acting.
    `delegate_<role>` tools run another role against the same episode.
 4. The entry role runs: an agent session over its calls (tools, `run_program`
    for `code`, the chunk tool for `action`), or, when it acts only through
@@ -97,21 +98,20 @@ editing them changes method behavior.
 
 ## Components
 
-`evoab methods components --benchmark X` prints the catalog that recipes are
-checked against:
+`evoab methods components --benchmark X` prints the integration's provider catalog. The bound episode supplies the callable schemas:
 
 - **Ways of acting** (`act`): `tools`, `code`, `action`, in any combination ([guide](guide.md#methods-and-recipes)).
 - **Capabilities** (tool modules published by integrations):
 
-  | Module | Tools | Options |
+  | Provider | Tools | Availability or inputs |
   |---|---|---|
   | `gripper` | `move`, `check_move_feasibility` where supported | Pose goals, grasp, release, hold, and kinematic checks |
-  | `scene` | `view_env_state`, `capture_scene`, `locate` | `segmentation` (SAM3) |
+  | `scene` | `view_env_state`, `capture_scene`, `locate`, `get_robot_status` | Cameras, calibration, optional SAM3 URL and live state |
   | `episode` | `finish` | |
-  | `hybrid` | `actor_act`: run a policy (VLA/WAM or Direct) from the actor service | `binding`, `review` |
-  | `user_tools` | your `@tool` functions (every environment) | `file` |
-  | `delegate` | `delegate_<role>` (harness) | `roles` |
-  | `observation` | observation sidecar profile (harness) | |
+  | `hybrid` | `actor_act`: run a policy (VLA/WAM or Direct) from the actor service | Actor URL, checkpoint and integration binding |
+  | `user_tools` | your `@tool` functions (every environment) | `inputs.tools_file` |
+  | `delegate` | `delegate_<role>` (harness) | Role `delegates` |
+  | `observation` | Shared snapshot and visual insight tools | `published_observations` from the episode |
 
 - **Action representations** (`act: [... action]`): `abs_eef`, `delta_eef` (through
   the environment's IK), `joint_abs`.
@@ -120,8 +120,7 @@ checked against:
   stateless window of frames.
 - **Loops**: single episode, or an episode sequence that carries programs.
 
-Perception: `locate` uses SAM3 when the recipe enables `segmentation` (the run
-passes `--sam3-url`), and depth or
+The scene provider uses a supplied `--sam3-url` for segmentation and depth or
 calibrated multi-view triangulation for 3D. The Observation ToolPackage
 (`envs/observation/toolpackage/`, `--obs-pipeline` or `evoab ob-proxy`) runs SAM3,
 FoundationPose and mask-IoU NMS as a proxy in front of the environment and adds
@@ -235,9 +234,9 @@ Tools report what an action did in `ToolOutput.action` (`executed` none/some/unk
 
 | To add | Do this |
 |---|---|
-| **A method** | A recipe file; a directory in `evoab/methods/` only for a new way of acting's reference method. Paper reproductions are recipes over the three ways plus capabilities ([guide](guide.md#methods-and-recipes)). Never branch on a method id in code. |
-| **A tool for your own methods** | A `@tool` function in a file selected with `user_tools` ([guide](guide.md#methods-and-recipes)); no EvoAB code changes. |
-| **A capability** | A `ToolModule` (provider factory `create(session, selection)`, policies, selectable `tools`, typed `options`, label) whose schemas and handlers live in `tools/<family>/`; integrations that support it publish it in `tool_modules`. |
+| **A method** | A recipe file; a directory in `evoab/methods/` only for a new way of acting's reference method. Paper reproductions are recipes over the three ways and connected tools ([guide](guide.md#methods-and-recipes)). Never branch on a method id in code. |
+| **A tool for your own methods** | A `@tool` function in a file supplied through `inputs.tools_file` ([guide](guide.md#methods-and-recipes)); no EvoAB code changes. |
+| **A capability** | A `ToolModule` (provider factory `create(session)`, scheduling policies and label) whose schemas and handlers live in `tools/<family>/`; integrations that support it publish it in `tool_modules`. |
 | **An action representation** | A `Representation` in `agent/act/action/actions.py`. There is no fourth way of acting. |
 | **A robot** | Declare the backends in `embody/<robot>/` and register them in `embody/`. Each backend supplies an integration spec and an expected episode identity. The CLI, SDK and Studio use the same catalog. Native dependencies load on the service host. |
 | **A benchmark** | An integration package with `get_integration_spec()`: native execution, observations and outcome in the adapter, an accurate description (arms, frames, units, limits, cameras, calibration), the tool modules it supports, a deployment module with a `container.toml` naming a published simulator image pinned by digest (EvoAB supports only benchmarks that publish one; see `envs/docker/container.py`), optional `suites` on its spec when task IDs are `SUITE/TASK` (one `Suite(name, summary)` each; `evoab benchmarks tasks` groups the image's tasks by them), and a section in [benchmarks](benchmarks.md). Environments run only in containers. It must not define its own model tools. |

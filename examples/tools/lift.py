@@ -1,9 +1,6 @@
 """Example user tools.
 
-Select this file in a recipe:
-    capabilities: [scene, gripper, episode, {id: user_tools, options: {file: examples/tools/lift.py}}]
-or for one run:
-    --set 'roles.main.capabilities=[scene, gripper, episode, {id: user_tools, options: {file: examples/tools/lift.py}}]'
+Run with --set inputs.tools_file=examples/tools/lift.py to register both functions.
 """
 from evoab import tool
 from evoab.tools.gripper.pose import quaternion_to_rpy

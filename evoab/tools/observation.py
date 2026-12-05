@@ -56,14 +56,13 @@ class ObservationTools(ToolProvider):
 
     provider_id = "observation"
 
-    def __init__(self, hub: ObservationHub | None) -> None:
+    def __init__(self, hub: ObservationHub) -> None:
         self._hub = hub
 
     def get_tools(self) -> list[ToolDef]:
         return bind_tools(
             tool_specs(),
             provider_id=self.provider_id,
-            invoke=self._invoke,
             handlers={
                 "capture_observation": self.capture_observation,
                 "get_latest_observation": self.get_latest_observation,
@@ -74,12 +73,6 @@ class ObservationTools(ToolProvider):
                 "read_insight_updates": self.read_insight_updates,
             },
         )
-
-    def _invoke(self, handler, **arguments):
-        if self._hub is None:
-            return ToolOutput(success=False, error="Observation profile is disabled",
-                              extra={"no_execution": True})
-        return handler(**arguments)
 
     def capture_observation(self) -> ToolOutput:
         return ToolOutput(extra=self._hub.capture_observation())

@@ -25,7 +25,7 @@ from evoab.envs.protocol.contracts import (
 from evoab.session import assemble_session
 from evoab.runtime.episode import EpisodeControl
 from evoab.tools.hybrid.contracts import HybridCapabilities
-from evoab.tools.selection import TOOL_GROUPS
+from evoab.tools.observation import tool_specs as observation_specs
 from evoab.tools.toolkit import ToolOutput
 
 INTEGRATIONS = ("libero", "libero_pro", "calvin")
@@ -79,7 +79,7 @@ class Resource:
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "recipes"
 PROFILE_METHODS = {"direct": "tools", "hybrid": str(EXAMPLES / "policy.yaml"), "clean": str(EXAMPLES / "clean.yaml")}
-OVERRIDES = {"tool_return_mode": "execution.return_mode", "observation_profile": "execution.observation_profile"}
+OVERRIDES = {"tool_return_mode": "execution.return_mode"}
 
 
 def config(integration="libero", profile="direct", *, recipe=None, overrides=None,
@@ -89,7 +89,7 @@ def config(integration="libero", profile="direct", *, recipe=None, overrides=Non
     recipe_overrides = dict(overrides or {})
     if profile == "hybrid":
         options.update(action_model_checkpoint_sha256="a" * 64)
-        recipe_overrides["roles.main.capabilities.hybrid.options"] = {"review": False}
+        recipe_overrides["policy.review"] = False
         settings.setdefault("action_model_url", "http://actor.invalid")
     for name, path in OVERRIDES.items():
         if name in settings:
@@ -100,13 +100,19 @@ def config(integration="libero", profile="direct", *, recipe=None, overrides=Non
 
 
 @contextmanager
-def assembled(configuration, directory, *, command="run", binding_error=False, calibrated=True):
+def assembled(configuration, directory, *, command="run", binding_error=False, calibrated=True,
+              capabilities=(), read_only=False, cameras=True):
     args = configuration.resolve()
     args.command, args._session_dir = command, str(directory)
     environment = Environment(args.integration)
+    environment.info.capabilities = list(capabilities)
+    if read_only:
+        environment.info.environment.metadata["read_only"] = True
     if not calibrated:
         environment.info.environment.cameras[0].has_depth = False
         environment.info.environment.cameras[0].has_calibration = False
+    if not cameras:
+        environment.info.environment.cameras.clear()
     owned = []
     def actor(*args, **kwargs):
         resource = Resource(info=SimpleNamespace(model="fixture"))
@@ -129,8 +135,7 @@ def assembled(configuration, directory, *, command="run", binding_error=False, c
         actor_mock = stack.enter_context(patch("evoab.envs.hybrid.ActorClient",
                                               side_effect=actor))
         stack.enter_context(patch("evoab.envs.hybrid.ChunkReviewer", side_effect=reviewer))
-        stack.enter_context(patch("evoab.servers.perception.client.PerceptionClient",
-                                 side_effect=AssertionError("Unexpected perception connection")))
+        perception = stack.enter_context(patch("evoab.servers.perception.client.PerceptionClient"))
         if args.integration in HYBRID:
             stack.enter_context(patch(
                 f"evoab.envs.{args.integration}.action_binding.create_binding",
@@ -138,12 +143,11 @@ def assembled(configuration, directory, *, command="run", binding_error=False, c
                 return_value=binding))
         try:
             assembly = assemble_session(args)
+            assert perception.call_count == int(bool(args.sam3_url and cameras))
             yield assembly, environment, owned, actor_mock
         finally:
             if assembly is not None:
                 assembly.executor.close()
-                if assembly.observation_profile is not None:
-                    assembly.observation_profile.close()
                 assembly.integration_session.close()
                 assembly.telemetry.close()
                 assembly.artifacts.close()
@@ -222,19 +226,16 @@ class CompositionChecks(unittest.TestCase):
 
     def test_method_validation(self):
         for integration in INTEGRATIONS:
-            self.assertEqual(config(integration).resolve().tool_modules, ("scene", "gripper", "episode"))
+            self.assertFalse(hasattr(config(integration).resolve(), "selected_tools"))
             with self.assertRaisesRegex(ValueError, "unknown method"):
                 config(integration, recipe="missing").resolve()
-            if integration not in HYBRID:
-                with self.assertRaisesRegex(ValueError, "no capability 'hybrid'"):
-                    config(integration, "hybrid").resolve()
         for missing in ("action_model_url", "action_model_checkpoint_sha256"):
             cfg = config(profile="hybrid")
             changes = {missing: None} if missing == "action_model_url" else {
                 "benchmark_options": {**cfg.benchmark_options, missing: None}}
             with self.assertRaisesRegex(ValueError, "Hybrid requires"):
                 cfg.model_copy(update=changes).resolve()
-        with self.assertRaisesRegex(ValueError, "has no tools"):
+        with self.assertRaisesRegex(ValueError, "Extra inputs"):
             config(overrides={"roles.main.capabilities.gripper.tools": ["teleport"]}).resolve()
         with self.assertRaisesRegex(ValueError, "compact tool style requires execution.return_mode"):
             config(profile="clean", tool_return_mode="background").resolve()
@@ -256,9 +257,8 @@ class CompositionChecks(unittest.TestCase):
             "def settle(robot, steps: int) -> dict:\n"
             "    \"\"\"Hold the arm for some steps through the move tool.\"\"\"\n"
             "    return {'held': robot.move(steps=steps)['success']}\n")
-        capabilities = [{"id": "scene"}, {"id": "gripper"}, {"id": "episode"},
-                        {"id": "user_tools", "options": {"file": str(file)}}]
-        cfg = config(tool_return_mode="immediate", overrides={"roles.main.capabilities": capabilities})
+        overrides = {"inputs.tools_file": str(file)}
+        cfg = config(tool_return_mode="immediate", overrides=overrides)
         with assembled(cfg, self.directory) as (assembly, *_):
             schemas = {item["name"]: item for item in assembly.executor.get_tool_schemas()}
             self.assertEqual(schemas["greet"]["description"].split("\n")[0], "Say hello.")
@@ -269,7 +269,7 @@ class CompositionChecks(unittest.TestCase):
             nested = assembly.executor.call("look", {}).output
             self.assertFalse(nested.success)  # the inner tool's failure reaches the model as this tool's error
             self.assertIn("view_env_state failed", nested.error)
-        background = config(tool_return_mode="background", overrides={"roles.main.capabilities": capabilities})
+        background = config(tool_return_mode="background", overrides=overrides)
         with assembled(background, self.directory) as (assembly, *_):
             # An explicit SDK submission still returns a job handle.
             started = assembly.executor.submit("settle", {"steps": 1})
@@ -277,14 +277,28 @@ class CompositionChecks(unittest.TestCase):
             self.assertEqual(output.extra, {"held": True})
         with self.assertRaisesRegex(ValueError, "first parameter must be `robot`"):
             file.write_text("from evoab import tool\n@tool\ndef bad(x: int) -> str:\n    \"\"\"Doc.\"\"\"\n")
-            config(overrides={"roles.main.capabilities": capabilities}).resolve()
+            config(overrides=overrides).resolve()
 
-    def test_recipe_narrows_visibility(self):
-        overrides = {"roles.main.capabilities": [{"id": "episode"}]}
-        with assembled(config(tool_return_mode="background", overrides=overrides),
-                       self.directory) as (assembly, *_):
-            self.assertEqual(surface(assembly), {"finish"})
-            self.assertFalse(assembly.entry_executor.call("view_env_state", {}).output.success)
+    def test_surface_follows_the_connected_episode(self):
+        cfg = config()
+        base = {"move", "capture_scene", "view_env_state", "finish"}
+        for capabilities, extra in [
+            ((), set()),
+            (("pose_path_ik",), set()),
+            (("live_robot_state",), {"get_robot_status"}),
+            (("live_robot_state", "pose_path_ik"), {"get_robot_status", "check_move_feasibility"}),
+        ]:
+            with self.subTest(capabilities=capabilities), assembled(
+                    cfg, self.directory, calibrated=False, capabilities=capabilities) as (assembly, *_):
+                self.assertEqual(surface(assembly), base | extra)
+                recorded = json.loads((self.directory / "tools.json").read_text())
+                self.assertEqual(recorded, assembly.entry_executor.get_tool_schemas())
+        with assembled(config(sam3_url="http://perception.invalid"), self.directory,
+                       calibrated=False) as (assembly, *_):
+            locate = next(spec for spec in assembly.executor.get_tool_schemas() if spec["name"] == "locate")
+            self.assertEqual(locate["input_schema"]["properties"]["method"]["enum"], ["segment"])
+        with assembled(cfg, self.directory, cameras=False, capabilities=("live_robot_state",)) as (assembly, *_):
+            self.assertEqual(surface(assembly), {"move", "view_env_state", "get_robot_status", "finish"})
 
     def test_cli_recipe_and_set(self):
         from evoab.cli import build_parser
@@ -298,21 +312,19 @@ class CompositionChecks(unittest.TestCase):
             args = resolve_settings(parser.parse_args(argv), spec, agent_enabled=False)
             self.assertEqual((args.recipe_id, args.tool_style, args.tool_return_mode), ("clean", "compact", "immediate"))
             self.assertEqual(args.max_turns, 7)
-            self.assertEqual(args.selected_tools, ("move", "capture_scene", "finish"))
+            self.assertNotIn("selected_tools", vars(args))
         self.assertFalse({"isaacsim", "mujoco", "torch"} & set(sys.modules))
 
-    def test_observation_remains_optional(self):
+    def test_published_observations_provide_the_snapshot_tools(self):
         from evoab.tools.observation import ObservationTools
         from evoab.agent.context.prompt import PromptContribution
         hub = SimpleNamespace(capture_observation=lambda: {"observation_id": "fixture"})
-        profile = SimpleNamespace(tools=ObservationTools(hub).get_tools(), policies={},
+        profile = SimpleNamespace(get_tools=ObservationTools(hub).get_tools,
             listeners=(), prompt_contributions=(PromptContribution(system="Fixture observer guidance"),),
             close=lambda: None)
-        with patch("evoab.session.load_observation_profile",
-                   return_value=SimpleNamespace(create_observation_profile=lambda *a: profile)):
-            cfg = config("libero", observation_profile="libero")
-            with assembled(cfg, self.directory) as (assembly, *_):
-                self.assertTrue(set(TOOL_GROUPS["@observation"]) <= surface(assembly))
+        with patch("evoab.envs.observation.episode.create_observation_profile", return_value=profile):
+            with assembled(config(), self.directory, capabilities=("published_observations",)) as (assembly, *_):
+                self.assertTrue({spec.name for spec in observation_specs()} <= surface(assembly))
                 result = assembly.executor.call("capture_observation", {})
                 self.assertTrue(result.output.success)
                 self.assertIn("Fixture observer guidance", assembly.build_prompt("Observe").flatten())
@@ -324,9 +336,8 @@ class CompositionChecks(unittest.TestCase):
             with assembled(config(profile="hybrid"), self.directory, binding_error=True):
                 pass
 
-    def test_custom_composition_omits_motion_and_its_prompt(self):
-        observe = {"roles.main.capabilities": ["scene", "episode"]}
-        with assembled(config(overrides=observe), self.directory) as (assembly, *_):
+    def test_read_only_episode_omits_motion_and_its_prompt(self):
+        with assembled(config(), self.directory, read_only=True) as (assembly, *_):
             self.assertFalse({"move", "grasp", "release", "hold"} & surface(assembly))
             self.assertNotIn("Gripper operation labels", assembly.build_prompt("Observe").flatten())
         from evoab.envs.composition import validate_modules
@@ -452,13 +463,13 @@ class CompositionChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "require action in act"):
             config(overrides={"roles.main.action": {"horizon": [1, 4]}}).resolve()
 
-    def test_clean_method_is_the_compact_three_tool_contract(self):
+    def test_compact_results_keep_every_supported_tool(self):
         observation = patch("evoab.envs.prepared_episode.Episode.observation", return_value={})
         images = patch("evoab.tools.scene.perception.snapshot_images", return_value=[])
         metadata = patch("evoab.tools.scene.perception.snapshot_metadata", return_value={"snapshot_id": "fixture"})
         with observation, images, metadata, \
                 assembled(config(profile="clean"), self.directory, calibrated=False) as (assembly, *_):
-            self.assertEqual(surface(assembly), {"move", "capture_scene", "finish"})
+            self.assertEqual(surface(assembly), {"move", "capture_scene", "view_env_state", "finish"})
             prompt = assembly.build_prompt("Fixture").flatten()
             self.assertIn("Clean result format", prompt)
             self.assertTrue((self.directory / "initial_observation.json").is_file())

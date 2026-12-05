@@ -7,9 +7,4 @@ summary: The agent hands contact-rich motion to an action model through actor_ac
 roles:
   main:
     act: [tools]
-    capabilities:
-      - scene
-      - {id: gripper, optional: true}
-      - hybrid                     # actor_act: the VLA served at --action-model-url
-      - episode
 loop: {entry: main}

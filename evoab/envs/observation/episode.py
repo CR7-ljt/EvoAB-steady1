@@ -5,12 +5,13 @@ from dataclasses import dataclass, replace
 from functools import wraps
 from pathlib import Path
 
+from evoab.envs.composition import ToolModule
 from evoab.agent.context.prompt import PromptContribution, get_prompts_dir
 from evoab.runtime.scheduler import ToolExecutionPolicy
 from evoab.envs.observation.hub import ObservationData, ObservationHub
 from evoab.envs.protocol.snapshots import image_media_type_for_path
-from evoab.tools.observation import build_observation_tools
-from evoab.tools.toolkit import ImageAttachment, ToolDef
+from evoab.tools.observation import build_observation_tools, tool_specs
+from evoab.tools.toolkit import ImageAttachment, ToolDef, ToolProvider
 
 
 class SnapshotObservationProvider:
@@ -25,7 +26,7 @@ class SnapshotObservationProvider:
         paths = {}
         for camera, frame in snapshot["cameras"].items():
             ref = frame["rgb"]
-            paths[camera] = str(self.mirror.local_path(ref))
+            paths[camera] = str(self.mirror.local_path(ref, retain=True))
         return ObservationData(
             source=self.client.info.integration,
             state=snapshot["state"], image_paths=paths,
@@ -39,11 +40,14 @@ class SnapshotObservationProvider:
 
 
 @dataclass(frozen=True)
-class ObservationProfile:
+class ObservationProfile(ToolProvider):
+    provider_id = "observation"
     hub: ObservationHub
     tools: tuple[ToolDef, ...]
-    policies: dict[str, ToolExecutionPolicy]
     extra_guides: tuple[Path, ...] = ()
+
+    def get_tools(self):
+        return list(self.tools)
 
     @property
     def listeners(self):
@@ -103,8 +107,16 @@ def create_observation_profile(episode, session_dir, *, extra_guides=()) -> Obse
         replace(tool, handler=_attach_images(tool.handler, Path(session_dir).resolve())) if tool.name in image_tools else tool
         for tool in build_observation_tools(hub)
     )
-    return ObservationProfile(hub, tools, {
-        "capture_observation": ToolExecutionPolicy(
-            resource_key="observation", return_mode="immediate", concurrency="parallel",
-        ),
-    }, extra_guides=tuple(extra_guides))
+    return ObservationProfile(hub, tools, extra_guides=tuple(extra_guides))
+
+
+def configure_observation(session):
+    if "published_observations" in session.episode.description.capabilities:
+        return session.own(create_observation_profile(session.episode, session.context.session_dir))
+    return None
+
+
+OBSERVATION_MODULE = ToolModule("observation", configure_observation, {
+    spec.name: ToolExecutionPolicy(resource_key="observation" if spec.name == "capture_observation" else "episode")
+    for spec in tool_specs()
+}, label="Published observations", description="Share versioned episode snapshots and visual insights.")

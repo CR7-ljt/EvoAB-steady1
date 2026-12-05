@@ -12,10 +12,8 @@ def reach_instruction(side: str) -> str:
 
 
 def get_integration_spec():
-    from evoab.envs.gripper import DIRECT_IK_TOOL_MODULES
     from evoab.envs.simulation import build_simulation_spec
 
     spec = build_simulation_spec(GAZEBO.integration)
-    spec.tool_modules = DIRECT_IK_TOOL_MODULES
     spec.deployment_module = __name__ + ".deployment"
     return spec

@@ -82,11 +82,6 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
     ):
         if getattr(args, name, None) is None:
             setattr(args, name, runtime_env(name.upper()))
-    # The recipe decides whether locate segments (scene option segmentation); the URL only locates SAM3.
-    if not args.segmentation:
-        args.sam3_url = None
-    elif not args.sam3_url:
-        raise ValueError("the recipe enables scene segmentation: run a SAM3 service and pass --sam3-url")
     from urllib.parse import urlsplit
 
     if getattr(args, "command", None) == "run":
@@ -136,18 +131,6 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
         obs_path = Path(args.obs_pipeline).expanduser().resolve()
         load_pipeline_config(obs_path)
         args.obs_pipeline = str(obs_path)
-    if args.observation_profile != "none":
-        if args.resource_scheduling != "per-resource":
-            raise ValueError(
-                "the observation capability requires execution.resource_scheduling per-resource"
-            )
-        if args.observation_profile != args.integration:
-            raise ValueError(
-                "the observation profile must match the benchmark or be none"
-            )
-        from evoab.envs.observation import load_observation_profile
-
-        load_observation_profile(args.observation_profile)
     if agent_enabled:
         # The built-in agent: --model names a model preset (evoab models).
         NativeAgent.validate_config(args, explicit)
@@ -187,7 +170,7 @@ def public_config(args) -> dict:
     from urllib.parse import urlsplit, urlunsplit
 
     # Compiled objects are summarized; the full recipe is saved as recipe.json in the run directory.
-    hidden = {"print_config", "validate_config", "recipe", "compiled_recipe", "selected_modules", "direct_config"}
+    hidden = {"print_config", "validate_config", "recipe", "compiled_recipe", "direct_config"}
     result = {
         k: str(v) if isinstance(v, Path) else v
         for k, v in vars(args).items()
@@ -199,9 +182,6 @@ def public_config(args) -> dict:
     if getattr(args, "direct_config", None) is not None:
         from dataclasses import asdict
         result["direct_config"] = asdict(args.direct_config)
-    for name in ("tool_modules", "selected_tools", "delegates"):
-        if name in result:
-            result[name] = list(result[name])
     # URLs may contain credentials or query tokens; strip them from all configuration output.
     for name, value in result.items():
         if (name.endswith("_url") or name.endswith("_endpoint")) and value:

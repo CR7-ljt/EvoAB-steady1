@@ -206,7 +206,7 @@ class Stops(unittest.TestCase):
         self.assertEqual((len(self.requests), self.wire.steps, result.record["stop_reason"]), (1, [], "timeout"))
 
     def test_mixed_action_stops_between_rows_and_before_next_tool(self):
-        method = self.write_recipe({"main": {"act": ["tools", "action"], "capabilities": ["gripper", "episode"]}})
+        method = self.write_recipe({"main": {"act": ["tools", "action"]}})
         self.wire.native_end = 1
         self.responses.append(calls(CHUNK, MOVE))
         result = self.session(method).run_agent()
@@ -215,9 +215,8 @@ class Stops(unittest.TestCase):
         self.assertEqual((receipt["horizon"], receipt["stop_reason"]), (1, "episode_ended"))
 
     def delegate_recipe(self):
-        return self.write_recipe({"main": {"act": ["tools"], "capabilities": [
-            {"id": "delegate", "options": {"roles": ["helper"]}}, "episode", "gripper"]},
-            "helper": {"act": ["tools"], "capabilities": ["episode", "gripper"]}})
+        return self.write_recipe({"main": {"act": ["tools"], "delegates": ["helper"]},
+                                  "helper": {"act": ["tools"]}})
 
     def test_child_finish_stops_parent(self):
         self.responses.extend([calls(("delegate_helper", {"instruction": "Check the cup."}), MOVE), calls(FINISH)])
@@ -291,7 +290,7 @@ class Stops(unittest.TestCase):
         self.assertEqual(result.record["pending_request_id"], self.wire.lookups[0])
 
     def test_mixed_chunk_keeps_lost_row_unknown(self):
-        method = self.write_recipe({"main": {"act": ["tools", "action"], "capabilities": ["gripper", "episode"]}})
+        method = self.write_recipe({"main": {"act": ["tools", "action"]}})
         session = self.session(method)
         def disconnect():
             session.cancel()

@@ -9,7 +9,7 @@ BACKENDS = (MUJOCO, HARDWARE)
 
 def get_integration_spec():
     from evoab.agent.context.prompt import environment_for_model, get_prompt_builder, register_prompt_builder
-    from evoab.envs.gripper import DIRECT_IK_TOOL_MODULES, build_gripper_spec, validate_gripper_cli
+    from evoab.envs.gripper import build_gripper_spec, validate_gripper_cli
     from evoab.envs.prepared_episode import PreparedEpisodeSession
 
     @register_prompt_builder(HARDWARE.integration)
@@ -25,6 +25,6 @@ def get_integration_spec():
             raise ValueError("R1 Lite hardware requires a prepared --env-url and local EvoAB control")
 
     spec = build_gripper_spec(name=HARDWARE.integration, create_session=PreparedEpisodeSession,
-                              validate_cli=validate, tool_modules=DIRECT_IK_TOOL_MODULES)
+                              validate_cli=validate)
     spec.allow_automatic_retry = False
     return spec

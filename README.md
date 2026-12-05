@@ -28,7 +28,7 @@ around it. EvoAB makes that harness out of shared parts:
   enables any mix of the three (`act: [tools, code, action]`).
 - **Everything else is a tool.** Motion, perception, a VLA or world-action
   policy, and your own Python functions (`@tool`) plug in the same way.
-- **The recipe is the method.** How it acts, inputs, roles, tools, budgets and
+- **The recipe is the method.** How it acts, inputs, roles, budgets and
   experience across episodes live in one file; the command line only picks the run.
 - **Same environments for everyone.** Benchmarks run in their published Docker
   images with native scoring; EvoAB's code is mounted, never baked in, and the
@@ -47,7 +47,7 @@ flowchart LR
 
 - **2026/11** Tools, code and action combine freely in one agent session; the method library is the three of them.
 - **2026/11** One agent: every method runs on the built-in agent over your model presets.
-- **2026/11** Your own tools: decorate a Python function with `@tool` and select it in a recipe.
+- **2026/11** Your own tools: decorate a Python function with `@tool` and supply its file in `inputs.tools_file`.
 - **2026/11** Benchmarks run in published images only (LIBERO, LIBERO-PRO, CALVIN); code changes never rebuild an image.
 
 ## Quickstart
@@ -98,10 +98,10 @@ line by line, and `CARD.md`), and a recipe can enable any combination:
 | `code` | `[code]` | Writes programs that call the same tools ([Code as Policies](https://arxiv.org/abs/2209.07753)) |
 | `action` | `[action]` | Emits action chunks, one stateless request each ([Astranomy](https://research.nvidia.com/labs/srl/projects/astranomy/)) |
 
-Everything else is a recipe option over these three: a VLA policy as a tool
+These methods also work with a connected VLA policy as a tool
 ([`policy.yaml`](examples/recipes/policy.yaml)), programs kept across episodes
 as in RAX ([`code_iterate.yaml`](examples/recipes/code_iterate.yaml)), a
-three-tool baseline ([`clean.yaml`](examples/recipes/clean.yaml)), all three ways
+compact-feedback baseline ([`clean.yaml`](examples/recipes/clean.yaml)), all three ways
 in one session ([`all.yaml`](examples/recipes/all.yaml)), or several roles that
 delegate to each other. More reproductions are on the
 [method roadmap](https://github.com/Elvin-yk/EvoAB/issues/34).
