@@ -20,6 +20,7 @@ from evoab import AgentConfig, Session
 from evoab.agent.models.catalog import ModelClient
 from evoab.agent.models.provider import EpisodeProvider
 from evoab.envs.protocol.client import EnvironmentClient
+from evoab.envs.protocol.contracts import EnvironmentState
 from evoab.records.artifacts.store import ArtifactStore
 from evoab.records.artifacts.trajectory import read_run_records
 from tool_composition import Environment, config
@@ -31,6 +32,7 @@ class EpisodeWire:
     def __init__(self):
         fixture = Environment("libero")
         self.info, self.initial = fixture.info, fixture.initial
+        self.initial["state"] = EnvironmentState.model_validate(self.initial["state"]).model_dump(mode="json")
         self.info.environment.cameras[0].has_calibration = False
         self.artifacts = ArtifactStore(root=None)
         png = io.BytesIO()
@@ -122,6 +124,7 @@ class Stops(unittest.TestCase):
         class Client(ModelClient):
             model, max_tokens, reasoning_effort = "fixture", 64, None
             preset, provider_name, temperature = "fixture", "fixture", 0.0
+            context_window_tokens = 200_000
 
             def __init__(self, preset, *, reasoning_effort, control):
                 self._loop = asyncio.new_event_loop()
@@ -176,6 +179,12 @@ class Stops(unittest.TestCase):
         self.assertEqual(result.record["stop_reason"], "episode_ended")
         self.assertIn("native step 1", result.record["agent_message"])
         self.assertIs(result.task_success, False)
+
+    def test_oversized_fixed_context_stops_before_model_or_motion(self):
+        with patch("evoab.agent.models.catalog.ModelClient.context_window_tokens", 128):
+            result = self.session().run_agent()
+        self.assertEqual((self.requests, self.wire.steps), ([], []))
+        self.assertIn("exceeds the local context budget", result.record["error"])
 
     def test_native_ended_receipt_suppresses_followup(self):
         self.wire.native_end = 1

@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
+from evoab.agent.context import TOOL_CONTEXT
+
 Slot = Literal["brain", "act", "capability", "action", "context", "loop"]
 
 
@@ -62,8 +64,9 @@ for _component in (
     Component("joint_abs", "action", "Absolute joints",
               "Absolute joint positions per arm plus gripper closure; bypasses IK.",
               requires=("joint control",), channels=("action",)),
-    Component("identity", "context", "Full history",
-              "Keep the complete transcript, text and images.", channels=("tools", "code", "action")),
+    Component(TOOL_CONTEXT, "context", "Latest tool turn",
+              "Send the fixed role prompt, the latest tool-call batch, its receipts and observations.",
+              channels=("tools", "code", "action")),
     Component("stateless_window", "context", "Stateless frames",
               "No transcript; each request carries a sampled window of recent frames (act: [action] only).",
               channels=("action",)),

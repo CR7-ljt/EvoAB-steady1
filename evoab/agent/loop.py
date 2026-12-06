@@ -5,16 +5,14 @@ provider connections, request APIs, retries and usage accounting. Two loops:
 
 ``run``         an agent session over the role's calls: tools, ``run_program``
                 (act: code) and the action-chunk tool (act: action next to tools
-                or code), with transcript consolidation for long episodes
+                or code), with the latest tool turn in each model request
 ``run_direct``  act: [action] alone: each inference is one stateless request that
                 must return an action chunk (see :mod:`evoab.agent.act.action.runner`)
 """
 
 from __future__ import annotations
 
-import inspect
 import time
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -27,25 +25,6 @@ from evoab.records.artifacts.usage import (
     normalize_usage,
     sum_usages,
 )
-
-
-def _consolidator(workspace: Path, registry):
-    """Transcript consolidator over run-local storage."""
-    from nanobot.agent.memory import Consolidator, MemoryStore
-    from nanobot.session.manager import SessionManager
-    workspace.mkdir(parents=True, exist_ok=True)
-    return Consolidator(store=MemoryStore(workspace), sessions=SessionManager(workspace),
-                        build_messages=lambda history, current_message=None, **_: list(history),
-                        get_tool_definitions=registry.get_definitions)
-
-
-def _scoped_compaction(fn, *, session_dir: Path | None, role: str, preset: str):
-    async def _wrapped(*args, **kwargs):
-        with llm_call_scope(session_dir, role=role, phase="compaction", preset=preset):
-            result = fn(*args, **kwargs)
-            return await result if inspect.isawaitable(result) else result
-
-    return _wrapped
 
 
 class NativeAgent:
@@ -115,6 +94,7 @@ class NativeAgent:
         from nanobot.utils.llm_runtime import LLMRuntime
 
         from evoab.agent.calls import ImageInbox, RecordingHook, robot_tools
+        from evoab.agent.context.tool_turn import ToolTurnContext, no_history_summary
         from evoab.agent.models.catalog import ModelClient
 
         resolved_role = role or self.role
@@ -128,7 +108,7 @@ class NativeAgent:
         hook = RecordingHook(root, role=resolved_role, role_run=role_run, control=self.control)
         for tool in robot_tools(executor, inbox, hook=hook):
             registry.register(tool)
-        runtime = LLMRuntime.capture(client._provider, client.model, context_window_tokens=200_000,
+        runtime = LLMRuntime.capture(client._provider, client.model, context_window_tokens=client.context_window_tokens,
                                      model_preset=self.preset).with_generation_overrides(
             reasoning_effort=client.reasoning_effort, max_tokens=client.max_tokens)
         user = [{"type": "text", "text": prompt.user}]
@@ -136,31 +116,20 @@ class NativeAgent:
             from nanobot.utils.helpers import build_image_content_blocks
             user += build_image_content_blocks(image.data, image.mime_type, image.name or "image", image.name or "image")
         messages = ([{"role": "system", "content": prompt.system}] if prompt.system else []) + [{"role": "user", "content": user}]
-        consolidator = _consolidator(root / "workspace", registry)
+        runner = AgentRunner()
+        runner.context_governor = ToolTurnContext(messages)
         session_key = f"evoab:{root.parent.name}"
-        definitions = registry.get_definitions()
         spec = AgentRunSpec(
             initial_messages=messages, tools=registry, runtime=runtime,
             max_iterations=max_turns or 1000, max_tool_result_chars=16_000, hook=hook,
             finalize_on_max_iterations=False, error_message=None, llm_usage_source="api", session_key=session_key,
-            injection_callback=inbox.drain,
-            # Summarize the accepted transcript when it outgrows the context window.
-            consolidate_history=_scoped_compaction(
-                partial(consolidator.summarize_transcript, runtime=runtime, session_key=session_key,
-                        tools=definitions, persist=False),
-                session_dir=call_dir, role=resolved_role, preset=self.preset,
-            ),
-            consolidate_provider_compaction=_scoped_compaction(
-                partial(consolidator.summarize_provider_compaction, runtime=runtime, session_key=session_key,
-                        tools=definitions, persist=False),
-                session_dir=call_dir, role=resolved_role, preset=self.preset,
-            ))
+            injection_callback=inbox.drain, consolidate_history=no_history_summary)
 
         async def go():
             with (execution_role(resolved_role, role_run or ""), llm_usage_source("api"),
                   llm_call_scope(call_dir, role_run=role_run, role=resolved_role, phase="agent", preset=self.preset,
                                  observe_attempt=hook.observe_model_attempt)):
-                return await AgentRunner().run(spec)
+                return await runner.run(spec)
 
         observer = hook.observe_event
         if event_bus is not None:

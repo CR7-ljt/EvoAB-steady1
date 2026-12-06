@@ -13,19 +13,21 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from evoab.agent.context import TOOL_CONTEXT
 from evoab.recipe.schema import Loop, Recipe, Role
 
 
 def recipe_graph(recipe: Recipe) -> dict[str, Any]:
-    return _graph(recipe.id, recipe.roles, recipe.loop)
+    return _graph(recipe.id, recipe.roles, recipe.loop, TOOL_CONTEXT)
 
 
-def recorded_graph(document: dict, run_dir: Path) -> dict[str, Any]:
+def recorded_graph(record: dict, run_dir: Path) -> dict[str, Any]:
     """Display an archived run using its recorded roles and actual entry schemas."""
+    document = record["recipe"]
     roles = {name: Role.model_validate({key: value for key, value in data.items() if key in Role.model_fields})
              for name, data in document["roles"].items()}
     loop = Loop.model_validate(document["loop"])
-    graph = _graph(document["id"], roles, loop)
+    graph = _graph(document["id"], roles, loop, record.get("agent_context", "identity"))
     path = run_dir / "tools.json"
     if path.is_file():
         schemas = json.loads(path.read_text(encoding="utf-8"))
@@ -45,7 +47,7 @@ def _delegation_edge(edges, source, target):
         edges.append(edge)
 
 
-def _graph(recipe_id: str, roles: dict[str, Role], loop: Loop) -> dict[str, Any]:
+def _graph(recipe_id: str, roles: dict[str, Role], loop: Loop, agent_context: str) -> dict[str, Any]:
     nodes: list[dict] = []
     edges: list[dict] = []
 
@@ -70,7 +72,7 @@ def _graph(recipe_id: str, roles: dict[str, Role], loop: Loop) -> dict[str, Any]
         # The "channel" node shows the role's ways of acting, e.g. "tools+action".
         channel = node(f"{name}:channel", "channel", "+".join(role.act), detail=channel_detail, act=list(role.act))
         edges.append({"from": role_id, "to": channel, "kind": "acts through"})
-        context = "stateless_window" if role.stateless else "identity"
+        context = "stateless_window" if role.stateless else agent_context
         edges.append({"from": node(f"{name}:context", "context", context), "to": role_id, "kind": "context"})
         if "action" in role.act:
             edges.append({"from": channel, "to": body, "kind": "action chunks"})

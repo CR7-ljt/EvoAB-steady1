@@ -9,7 +9,7 @@ reasoning overlap motion.
 |---|---|
 | Acts through | `tools` (combine with `code` and `action` in `act`) |
 | Tools | All operations supplied by the episode and connected services |
-| Context | Full transcript |
+| Context | Original role prompt and latest tool-call batch with its receipts and observations |
 
 ## Variations in one line
 

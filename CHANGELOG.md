@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Tool-calling roles now send their original task and instructions and only the
+  most recent tool turn, including parallel calls, receipts and camera frames.
+  Put reference information needed throughout the episode in the initial prompt.
+  Runs still record every round for replay. The model preset's context window
+  bounds the request if a single tool turn is too large.
+
 - Tool and code roles automatically receive every tool their connected episode
   and services provide. Remove `roles.*.capabilities` and Studio tool lists
   (including `visible_tools` and card `tools`). Move delegation targets to

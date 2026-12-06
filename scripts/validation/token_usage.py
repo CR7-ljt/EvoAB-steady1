@@ -23,7 +23,6 @@ if str(REPO_ROOT) not in sys.path:
 from evoab.agent.act.action.runner import DirectConfig, DirectPolicy
 from evoab.agent.act.code.runner import ProgramTools
 from evoab.agent.contracts import AgentResult
-from evoab.agent.loop import _scoped_compaction
 from evoab.apps.workbench import Workbench
 from evoab.apps.workbench.cli import main as workbench_main
 from evoab.apps.workbench.runs import collect_usage, summarize_run, usage_totals
@@ -245,16 +244,11 @@ class PhysicalLLMCallLedgerTests(unittest.TestCase):
                                    duration_ms=600, started_at_ms=1_000_200, finish_reason="tool_calls")
                     )
                     # Compaction nested inside main agent scope preserves role="main" and sets phase="compaction".
-                    compact_fn = _scoped_compaction(
-                        lambda: record_run_llm_call(
+                    with llm_call_scope(run_dir, role="main", phase="compaction", preset="p-main"):
+                        record_run_llm_call(
                             _fake_call(inp=2000, out=150, total=2150, cache_read=1500,
                                        duration_ms=500, started_at_ms=1_001_000)
-                        ),
-                        session_dir=run_dir,
-                        role="main",
-                        preset="p-main",
-                    )
-                    await compact_fn()
+                        )
 
             asyncio.run(_exercise())
 
