@@ -27,6 +27,7 @@ from evoab.records.events.subscribers import (
     EventSubscriptions,
 )
 from evoab.config import runtime_env
+from evoab.agent.context import TOOL_CONTEXT
 from evoab.agent.context.prompt import PromptContext, assemble_prompt, get_prompt_builder
 from evoab.records.events import ErrorEvent, EventBus, AgentRunFinished, Event
 from evoab.agent.loop import NativeAgent
@@ -121,6 +122,7 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
         experience.prepare(args, session_dir)
         (session_dir / "recipe.json").write_text(json.dumps(
             {"id": args.recipe_id, "source": getattr(args, "recipe_source", None),
+             "agent_context": TOOL_CONTEXT,
              "overrides": getattr(args, "recipe_overrides", {}),
              "recipe": compiled.recipe.model_dump(mode="json")}, indent=2, allow_nan=False) + "\n")
         multi_role = len(compiled.roles) > 1

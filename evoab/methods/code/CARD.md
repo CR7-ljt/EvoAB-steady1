@@ -7,7 +7,7 @@ the same validation and scheduling. Add `tools` to `act` to call the registered 
 | | |
 |---|---|
 | Acts through | `code` (combine with `tools` and `action` in `act`) |
-| Context | Full transcript |
+| Context | Original role prompt and latest tool-call batch with its receipts and observations |
 
 ## Reproduction targets
 

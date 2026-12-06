@@ -147,7 +147,7 @@ class Workbench:
         run_dir = self.run_dir(run_id)
         try:
             recorded = json.loads((run_dir / "recipe.json").read_text(encoding="utf-8"))
-            graph = recorded_graph(recorded["recipe"], run_dir)
+            graph = recorded_graph(recorded, run_dir)
         except (OSError, ValueError, KeyError) as error:
             raise NotFound("this run has no recorded recipe") from error
         graph["overrides"] = recorded.get("overrides") or {}

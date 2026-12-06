@@ -1,4 +1,4 @@
-"""Prompt composition: the environment prompt, method text and tool guidance."""
+"""Role prompts and model-visible context."""
 
 from .prompt import (
     Prompt,
@@ -9,7 +9,10 @@ from .prompt import (
     assemble_prompt,
 )
 
+TOOL_CONTEXT = "latest_tool_turn"
+
 __all__ = [
+    "TOOL_CONTEXT",
     "Prompt",
     "PromptBuilder",
     "PromptContext",

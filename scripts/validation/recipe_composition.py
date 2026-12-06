@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tool_composition import BASE_TOOLS, assembled, config, surface  # noqa: E402
 
 from evoab.recipe.compiler import compile_recipe  # noqa: E402
-from evoab.recipe.graph import annotate_with_trace, recipe_graph  # noqa: E402
+from evoab.recipe.graph import annotate_with_trace, recipe_graph, recorded_graph  # noqa: E402
 from evoab.recipe.methods import get_method, list_methods  # noqa: E402
 from evoab.recipe.schema import Recipe, read_recipe_file, with_overrides  # noqa: E402
 
@@ -200,6 +200,11 @@ class RecipeValidation(unittest.TestCase):
         self.assertIn(("planner:channel", "role:controller", "delegates"), kinds)
         self.assertIn(("controller:channel", "body", "action chunks"), kinds)
         with tempfile.TemporaryDirectory() as directory:
+            for metadata, policy in (({}, "identity"), ({"agent_context": "latest_tool_turn"}, "latest_tool_turn")):
+                record = {"recipe": delegation_recipe().model_dump(mode="json"), **metadata}
+                archived = recorded_graph(record, Path(directory))
+                contexts = {n["id"]: n["label"] for n in archived["nodes"] if n["kind"] == "context"}
+                self.assertEqual(contexts, {"planner:context": policy, "controller:context": "stateless_window"})
             (Path(directory) / "trajectory.jsonl").write_text("\n".join(json.dumps(item) for item in (
                 {"type": "ToolExecution", "phase": "started", "tool_name": "capture_scene"},
                 {"type": "ToolExecution", "phase": "finished", "tool_name": "capture_scene"},

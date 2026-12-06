@@ -17,7 +17,7 @@ method as a **recipe** over them:
 | Policies | A VLA/WAM or other policy as one callable tool, or none | Connected actor service (`actor_act`) |
 | Roles | One agent, or roles that delegate to each other | Role `delegates` |
 | Experience | Programs carried across episodes | `loop.episodes.carry: [programs]` (RAX) |
-| Context | Full history, or a stateless window of frames | per role |
+| Context | Fixed prompt and latest tool turn, or a stateless window of frames | per role |
 
 If a paper does not fit, the missing component is added to EvoAB rather than
 special-cased in the method.
@@ -38,8 +38,9 @@ Two rules hold everywhere:
    checkpoint, never environment-specific tool code. Users can add their own tools
    the same way.
 
-The recipe specifies inputs, ways of acting, context, budgets and the loop. The
-connected environment supplies the tools. The command line selects the run (task,
+The recipe specifies inputs, ways of acting, budgets and the loop. Each role's
+ways of acting determine its context. The connected environment supplies the tools.
+The command line selects the run (task,
 services, model, outputs). New capabilities land in the CLI, recipes and SDK
 first; Studio follows later.
 
@@ -115,9 +116,13 @@ editing them changes method behavior.
 
 - **Action representations** (`act: [... action]`): `abs_eef`, `delta_eef` (through
   the environment's IK), `joint_abs`.
-- **Context**: agent sessions keep their transcript (the built-in agent
-  consolidates long histories); a role acting only through `action` sees a
-  stateless window of frames.
+- **Context.** Each tool-calling role sends an independent model request with its
+  original instructions and task (including any initial reference images), plus
+  the latest assistant tool-call batch, every matching receipt and the resulting
+  observations. Corrections during response recovery stay with the current turn.
+  Request parameters and registered tool schemas accompany each normal request.
+  The recorder consumes the full episode transcript. A role acting only through
+  `action` sees its configured stateless window of frames.
 - **Loops**: single episode, or an episode sequence that carries programs.
 
 The scene provider uses a supplied `--sam3-url` for segmentation and depth or
@@ -299,6 +304,7 @@ python scripts/validation/recipe_composition.py     # recipes, roles, experience
 python scripts/validation/tool_composition.py       # tool schemas, visibility, prompts, act combinations
 python scripts/validation/body_motion.py            # body tools and receipts; set H1_NATIVE_ROOT for MuJoCo limit checks
 python scripts/validation/episode_stop.py           # terminal rounds, queued commands, receipt reconciliation
+python scripts/validation/tool_context.py           # model request window, retries and episode replay
 python scripts/validation/calvin_actor.py           # CALVIN Hybrid execution against fixture services
 python scripts/validation/libero_actor.py           # LIBERO policy observation and native action binding
 python scripts/validation/observation_toolpackage.py
