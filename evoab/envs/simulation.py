@@ -8,7 +8,7 @@ from evoab.envs.protocol.hosting import serve_episode as serve_episode
 
 
 def build_simulation_spec(name, *, binding_factory=None):
-    from evoab.agent.context.prompt import environment_for_model, state_json_for_model, Prompt, register_prompt_builder
+    from evoab.agent.context.prompt import environment_for_model, Prompt, register_prompt_builder
     from evoab.envs.gripper import (
         DIRECT_TOOL_MODULES, HYBRID_TOOL_MODULES, build_gripper_spec, create_session, validate_gripper_cli,
     )
@@ -28,8 +28,7 @@ def build_simulation_spec(name, *, binding_factory=None):
             "Observe the effects of actions; submitting finish does not determine task success."
         ))
         if episode:
-            result = result.append(system="Environment description:\n" + environment_for_model(episode.description.environment),
-                                   user=None if context.initial_observation else "Initial measured state:\n" + state_json_for_model(episode.state))
+            result = result.append(system="Environment description:\n" + environment_for_model(episode.description.environment))
         return result
 
     def session(context):

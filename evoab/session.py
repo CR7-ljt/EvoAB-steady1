@@ -491,11 +491,13 @@ class Session:
                 if args.compiled_recipe.entry.stateless:
                     self._agent_result = _run_direct(self._agent, args, assembly, self.events)
                 else:
+                    episode = assembly.integration_session.episode
+                    environment = None if episode is None else episode.description.environment
                     self._agent_result = _run_agent(self._agent, act=args.act, chunk_tool=assembly.chunk_tool,
                         artifacts=assembly.artifacts, tracer=assembly.telemetry.tracer,
                         prompt=assembly.build_prompt(args.instruction), task=args.instruction,
                         toolkit=assembly.toolkit, executor=assembly.entry_executor, max_turns=args.max_turns,
-                        event_bus=self.events, session_dir=assembly.session_dir)
+                        event_bus=self.events, session_dir=assembly.session_dir, environment=environment)
             _log_agent_result(self._agent_result)
         except KeyboardInterrupt as error:
             self.cancel()
@@ -541,12 +543,14 @@ class Session:
                         agent.close()
                 else:
                     view = _role_view(assembly.executor, assembly.role_tools[role], compiled, role_run=run_dir.name)
+                    episode = assembly.integration_session.episode
+                    environment = None if episode is None else episode.description.environment
                     result = _run_agent(agent, act=compiled.act, chunk_tool=assembly.chunk_tool,
                         artifacts=assembly.artifacts,
                         tracer=assembly.telemetry.tracer, prompt=assembly.build_prompt(instruction, role),
                         task=instruction, toolkit=assembly.toolkit, executor=view,
                         max_turns=compiled.role.max_turns, event_bus=self.events, session_dir=run_dir,
-                        announce_finish=False)
+                        environment=environment, announce_finish=False)
         except Exception as error:  # noqa: BLE001 - a failed sub-run is a report, not a crashed episode.
             logger.exception("Role %s failed", role)
             return {"role": role, "act": list(compiled.act), "error": f"{type(error).__name__}: {error}",

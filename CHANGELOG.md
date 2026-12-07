@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Tool-calling context now maintains an embodiment-adaptive `robot_state` slot
+  instead of embedding a static step-0 `Initial measured state` in the initial
+  prompt. The slot starts absent, is created on the first successful
+  state-bearing tool call (`view_env_state`, `capture_scene`, `move`,
+  `get_robot_status`, `actor_act`), updates in place monotonically by
+  `state_version` (or live `measured_at`) so historical lookups never roll it
+  back, and includes only the connected embodiment's present groups (`arms`
+  with registered `control_frame`, optional `base`, optional `torso`).
+
 - Tool-calling roles now send their original task and instructions and only the
   most recent tool turn, including parallel calls, receipts and camera frames.
   Put reference information needed throughout the episode in the initial prompt.

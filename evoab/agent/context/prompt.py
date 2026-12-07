@@ -33,12 +33,6 @@ def without_evaluation_facts(state: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def state_json_for_model(state) -> str:
-    """An environment state as JSON for prompts, without evaluation-side metadata."""
-    import json
-    return json.dumps(without_evaluation_facts(state.model_dump(mode="json")), ensure_ascii=False)
-
-
 _PLACEHOLDER = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")
 
 

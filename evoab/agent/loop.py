@@ -85,7 +85,7 @@ class NativeAgent:
             usage=usage)
 
     def run(self, *, prompt, task: str, toolkit, executor, max_turns: int = 50, event_bus=None,
-            session_dir: Path | None = None, role: str | None = None) -> AgentResult:
+            session_dir: Path | None = None, role: str | None = None, environment=None) -> AgentResult:
         """Tool calling with only EvoAB's robot tools registered."""
 
         from nanobot.agent.runner import AgentRunner, AgentRunResult, AgentRunSpec
@@ -94,7 +94,7 @@ class NativeAgent:
         from nanobot.utils.llm_runtime import LLMRuntime
 
         from evoab.agent.calls import ImageInbox, RecordingHook, robot_tools
-        from evoab.agent.context.tool_turn import ToolTurnContext, no_history_summary
+        from evoab.agent.context.tool_turn import ToolTurnContext, arm_control_frames, no_history_summary
         from evoab.agent.models.catalog import ModelClient
 
         resolved_role = role or self.role
@@ -117,7 +117,7 @@ class NativeAgent:
             user += build_image_content_blocks(image.data, image.mime_type, image.name or "image", image.name or "image")
         messages = ([{"role": "system", "content": prompt.system}] if prompt.system else []) + [{"role": "user", "content": user}]
         runner = AgentRunner()
-        runner.context_governor = ToolTurnContext(messages)
+        runner.context_governor = ToolTurnContext(messages, arm_control_frames=arm_control_frames(environment))
         session_key = f"evoab:{root.parent.name}"
         spec = AgentRunSpec(
             initial_messages=messages, tools=registry, runtime=runtime,
