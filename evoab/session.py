@@ -70,6 +70,27 @@ class SessionAssembly:
     experience_lock: BinaryIO | None = None
     # The action-chunk tool agent roles call when they also act through action.
     chunk_tool: str | None = None
+    initial_robot_state: dict[str, Any] | None = None
+
+
+def _snapshot_robot_state(episode, *, source: str) -> dict[str, Any] | None:
+    """Capture an embodiment-adaptive robot_state pose snapshot directly from episode.state."""
+    raw_state = getattr(episode, "state", None)
+    if raw_state is None:
+        return None
+    if hasattr(raw_state, "model_dump"):
+        raw_state = raw_state.model_dump(mode="json")
+    if not isinstance(raw_state, dict) or not isinstance(raw_state.get("arms"), dict) or not raw_state["arms"]:
+        return None
+    from evoab.agent.context.tool_turn import arm_control_frames, format_robot_state_snapshot
+    from evoab.tools.presentation import state_for_model
+
+    environment = getattr(getattr(episode, "description", None), "environment", None)
+    return format_robot_state_snapshot(
+        state_for_model(raw_state),
+        arm_control_frames=arm_control_frames(environment),
+        source=source,
+    )
 
 
 class RoleDispatch:
@@ -324,6 +345,7 @@ def assemble_session(args, *, control: EpisodeControl | None = None) -> SessionA
             obs_proxy=obs_proxy,
             experience_lock=experience_lock,
             chunk_tool=chunk_tool,
+            initial_robot_state=_snapshot_robot_state(session.episode, source="initial"),
         )
     except BaseException as exc:
         # Stop producers and finish persistence before publishing even a failed startup.
@@ -493,11 +515,13 @@ class Session:
                 else:
                     episode = assembly.integration_session.episode
                     environment = None if episode is None else episode.description.environment
+                    current_robot_state = _snapshot_robot_state(episode, source="initial") or assembly.initial_robot_state
                     self._agent_result = _run_agent(self._agent, act=args.act, chunk_tool=assembly.chunk_tool,
                         artifacts=assembly.artifacts, tracer=assembly.telemetry.tracer,
                         prompt=assembly.build_prompt(args.instruction), task=args.instruction,
                         toolkit=assembly.toolkit, executor=assembly.entry_executor, max_turns=args.max_turns,
-                        event_bus=self.events, session_dir=assembly.session_dir, environment=environment)
+                        event_bus=self.events, session_dir=assembly.session_dir, environment=environment,
+                        initial_robot_state=assembly.initial_robot_state, current_robot_state=current_robot_state)
             _log_agent_result(self._agent_result)
         except KeyboardInterrupt as error:
             self.cancel()
@@ -545,12 +569,14 @@ class Session:
                     view = _role_view(assembly.executor, assembly.role_tools[role], compiled, role_run=run_dir.name)
                     episode = assembly.integration_session.episode
                     environment = None if episode is None else episode.description.environment
+                    role_current_state = _snapshot_robot_state(episode, source="delegation_start") or assembly.initial_robot_state
                     result = _run_agent(agent, act=compiled.act, chunk_tool=assembly.chunk_tool,
                         artifacts=assembly.artifacts,
                         tracer=assembly.telemetry.tracer, prompt=assembly.build_prompt(instruction, role),
                         task=instruction, toolkit=assembly.toolkit, executor=view,
                         max_turns=compiled.role.max_turns, event_bus=self.events, session_dir=run_dir,
-                        environment=environment, announce_finish=False)
+                        environment=environment, initial_robot_state=assembly.initial_robot_state,
+                        current_robot_state=role_current_state, announce_finish=False)
         except Exception as error:  # noqa: BLE001 - a failed sub-run is a report, not a crashed episode.
             logger.exception("Role %s failed", role)
             return {"role": role, "act": list(compiled.act), "error": f"{type(error).__name__}: {error}",

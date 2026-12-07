@@ -17,13 +17,16 @@
   without losing other objects or rolling back on failed, unversioned, or
   historical calls.
 
-- Tool-calling context now maintains an embodiment-adaptive `robot_state` slot
-  (supporting both standard and `style: compact` `result_view`/`state_view`
-  payloads, and omitting hardcoded top-level `"frame": "world"` in favor of
-  each arm's `control_frame`) instead of embedding a static step-0 `Initial
-  measured state` in the initial prompt. `get_robot_status` emits
+- Tool-calling context now maintains a required embodiment-adaptive
+  `robot_state` slot containing two snapshots—immutable Step-0 `initial_pose`
+  and monotonically updated `now_pose` (supporting both standard and `style:
+  compact` `result_view`/`state_view` payloads, and omitting hardcoded
+  top-level `"frame": "world"` in favor of each arm's `control_frame`)—seeded
+  from Turn 1 for both entry and delegated roles so arm-reset tasks never need
+  to re-query `view_env_state(step=0)`. `get_robot_status` emits
   `state_version` and `step` so mixed live and recorded state reads update
-  monotonically by `(state_version, measured_at)` without rolling back.
+  `now_pose` monotonically by `(state_version, measured_at)` without rolling
+  back.
 
 - Tool-calling roles now send their original task and instructions and only the
   most recent tool turn, including parallel calls, receipts and camera frames.

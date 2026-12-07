@@ -187,16 +187,61 @@ def _iter_maintained_blocks(messages: list[Message]):
                 yield parsed
 
 
+def format_robot_state_snapshot(
+    state: Mapping[str, Any] | None,
+    *,
+    arm_control_frames: Mapping[str, str] | None = None,
+    source: str = "initial",
+) -> dict[str, Any] | None:
+    """Normalize a raw EnvironmentState mapping into a robot_state pose snapshot."""
+    if not isinstance(state, Mapping):
+        return None
+    extracted = _extract_state_entry({"state": state}, source=source, frames=arm_control_frames or {})
+    return extracted[2] if extracted is not None else None
+
+
+def _is_pose_snapshot(value: Any) -> bool:
+    return isinstance(value, Mapping) and isinstance(value.get("arms"), Mapping) and bool(value["arms"])
+
+
+def _snapshot_keys(snapshot: Mapping[str, Any]) -> tuple[int | None, float | None]:
+    return _strict_int(snapshot.get("state_version")), _strict_float(snapshot.get("measured_at"))
+
+
 def latest_robot_state(
     messages: list[Message],
     *,
     arm_control_frames: Mapping[str, str] | None = None,
+    initial_state: Mapping[str, Any] | None = None,
+    current_state: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """Return the newest observed robot_state from maintained blocks and tool messages, preventing rollback."""
+    """Maintain required ``initial_pose`` and monotonic ``now_pose`` robot_state snapshots.
+
+    ``initial_pose`` captures the episode's Step-0 starting state (pinned when
+    ``initial_state`` is supplied or carried forward from a maintained slot)
+    and never rolls forward on subsequent moves. ``now_pose`` starts from
+    ``current_state`` / ``initial_state`` and advances monotonically by
+    ``(state_version, measured_at)`` across state-bearing tool receipts so
+    historical lookups or failed calls never roll it back.
+    """
     frames = arm_control_frames or {}
+    pinned_initial: dict[str, Any] | None = dict(initial_state) if _is_pose_snapshot(initial_state) else None
+    inferred_initial: dict[str, Any] | None = None
+    inferred_initial_version: int | None = None
     max_version: int | None = None
     max_measured_at: float | None = None
     latest: dict[str, Any] | None = None
+
+    def _record_initial(version: int | None, record: dict[str, Any]) -> None:
+        nonlocal inferred_initial, inferred_initial_version
+        if pinned_initial is not None:
+            return
+        if inferred_initial is None:
+            inferred_initial = dict(record)
+            inferred_initial_version = version
+        elif version == 0 and inferred_initial_version != 0:
+            inferred_initial = dict(record)
+            inferred_initial_version = 0
 
     def _merge(version: int | None, measured_at: float | None, record: dict[str, Any]) -> None:
         nonlocal max_version, max_measured_at, latest
@@ -226,15 +271,28 @@ def latest_robot_state(
         elif latest is None:
             latest = record
 
+    if pinned_initial is not None:
+        _merge(*_snapshot_keys(pinned_initial), dict(pinned_initial))
+    if _is_pose_snapshot(current_state):
+        current_copy = dict(current_state)
+        _merge(*_snapshot_keys(current_copy), current_copy)
+
     for block in _iter_maintained_blocks(messages):
         prior = block.get("robot_state")
-        if not isinstance(prior, Mapping) or not isinstance(prior.get("arms"), Mapping):
+        if not isinstance(prior, Mapping):
             continue
-        raw_version = prior.get("state_version")
-        version = raw_version if isinstance(raw_version, int) and not isinstance(raw_version, bool) else None
-        raw_measured = prior.get("measured_at")
-        measured = float(raw_measured) if isinstance(raw_measured, (int, float)) and not isinstance(raw_measured, bool) else None
-        _merge(version, measured, dict(prior))
+        prior_initial = prior.get("initial_pose")
+        if pinned_initial is None and _is_pose_snapshot(prior_initial):
+            pinned_initial = dict(prior_initial)
+        prior_now = prior.get("now_pose")
+        if _is_pose_snapshot(prior_now):
+            now_copy = dict(prior_now)
+            _record_initial(_strict_int(now_copy.get("state_version")), now_copy)
+            _merge(*_snapshot_keys(now_copy), now_copy)
+        elif _is_pose_snapshot(prior):
+            legacy = dict(prior)
+            _record_initial(_strict_int(legacy.get("state_version")), legacy)
+            _merge(*_snapshot_keys(legacy), legacy)
 
     for message in messages:
         if message.get("role") != "tool":
@@ -246,8 +304,19 @@ def latest_robot_state(
         extracted = _extract_state_entry(payload, source=source, frames=frames)
         if extracted is None:
             continue
-        _merge(*extracted)
-    return latest
+        version, measured_at, record = extracted
+        _record_initial(version, record)
+        _merge(version, measured_at, record)
+
+    initial_pose = pinned_initial if pinned_initial is not None else inferred_initial
+    if initial_pose is None and latest is None:
+        return None
+    resolved_initial = dict(initial_pose if initial_pose is not None else latest)
+    resolved_now = dict(latest if latest is not None else initial_pose)
+    return {
+        "initial_pose": resolved_initial,
+        "now_pose": resolved_now,
+    }
 
 
 def _normalize_target_key(name: Any) -> str | None:
@@ -417,9 +486,16 @@ def latest_tool_turn(
     messages: list[Message],
     *,
     arm_control_frames: Mapping[str, str] | None = None,
+    initial_robot_state: Mapping[str, Any] | None = None,
+    current_robot_state: Mapping[str, Any] | None = None,
 ) -> list[Message]:
     """Keep the fixed prompt, maintained state slots, and newest tool-call batch."""
-    state = latest_robot_state(messages, arm_control_frames=arm_control_frames)
+    state = latest_robot_state(
+        messages,
+        arm_control_frames=arm_control_frames,
+        initial_state=initial_robot_state,
+        current_state=current_robot_state,
+    )
     objects = latest_located_objects(messages)
     slot = maintained_state_message(state, objects)
     prefix = [*initial, slot] if slot is not None else list(initial)
@@ -443,10 +519,14 @@ class ToolTurnContext(ContextGovernor):
         initial: list[Message],
         *,
         arm_control_frames: Mapping[str, str] | None = None,
+        initial_robot_state: Mapping[str, Any] | None = None,
+        current_robot_state: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__()
         self.initial_messages = initial
         self.arm_control_frames = dict(arm_control_frames or {})
+        self.initial_robot_state = dict(initial_robot_state) if _is_pose_snapshot(initial_robot_state) else None
+        self.current_robot_state = dict(current_robot_state) if _is_pose_snapshot(current_robot_state) else None
 
     async def prepare_request(
         self, state: ModelRequestState, messages: list[Message], *,
@@ -456,6 +536,8 @@ class ToolTurnContext(ContextGovernor):
             self.initial_messages,
             messages,
             arm_control_frames=self.arm_control_frames,
+            initial_robot_state=self.initial_robot_state,
+            current_robot_state=self.current_robot_state,
         )
         # A provider continuation could bring older turns back into the request.
         return await super().prepare_request(state, window, tool_definitions=tool_definitions, transcript=None)

@@ -118,13 +118,16 @@ editing them changes method behavior.
   the environment's IK), `joint_abs`.
 - **Context.** Each tool-calling role sends an independent model request with its
   original instructions and task (including any initial reference images), a
-  maintained state block (`robot_state` once any state-bearing tool succeeds and
-  per-object `located_objects` keyed by `locate`'s `target` once localization
-  succeeds), plus the latest assistant tool-call batch, every matching receipt
-  and the resulting observations. Both slots start absent, adapt to the
-  connected embodiment (`arms`, optional `base` and `torso`) and localization
-  method, and update monotonically by `state_version` (or live `measured_at`) so
-  historical lookups or failed calls never roll them back. Corrections during
+  maintained state block (required `robot_state` containing immutable Step-0
+  `initial_pose` and monotonically updated `now_pose`, plus optional per-object
+  `located_objects` keyed by `locate`'s `target` once localization succeeds),
+  plus the latest assistant tool-call batch, every matching receipt and the
+  resulting observations. `robot_state` is seeded from Turn 1 for both entry
+  and delegated roles so arm-reset tasks never need to re-query
+  `view_env_state(step=0)`, adapts to the connected embodiment (`arms`,
+  optional `base` and `torso`), and updates `now_pose` and `located_objects`
+  monotonically by `(state_version, measured_at)` so historical lookups,
+  unversioned updates, or failed calls never roll them back. Corrections during
   response recovery stay with the current turn. Request parameters and
   registered tool schemas accompany each normal request. The recorder consumes
   the full episode transcript. A role acting only through `action` sees its
