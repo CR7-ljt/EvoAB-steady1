@@ -130,16 +130,68 @@ def _extract_state_entry(
     return None
 
 
+def _iter_maintained_blocks(messages: list[Message]):
+    """Yield previously projected maintained state blocks carried forward by the runner."""
+    for message in messages:
+        if message.get("role") != "user":
+            continue
+        content = message.get("content")
+        texts = (
+            [content] if isinstance(content, str)
+            else [block.get("text") for block in content if isinstance(block, Mapping) and block.get("type") == "text"]
+            if isinstance(content, list) else []
+        )
+        for text in texts:
+            if not isinstance(text, str):
+                continue
+            stripped = text.strip()
+            if not stripped.startswith("{") or not stripped.endswith("}"):
+                continue
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                continue
+            if (isinstance(parsed, dict) and parsed
+                    and set(parsed) <= {"robot_state", "located_objects"}):
+                yield parsed
+
+
 def latest_robot_state(
     messages: list[Message],
     *,
     arm_control_frames: Mapping[str, str] | None = None,
 ) -> dict[str, Any] | None:
-    """Return the newest observed robot_state from successful tool messages, preventing rollback."""
+    """Return the newest observed robot_state from maintained blocks and tool messages, preventing rollback."""
     frames = arm_control_frames or {}
     max_version: int | None = None
     max_measured_at: float | None = None
     latest: dict[str, Any] | None = None
+
+    def _merge(version: int | None, measured_at: float | None, record: dict[str, Any]) -> None:
+        nonlocal max_version, max_measured_at, latest
+        if version is not None:
+            if max_version is not None and version < max_version:
+                return
+            max_version = version
+            latest = record
+        elif measured_at is not None:
+            if max_measured_at is not None and measured_at < max_measured_at:
+                return
+            max_measured_at = measured_at
+            latest = record
+        else:
+            latest = record
+
+    for block in _iter_maintained_blocks(messages):
+        prior = block.get("robot_state")
+        if not isinstance(prior, Mapping) or not isinstance(prior.get("arms"), Mapping):
+            continue
+        raw_version = prior.get("state_version")
+        version = raw_version if isinstance(raw_version, int) and not isinstance(raw_version, bool) else None
+        raw_measured = prior.get("measured_at")
+        measured = float(raw_measured) if isinstance(raw_measured, (int, float)) and not isinstance(raw_measured, bool) else None
+        _merge(version, measured, dict(prior))
+
     for message in messages:
         if message.get("role") != "tool":
             continue
@@ -150,19 +202,7 @@ def latest_robot_state(
         extracted = _extract_state_entry(payload, source=source, frames=frames)
         if extracted is None:
             continue
-        version, measured_at, record = extracted
-        if version is not None:
-            if max_version is not None and version < max_version:
-                continue
-            max_version = version
-            latest = record
-        elif measured_at is not None:
-            if max_measured_at is not None and measured_at < max_measured_at:
-                continue
-            max_measured_at = measured_at
-            latest = record
-        else:
-            latest = record
+        _merge(*extracted)
     return latest
 
 
@@ -271,9 +311,30 @@ def _extract_locate_entry(payload: Mapping[str, Any]) -> tuple[str, int | None, 
 
 
 def latest_located_objects(messages: list[Message]) -> dict[str, dict[str, Any]]:
-    """Maintain per-object locate results from successful tool messages without rolling back."""
+    """Maintain per-object locate results across compacted turns without rolling back."""
     objects: dict[str, dict[str, Any]] = {}
     versions: dict[str, int] = {}
+
+    def _merge(key: str, version: int | None, entry: dict[str, Any]) -> None:
+        if version is not None:
+            prev = versions.get(key)
+            if prev is not None and version < prev:
+                return
+            versions[key] = version
+        objects[key] = entry
+
+    for block in _iter_maintained_blocks(messages):
+        prior = block.get("located_objects")
+        if not isinstance(prior, Mapping):
+            continue
+        for raw_key, value in prior.items():
+            key = _normalize_target_key(raw_key)
+            if key is None or not isinstance(value, Mapping):
+                continue
+            raw_version = value.get("state_version")
+            version = raw_version if isinstance(raw_version, int) and not isinstance(raw_version, bool) else None
+            _merge(key, version, dict(value))
+
     for message in messages:
         if message.get("role") != "tool" or message.get("name") != "locate":
             continue
@@ -283,13 +344,7 @@ def latest_located_objects(messages: list[Message]) -> dict[str, dict[str, Any]]
         extracted = _extract_locate_entry(payload)
         if extracted is None:
             continue
-        key, version, entry = extracted
-        if version is not None:
-            prev = versions.get(key)
-            if prev is not None and version < prev:
-                continue
-            versions[key] = version
-        objects[key] = entry
+        _merge(*extracted)
     return objects
 
 

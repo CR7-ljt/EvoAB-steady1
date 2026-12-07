@@ -365,6 +365,92 @@ class ToolContextTests(unittest.TestCase):
         self.assertEqual(objs["mint green scissors"]["state_version"], 7)
         self.assertEqual(objs["mint green scissors"]["position_m"], [0.0, 0.0, 0.5])
 
+    def test_wire_maintained_slots_persist_across_multiple_compacted_turns(self):
+        import io
+        import numpy as np
+        from PIL import Image
+
+        cfg = Config.model_validate({
+            "providers": {"wire": {"api_key": "fixture", "api_base": "http://fixture.invalid/v1",
+                                   "api": {"supported_apis": ["responses"], "preferred_api": "responses"}}},
+            "model_presets": {"fixture": {"model": "fixture", "provider": "wire", "max_tokens": 512}}})
+        replies = iter((
+            tool_response(("cap0", ("capture_scene", {}))),
+            tool_response(("loc_a", ("locate", {"method": "pixels", "snapshot_id": "0", "camera": "front",
+                                                "target": "object a", "points": [[2, 2]]}))),
+            tool_response(("mv1", MOVE)),
+            tool_response(("mv2", MOVE)),
+            tool_response(("bad1", ("move", {"steps": "invalid"}))),
+            tool_response(("bad2", ("move", {"steps": "invalid"}))),
+            tool_response(("end", FINISH)),
+        ))
+        sent = []
+
+        async def respond(request):
+            sent.append(json.loads(request.content))
+            return next(replies)
+
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            wire = EpisodeWire()
+            stack.callback(wire.artifacts.close)
+            wire.info.environment.cameras[0].has_calibration = True
+            wire.info.environment.cameras[0].has_depth = True
+            depth_buf = io.BytesIO()
+            np.save(depth_buf, np.full((8, 8), 0.5, dtype=np.float32))
+            depth_ref = wire.artifacts.put_bytes(depth_buf.getvalue(), "application/x-npy")
+            wire.initial["cameras"]["front"].update(
+                depth_m=depth_ref,
+                intrinsic_K=[[100.0, 0.0, 4.0], [0.0, 100.0, 4.0], [0.0, 0.0, 1.0]],
+                T_world_from_optical=np.eye(4).tolist(),
+                calibration={"status": "valid"},
+            )
+            wire.initial["manifest"] = wire.artifacts.put_json(wire.initial)
+
+            def wire_request(method, path, body=None, **kwargs):
+                if path == "snapshots/0":
+                    return json.dumps(wire.initial).encode()
+                return wire.request(method, path, body=body, **kwargs)
+
+            sdk = AsyncOpenAI(api_key="fixture", base_url="http://fixture.invalid/v1", max_retries=0,
+                              http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+            stack.callback(lambda: asyncio.run(sdk.close()))
+            stack.enter_context(patch.object(EnvironmentClient, "_request", side_effect=wire_request))
+            stack.enter_context(patch("evoab.agent.models.catalog.presets", return_value=[{"name": "fixture"}]))
+            stack.enter_context(patch("evoab.agent.models.catalog.load_config", return_value=cfg))
+            stack.enter_context(patch("nanobot.llm_usage.service.record_llm_call"))
+            stack.enter_context(patch.object(OpenAICompatProvider, "_ensure_client", return_value=sdk))
+            stack.enter_context(patch.object(LLMProvider, "_CHAT_RETRY_DELAYS", (0,)))
+            session = Session(config(agent=AgentConfig(model="fixture"), output_dir=root, telemetry="off"))
+            stack.callback(session.close)
+            run = session.start().run_agent()
+            self.assertEqual(run.record["stop_reason"], "completion_claimed")
+            self.assertEqual(len(sent), 7)
+
+            def maintained_slots(body):
+                found = []
+                for item in body["input"]:
+                    content = item.get("content")
+                    blocks = [content] if isinstance(content, str) else [
+                        b.get("text") for b in content if isinstance(b, dict)
+                    ] if isinstance(content, list) else []
+                    for text in blocks:
+                        if isinstance(text, str) and (text.startswith('{"robot_state":') or text.startswith('{"located_objects":')):
+                            found.append(json.loads(text))
+                return found
+
+            # Every request after R2 (even 5 turns after locate and 2 consecutive failed moves!)
+            # must carry exactly ONE maintained block with both robot_state AND located_objects["object a"].
+            for idx in range(2, 7):
+                slots = maintained_slots(sent[idx])
+                self.assertEqual(len(slots), 1, f"request {idx + 1} expected 1 maintained slot, got {len(slots)}")
+                self.assertIn("robot_state", slots[0])
+                self.assertIn("object a", slots[0].get("located_objects", {}))
+            # Final request (after 2 moves + 2 consecutive failed moves) still has step=2 robot_state and object a.
+            final_slot = maintained_slots(sent[6])[0]
+            self.assertEqual(final_slot["robot_state"]["state_version"], 2)
+            self.assertEqual(final_slot["located_objects"]["object a"]["position_m"], [-0.01, -0.01, 0.5])
+
     def test_wire_retry_multi_tool_images_and_replay(self):
         cfg = Config.model_validate({
             "providers": {"wire": {"api_key": "fixture", "api_base": "http://fixture.invalid/v1",
