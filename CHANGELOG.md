@@ -2,22 +2,22 @@
 
 ## Unreleased
 
-- `locate` now accepts a `target` object/feature name (required when
-  segmentation is unavailable; `method=segment` defaults `target` to `prompt`),
-  and tool-calling context maintains a per-object `located_objects` table
-  alongside `robot_state`. The first valid localization for an object adds its
-  entry; later valid localizations with the same normalized name update it in
-  place monotonically by `state_version` without losing other objects or rolling
-  back on failed/historical calls.
+- `locate` now accepts a `target` object/feature name (required for `pixels`
+  and `triangulate` even when segmentation is enabled; `method=segment`
+  defaults `target` to `prompt`), and tool-calling context maintains a
+  per-object `located_objects` table alongside `robot_state`. The first valid
+  localization for an object adds its entry; later valid localizations with the
+  same normalized name update it in place monotonically by `state_version`
+  without losing other objects or rolling back on failed, unversioned, or
+  historical calls.
 
 - Tool-calling context now maintains an embodiment-adaptive `robot_state` slot
-  instead of embedding a static step-0 `Initial measured state` in the initial
-  prompt. The slot starts absent, is created on the first successful
-  state-bearing tool call (`view_env_state`, `capture_scene`, `move`,
-  `get_robot_status`, `actor_act`), updates in place monotonically by
-  `state_version` (or live `measured_at`) so historical lookups never roll it
-  back, and includes only the connected embodiment's present groups (`arms`
-  with registered `control_frame`, optional `base`, optional `torso`).
+  (supporting both standard and `style: compact` `result_view`/`state_view`
+  payloads, and omitting hardcoded top-level `"frame": "world"` in favor of
+  each arm's `control_frame`) instead of embedding a static step-0 `Initial
+  measured state` in the initial prompt. `get_robot_status` emits
+  `state_version` and `step` so mixed live and recorded state reads update
+  monotonically by `(state_version, measured_at)` without rolling back.
 
 - Tool-calling roles now send their original task and instructions and only the
   most recent tool turn, including parallel calls, receipts and camera frames.

@@ -34,6 +34,14 @@ def _decode_tool_payload(content: Any) -> dict[str, Any] | None:
     return payload
 
 
+def _strict_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _strict_float(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
 def _format_arm_state(
     arm_data: Mapping[str, Any],
     *,
@@ -49,6 +57,17 @@ def _format_arm_state(
             "position_m": control_pose["position"],
             "quaternion_wxyz": control_pose["quaternion"],
         }
+    else:
+        compact_pose = arm_data.get("pose")
+        if (
+            isinstance(compact_pose, (list, tuple))
+            and len(compact_pose) == 6
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in compact_pose)
+        ):
+            entry["pose"] = {
+                "position_m": list(compact_pose[:3]),
+                "rpy_rad": list(compact_pose[3:]),
+            }
     joints = arm_data.get("joints")
     if isinstance(joints, list) and joints:
         entry["joints_rad"] = joints
@@ -63,9 +82,12 @@ def _format_arm_state(
         gripper["opening"] = arm_data["gripper_opening"]
     if arm_data.get("gripper_command") is not None:
         gripper["command"] = arm_data["gripper_command"]
-    metadata = arm_data.get("metadata")
-    if isinstance(metadata, Mapping) and metadata.get("gripper_opening_m") is not None:
-        gripper["opening_m"] = metadata["gripper_opening_m"]
+    if arm_data.get("gripper_opening_m") is not None:
+        gripper["opening_m"] = arm_data["gripper_opening_m"]
+    else:
+        metadata = arm_data.get("metadata")
+        if isinstance(metadata, Mapping) and metadata.get("gripper_opening_m") is not None:
+            gripper["opening_m"] = metadata["gripper_opening_m"]
     if gripper:
         entry["gripper"] = gripper
     return entry
@@ -87,13 +109,18 @@ def _extract_state_entry(
         }
         if not arms:
             return None
-        step = state.get("native_steps")
-        state_version = state.get("state_version")
-        if not isinstance(state_version, int) or isinstance(state_version, bool):
-            fallback = payload.get("state_version")
-            state_version = fallback if isinstance(fallback, int) and not isinstance(fallback, bool) else None
-        record: dict[str, Any] = {"frame": "world"}
-        if isinstance(step, int) and not isinstance(step, bool):
+        step = _strict_int(state.get("native_steps"))
+        observation = payload.get("observation")
+        obs_version = _strict_int(observation.get("state_version")) if isinstance(observation, Mapping) else None
+        state_version = (
+            _strict_int(state.get("state_version"))
+            if _strict_int(state.get("state_version")) is not None
+            else _strict_int(payload.get("state_version"))
+            if _strict_int(payload.get("state_version")) is not None
+            else obs_version
+        )
+        record: dict[str, Any] = {}
+        if step is not None:
             record["step"] = step
         if state_version is not None:
             record["state_version"] = state_version
@@ -106,8 +133,8 @@ def _extract_state_entry(
         return state_version, None, record
 
     raw_arms = payload.get("arms")
-    measured_at = payload.get("measured_at")
-    if isinstance(raw_arms, Mapping) and raw_arms and isinstance(measured_at, (int, float)) and not isinstance(measured_at, bool):
+    measured_at = _strict_float(payload.get("measured_at"))
+    if isinstance(raw_arms, Mapping) and raw_arms and measured_at is not None:
         arms = {
             name: _format_arm_state(data, control_frame=frames.get(name))
             for name, data in raw_arms.items()
@@ -115,17 +142,21 @@ def _extract_state_entry(
         }
         if not arms:
             return None
-        record = {
-            "frame": "world",
-            "measured_at": measured_at,
-            "source": source,
-            "arms": arms,
-        }
+        state_version = _strict_int(payload.get("state_version"))
+        step = _strict_int(payload.get("step"))
+        record = {}
+        if step is not None:
+            record["step"] = step
+        if state_version is not None:
+            record["state_version"] = state_version
+        record["measured_at"] = payload["measured_at"]
+        record["source"] = source
+        record["arms"] = arms
         if isinstance(payload.get("base"), Mapping):
             record["base"] = dict(payload["base"])
         if isinstance(payload.get("torso"), Mapping):
             record["torso"] = dict(payload["torso"])
-        return None, float(measured_at), record
+        return state_version, measured_at, record
 
     return None
 
@@ -170,16 +201,29 @@ def latest_robot_state(
     def _merge(version: int | None, measured_at: float | None, record: dict[str, Any]) -> None:
         nonlocal max_version, max_measured_at, latest
         if version is not None:
-            if max_version is not None and version < max_version:
+            if max_version is not None:
+                if version < max_version:
+                    return
+                if version == max_version:
+                    if measured_at is not None and max_measured_at is not None and measured_at < max_measured_at:
+                        return
+                    if measured_at is not None and (max_measured_at is None or measured_at >= max_measured_at):
+                        max_measured_at = measured_at
+                    latest = record
+                    return
+            elif version == 0 and max_measured_at is not None and record.get("source") == "view_env_state":
+                # Do not let a historical step-0 lookup roll back an unversioned live measurement.
                 return
             max_version = version
+            if measured_at is not None and (max_measured_at is None or measured_at >= max_measured_at):
+                max_measured_at = measured_at
             latest = record
         elif measured_at is not None:
             if max_measured_at is not None and measured_at < max_measured_at:
                 return
             max_measured_at = measured_at
             latest = record
-        else:
+        elif latest is None:
             latest = record
 
     for block in _iter_maintained_blocks(messages):
@@ -316,11 +360,13 @@ def latest_located_objects(messages: list[Message]) -> dict[str, dict[str, Any]]
     versions: dict[str, int] = {}
 
     def _merge(key: str, version: int | None, entry: dict[str, Any]) -> None:
+        prev = versions.get(key)
         if version is not None:
-            prev = versions.get(key)
             if prev is not None and version < prev:
                 return
             versions[key] = version
+        elif prev is not None:
+            return
         objects[key] = entry
 
     for block in _iter_maintained_blocks(messages):

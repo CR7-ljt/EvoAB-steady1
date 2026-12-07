@@ -132,7 +132,7 @@ class ToolContextTests(unittest.TestCase):
         window = latest_tool_turn(initial, transcript, arm_control_frames=frames)
         self.assertEqual(len(window), 5)
         slot = json.loads(window[1]["content"])["robot_state"]
-        self.assertEqual(slot["frame"], "world")
+        self.assertNotIn("frame", slot)
         self.assertEqual(slot["step"], 12)
         self.assertEqual(slot["state_version"], 12)
         self.assertEqual(slot["source"], "move")
@@ -306,12 +306,118 @@ class ToolContextTests(unittest.TestCase):
         self.assertEqual(objs["red cap"]["frame"], "image")
         self.assertEqual(objs["red cap"]["box_xyxy"], [10, 20, 80, 90])
 
+        # Unversioned locate payload must NEVER overwrite an already-versioned key.
+        unversioned = {
+            "role": "tool", "tool_call_id": "l7", "name": "locate",
+            "content": json.dumps({
+                "call_ok": True, "method": "pixels", "camera": "head",
+                "target": "mint green scissors", "snapshot_id": "snap-old",
+                "geometry": {"valid_count": 1, "points_xyz": [[9.0, 9.0, 9.0]], "median_xyz": [9.0, 9.0, 9.0]},
+            }),
+        }
+        objs_guarded = latest_located_objects([*transcript, unversioned])
+        self.assertEqual(objs_guarded["mint green scissors"]["state_version"], 12)
+        self.assertEqual(objs_guarded["mint green scissors"]["position_m"], [0.394, -0.021, 0.875])
+
+    def test_compact_result_view_and_mixed_get_robot_status_anti_rollback(self):
+        from types import SimpleNamespace
+        from evoab.envs.protocol.contracts import EnvironmentState, StateMeasurement
+        from evoab.tools.clean import result_view
+        from evoab.tools.scene.provider import SceneTools
+        from tool_composition import Environment
+
+        raw_v5 = {
+            "call_ok": True, "state_version": 5, "image_state_version": 5, "captured_at": 10.0,
+            "observation_path": "/tmp/obs5.json",
+            "camera_calibration": {"front": {"image_size": [64, 64], "image_path": "/tmp/f5.png"}},
+            "state": {
+                "arms": {"right": {
+                    "control_pose": {"position": [0.35, -0.05, 0.85], "quaternion": [1.0, 0.0, 0.0, 0.0]},
+                    "joints": [0.1, 0.2, 0.3], "gripper": 0.6, "gripper_command": 0.5,
+                    "metadata": {"gripper_opening_m": 0.052},
+                }},
+                "native_steps": 5, "state_version": 5,
+            },
+        }
+        raw_v0 = {
+            "call_ok": True, "state_version": 0, "image_state_version": 0, "captured_at": 1.0,
+            "observation_path": "/tmp/obs0.json",
+            "camera_calibration": {"front": {"image_size": [64, 64], "image_path": "/tmp/f0.png"}},
+            "state": {
+                "arms": {"right": {
+                    "control_pose": {"position": [0.0, 0.0, 0.0], "quaternion": [1.0, 0.0, 0.0, 0.0]},
+                    "joints": [0.0, 0.0, 0.0], "gripper": 1.0, "gripper_command": 1.0,
+                    "metadata": {"gripper_opening_m": 0.088},
+                }},
+                "native_steps": 0, "state_version": 0,
+            },
+        }
+        compact_v5, compact_v0 = result_view(raw_v5), result_view(raw_v0)
+        state = latest_robot_state(
+            [
+                {"role": "tool", "tool_call_id": "m5", "name": "move", "content": json.dumps(compact_v5)},
+                {"role": "tool", "tool_call_id": "v0", "name": "view_env_state", "content": json.dumps(compact_v0)},
+            ],
+            arm_control_frames={"right": "base_link"},
+        )
+        self.assertNotIn("frame", state)
+        self.assertEqual(state["state_version"], 5)
+        self.assertEqual(state["arms"]["right"]["control_frame"], "base_link")
+        self.assertEqual(state["arms"]["right"]["pose"]["position_m"], [0.35, -0.05, 0.85])
+        self.assertEqual(state["arms"]["right"]["pose"]["rpy_rad"], [0.0, 0.0, 0.0])
+        self.assertEqual(state["arms"]["right"]["gripper"]["opening_m"], 0.052)
+
+        fixture = Environment("libero")
+        initial_state = EnvironmentState.model_validate({**fixture.initial["state"], "state_version": 9, "native_steps": 9})
+        measurement = StateMeasurement(state=initial_state, measured_at=200.5)
+        episode = SimpleNamespace(
+            description=fixture.info,
+            env=SimpleNamespace(measure_state=lambda: measurement),
+            artifact_mirror=None, robot_resources=lambda: {},
+            invoke=lambda name, handler, kwargs: handler(**kwargs),
+        )
+        status_out = SceneTools(episode).get_robot_status()
+        self.assertEqual(status_out.extra["state_version"], 9)
+        self.assertEqual(status_out.extra["step"], 9)
+
+        old_view = {
+            "role": "tool", "tool_call_id": "v0", "name": "view_env_state",
+            "content": json.dumps({
+                "call_ok": True,
+                "state": {
+                    "arms": {"arm": {"control_pose": {"position": [0, 0, 0], "quaternion": [1, 0, 0, 0]}, "joints": [0.0]}},
+                    "native_steps": 0, "state_version": 0,
+                },
+            }),
+        }
+        status_msg = {"role": "tool", "tool_call_id": "s9", "name": "get_robot_status", "content": status_out.model_json()}
+        merged = latest_robot_state([status_msg, old_view])
+        self.assertEqual(merged["state_version"], 9)
+        self.assertEqual(merged["source"], "get_robot_status")
+
+        older_status = {
+            "role": "tool", "tool_call_id": "s9_old", "name": "get_robot_status",
+            "content": json.dumps({**status_out.extra, "call_ok": True, "measured_at": 150.0}),
+        }
+        self.assertEqual(latest_robot_state([status_msg, older_status])["measured_at"], 200.5)
+
+        legacy_status = {
+            "role": "tool", "tool_call_id": "s_legacy", "name": "get_robot_status",
+            "content": json.dumps({
+                "call_ok": True, "measured_at": 300.0,
+                "arms": {"arm": {"control_pose": {"position": [0.4, 0.1, 0.9], "quaternion": [1, 0, 0, 0]}}},
+            }),
+        }
+        merged_legacy = latest_robot_state([legacy_status, old_view])
+        self.assertEqual(merged_legacy["source"], "get_robot_status")
+        self.assertEqual(merged_legacy["measured_at"], 300.0)
+
     def test_locate_tool_echoes_target_into_located_objects(self):
         import io
         from types import SimpleNamespace
         import numpy as np
         from PIL import Image
-        from evoab.envs.protocol.contracts import CameraDescription, EnvironmentDescription
+        from evoab.envs.protocol.contracts import CameraDescription, EnvironmentDescription, RequestRejected
         from evoab.records.artifacts.mirror import RemoteArtifactMirror
         from evoab.records.artifacts.store import ArtifactStore
         from evoab.tools.scene.perception import locate as run_locate
@@ -324,18 +430,17 @@ class ToolContextTests(unittest.TestCase):
         depth_buf = io.BytesIO()
         np.save(depth_buf, np.full((4, 4), 0.5, dtype=np.float32))
         depth_ref = store.put_bytes(depth_buf.getvalue(), "application/x-npy")
+        cam_entry = {
+            "rgb": rgb_ref,
+            "depth_m": depth_ref,
+            "intrinsic_K": [[100.0, 0.0, 2.0], [0.0, 100.0, 2.0], [0.0, 0.0, 1.0]],
+            "T_world_from_optical": np.eye(4).tolist(),
+            "calibration": {"status": "valid"},
+        }
         manifest = {
             "snapshot_id": "snap-e2e",
             "state_version": 7,
-            "cameras": {
-                "head": {
-                    "rgb": rgb_ref,
-                    "depth_m": depth_ref,
-                    "intrinsic_K": [[100.0, 0.0, 2.0], [0.0, 100.0, 2.0], [0.0, 0.0, 1.0]],
-                    "T_world_from_optical": np.eye(4).tolist(),
-                    "calibration": {"status": "valid"},
-                },
-            },
+            "cameras": {"head": cam_entry, "wrist": cam_entry},
         }
         env_client = SimpleNamespace(
             snapshot=lambda sid: manifest,
@@ -344,7 +449,10 @@ class ToolContextTests(unittest.TestCase):
         desc = SimpleNamespace(
             environment=EnvironmentDescription(
                 arms=[{"name": "arm", "control_frame": "grasp_site", "grasp_site_description": "tip", "rotation_radius_m": 0.0}],
-                cameras=[CameraDescription(name="head", has_depth=True, has_calibration=True)],
+                cameras=[
+                    CameraDescription(name="head", has_depth=True, has_calibration=True),
+                    CameraDescription(name="wrist", has_depth=True, has_calibration=True),
+                ],
                 control_frequency_hz=20, max_episode_steps=10,
             ),
         )
@@ -354,8 +462,16 @@ class ToolContextTests(unittest.TestCase):
             artifacts=store,
             artifact_mirror=RemoteArtifactMirror(env_client, store),
         )
+        fake_perception = SimpleNamespace()
+        # Even with segmentation enabled, pixels and triangulate require target.
+        with self.assertRaises(RequestRejected):
+            run_locate(episode, perception=fake_perception, method="pixels", snapshot_id="snap-e2e",
+                       camera="head", points=[[2, 2]])
+        with self.assertRaises(RequestRejected):
+            run_locate(episode, perception=fake_perception, method="triangulate", snapshot_id="snap-e2e",
+                       observations=[{"camera": "head", "pixel": [2, 2]}, {"camera": "wrist", "pixel": [2, 2]}])
         out = run_locate(
-            episode, perception=None, method="pixels", snapshot_id="snap-e2e",
+            episode, perception=fake_perception, method="pixels", snapshot_id="snap-e2e",
             camera="head", target="mint green scissors", points=[[2, 2]],
         )
         self.assertEqual(out.extra["target"], "mint green scissors")
