@@ -106,8 +106,9 @@ def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibr
             ),
         }
         descriptions.append(
-            "Pass target (object or feature name) to add or update its entry in the context's located_objects table"
-            + ("; method=segment defaults target to prompt." if segmentation_enabled else ".")
+            "Pass target (object or feature name) to add or update its entry in the context's located_objects table; "
+            "target is required for pixels and triangulate"
+            + (", and method=segment defaults target to prompt." if segmentation_enabled else ".")
         )
         description = (
             " ".join(descriptions) + " Geometry does not establish object identity or a safe grasp point."
@@ -228,6 +229,8 @@ class SceneTools(ToolProvider):
             }
         return ToolOutput(extra={
             "measured_at": measurement.measured_at,
+            "state_version": measurement.state.state_version,
+            "step": measurement.state.native_steps,
             "arms": round_physical(arms),
             **{name: round_physical(group.model_dump()) for name in ("base", "torso")
                if (group := getattr(measurement.state, name, None)) is not None},

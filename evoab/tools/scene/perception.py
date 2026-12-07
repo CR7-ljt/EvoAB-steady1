@@ -86,6 +86,8 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, target=None
             raise RequestRejected("target must be a nonempty string when provided")
         target = target.strip()
     resolved_target = target or (prompt.strip() if method == "segment" and isinstance(prompt, str) and prompt.strip() else None)
+    if method in ("pixels", "triangulate") and resolved_target is None:
+        raise RequestRejected("target is required for pixels and triangulate localization")
     cameras = {item.name: item for item in episode.description.environment.cameras}
     extended = episode.description.environment.metadata.get("scene_geometry", False)
     if (correspondences is not None or fit_table) and not extended:
