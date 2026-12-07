@@ -97,16 +97,32 @@ def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibr
             "Use snapshot_id for 2D segmentation when exposed; capture does not recover calibration."))
             for spec in specs]
     if methods:
+        properties["target"] = {
+            "type": "string",
+            "minLength": 1,
+            "description": (
+                "Short name of the object or feature being localized (for example 'mint green scissors'). "
+                "Reuse the same name on later calls to update its maintained world position in context."
+            ),
+        }
+        descriptions.append(
+            "Pass target (object or feature name) to add or update its entry in the context's located_objects table"
+            + ("; method=segment defaults target to prompt." if segmentation_enabled else ".")
+        )
         description = (
             " ".join(descriptions) + " Geometry does not establish object identity or a safe grasp point."
             if depth_cameras else
             "Locate a feature in one immutable captured snapshot. Coordinates start at top-left. "
             + " ".join(descriptions) + " Geometry does not establish a safe grasp point.")
-        required = ("method", "snapshot_id") if "triangulate" in methods else ("method", "snapshot_id", "camera")
+        required_fields = ["method", "snapshot_id"]
+        if "triangulate" not in methods:
+            required_fields.append("camera")
+        if not segmentation_enabled:
+            required_fields.append("target")
         specs.append(ToolSpec("locate", description,
             schema({"method": {"type": "string", "enum": methods},
                     "snapshot_id": {"type": "string", "minLength": 1}, "camera": camera,
-                    **properties}, required), True))
+                    **properties}, tuple(required_fields)), True))
     return specs
 
 

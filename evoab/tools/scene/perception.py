@@ -78,9 +78,14 @@ def _frame_and_image(client, manifest, camera, *, mirror, load_depth=True):
     return frame, rgb_data
 
 
-def locate(episode, *, perception, method, snapshot_id, camera=None, prompt=None, point=None, points=None,
+def locate(episode, *, perception, method, snapshot_id, camera=None, target=None, prompt=None, point=None, points=None,
            observations=None, min_score=.2, correspondences=None, fit_table=False):
     """Localization cannot change the frozen scene or advance simulator state."""
+    if target is not None:
+        if not isinstance(target, str) or not target.strip():
+            raise RequestRejected("target must be a nonempty string when provided")
+        target = target.strip()
+    resolved_target = target or (prompt.strip() if method == "segment" and isinstance(prompt, str) and prompt.strip() else None)
     cameras = {item.name: item for item in episode.description.environment.cameras}
     extended = episode.description.environment.metadata.get("scene_geometry", False)
     if (correspondences is not None or fit_table) and not extended:
@@ -94,7 +99,11 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, prompt=None
             if observations is not None or not isinstance(correspondences, list) or not 1 <= len(correspondences) <= 64:
                 raise RequestRejected("Provide 1-64 correspondences without observations")
             results = [_triangulate(episode, snapshot_id, item, cameras) for item in correspondences]
-            payload = {"snapshot_id": snapshot_id, "method": method, "points": [r.extra for r in results]}
+            state_version = results[0].extra.get("state_version") if results else None
+            payload = {"snapshot_id": snapshot_id, "method": method,
+                       **({"state_version": state_version} if state_version is not None else {}),
+                       **({"target": resolved_target} if resolved_target is not None else {}),
+                       "points": [r.extra for r in results]}
             if fit_table:
                 from .geometry import fit_plane
                 if any(not r.extra["geometry"]["valid"] for r in results):
@@ -103,7 +112,7 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, prompt=None
             return ToolOutput(extra=payload, images=[image for result in results for image in result.images])
         if fit_table:
             raise RequestRejected("Plane fitting requires a batch of correspondences")
-        return _triangulate(episode, snapshot_id, observations, cameras)
+        return _triangulate(episode, snapshot_id, observations, cameras, target=resolved_target)
     if observations is not None:
         raise RequestRejected("observations is only supported by triangulate")
     if camera not in cameras:
@@ -126,7 +135,8 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, prompt=None
     frame, image_data = _frame_and_image(episode.env, manifest, camera, mirror=mirror, load_depth=depth_enabled)
     overlay = Image.fromarray(frame.rgb)
     common = {"snapshot_id": snapshot_id, "state_version": manifest["state_version"],
-              "camera": camera, "method": method, "coordinate_order": "row_col"}
+              "camera": camera, "method": method, "coordinate_order": "row_col",
+              **({"target": resolved_target} if resolved_target is not None else {})}
     if method == "pixels":
         geometry = project_pixels(frame, points)
         draw = ImageDraw.Draw(overlay)
@@ -162,7 +172,7 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, prompt=None
     return ToolOutput(extra=round_physical(payload), images=[ImageAttachment(data, name="locate_overlay")])
 
 
-def _triangulate(episode, snapshot_id, observations, cameras):
+def _triangulate(episode, snapshot_id, observations, cameras, *, target=None):
     if not isinstance(observations, list) or not 2 <= len(observations) <= min(3, len(cameras)):
         raise RequestRejected("triangulate requires 2-3 distinct camera observations")
     names = [item["camera"] for item in observations]
@@ -187,6 +197,7 @@ def _triangulate(episode, snapshot_id, observations, cameras):
         images.append(ImageAttachment(data, name=f"triangulate_{name}"))
     return ToolOutput(extra=round_physical({
         "method": "triangulate", "snapshot_id": snapshot_id, "state_version": manifest["state_version"],
+        **({"target": target} if target is not None else {}),
         "coordinate_order": "row_col", "observations": observations, "geometry": geometry,
         "overlays": overlays, "image_cameras": [image.name for image in images],
         "message": "Inspect both markers: geometric consistency does not verify that they depict the same physical point.",

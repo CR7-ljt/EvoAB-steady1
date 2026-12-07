@@ -118,15 +118,17 @@ editing them changes method behavior.
   the environment's IK), `joint_abs`.
 - **Context.** Each tool-calling role sends an independent model request with its
   original instructions and task (including any initial reference images), a
-  maintained `robot_state` slot once any state-bearing tool succeeds, plus
-  the latest assistant tool-call batch, every matching receipt and the resulting
-  observations. The `robot_state` slot adapts to the connected embodiment
-  (active `arms`, optional `base` and `torso`), starts absent, and updates
-  monotonically by `state_version` or live `measured_at` so historical lookups
-  never roll it back. Corrections during response recovery stay with the current
-  turn. Request parameters and registered tool schemas accompany each normal
-  request. The recorder consumes the full episode transcript. A role acting only
-  through `action` sees its configured stateless window of frames.
+  maintained state block (`robot_state` once any state-bearing tool succeeds and
+  per-object `located_objects` keyed by `locate`'s `target` once localization
+  succeeds), plus the latest assistant tool-call batch, every matching receipt
+  and the resulting observations. Both slots start absent, adapt to the
+  connected embodiment (`arms`, optional `base` and `torso`) and localization
+  method, and update monotonically by `state_version` (or live `measured_at`) so
+  historical lookups or failed calls never roll them back. Corrections during
+  response recovery stay with the current turn. Request parameters and
+  registered tool schemas accompany each normal request. The recorder consumes
+  the full episode transcript. A role acting only through `action` sees its
+  configured stateless window of frames.
 - **Loops**: single episode, or an episode sequence that carries programs.
 
 The scene provider uses a supplied `--sam3-url` for segmentation and depth or

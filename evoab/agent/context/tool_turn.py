@@ -166,11 +166,148 @@ def latest_robot_state(
     return latest
 
 
-def robot_state_message(robot_state: Mapping[str, Any]) -> Message:
-    """Encode the maintained robot_state slot as a model-visible user message."""
+def _normalize_target_key(name: Any) -> str | None:
+    if not isinstance(name, str):
+        return None
+    normalized = " ".join(name.strip().lower().split())
+    return normalized or None
+
+
+def _extract_locate_entry(payload: Mapping[str, Any]) -> tuple[str, int | None, dict[str, Any]] | None:
+    """Normalize a successful locate payload into one maintained located_objects entry."""
+    method = payload.get("method")
+    if method not in ("pixels", "segment", "triangulate"):
+        return None
+    key = _normalize_target_key(payload.get("target") or (payload.get("prompt") if method == "segment" else None))
+    if key is None:
+        return None
+    raw_version = payload.get("state_version")
+    state_version = raw_version if isinstance(raw_version, int) and not isinstance(raw_version, bool) else None
+    snapshot_id = payload.get("snapshot_id")
+    base: dict[str, Any] = {"method": method}
+    if isinstance(payload.get("camera"), str) and payload["camera"]:
+        base["camera"] = payload["camera"]
+    if state_version is not None:
+        base["state_version"] = state_version
+    if isinstance(snapshot_id, str) and snapshot_id:
+        base["snapshot_id"] = snapshot_id
+
+    if method == "pixels":
+        geometry = payload.get("geometry")
+        if not isinstance(geometry, Mapping):
+            return None
+        valid_count = geometry.get("valid_count")
+        median = geometry.get("median_xyz")
+        if not isinstance(valid_count, int) or valid_count <= 0 or median is None:
+            return None
+        entry = {"frame": "world", **base, "position_m": median}
+        if isinstance(geometry.get("bounds_xyz"), Mapping):
+            entry["bounds_m"] = dict(geometry["bounds_xyz"])
+        if isinstance(geometry.get("z_percentiles"), Mapping):
+            entry["z_m"] = dict(geometry["z_percentiles"])
+        if isinstance(geometry.get("points_xyz"), list) and geometry["points_xyz"]:
+            entry["points_m"] = geometry["points_xyz"]
+        return key, state_version, entry
+
+    if method == "segment":
+        if payload.get("found") is not True:
+            return None
+        geometry = payload.get("geometry")
+        has_3d = (
+            isinstance(geometry, Mapping)
+            and geometry.get("median_xyz") is not None
+            and payload.get("geometry_valid") is not False
+        )
+        if has_3d:
+            entry = {"frame": "world", **base, "position_m": geometry["median_xyz"]}
+            if isinstance(geometry.get("bounds_xyz"), Mapping):
+                entry["bounds_m"] = dict(geometry["bounds_xyz"])
+            if isinstance(geometry.get("z_percentiles"), Mapping):
+                entry["z_m"] = dict(geometry["z_percentiles"])
+        elif isinstance(payload.get("box"), list) and len(payload["box"]) == 4:
+            entry = {"frame": "image", **base}
+        else:
+            return None
+        if isinstance(payload.get("box"), list) and len(payload["box"]) == 4:
+            entry["box_xyxy"] = payload["box"]
+        if isinstance(payload.get("score"), (int, float)) and not isinstance(payload.get("score"), bool):
+            entry["score"] = payload["score"]
+        return key, state_version, entry
+
+    # method == "triangulate"
+    geometry = payload.get("geometry")
+    if isinstance(geometry, Mapping):
+        if geometry.get("valid") is not True or geometry.get("point_xyz") is None:
+            return None
+        observations = payload.get("observations")
+        cameras = [
+            item["camera"] for item in observations
+            if isinstance(item, Mapping) and isinstance(item.get("camera"), str)
+        ] if isinstance(observations, list) else []
+        entry = {"frame": "world", **base}
+        if cameras:
+            entry["cameras"] = cameras
+        entry["position_m"] = geometry["point_xyz"]
+        return key, state_version, entry
+
+    batch = payload.get("points")
+    if isinstance(batch, list) and batch:
+        valid_points = [
+            item["geometry"]["point_xyz"]
+            for item in batch
+            if isinstance(item, Mapping)
+            and isinstance(item.get("geometry"), Mapping)
+            and item["geometry"].get("valid") is True
+            and item["geometry"].get("point_xyz") is not None
+        ]
+        if not valid_points:
+            return None
+        entry = {"frame": "world", **base, "points_m": valid_points}
+        if isinstance(payload.get("table_plane"), Mapping):
+            entry["table_plane"] = dict(payload["table_plane"])
+        return key, state_version, entry
+
+    return None
+
+
+def latest_located_objects(messages: list[Message]) -> dict[str, dict[str, Any]]:
+    """Maintain per-object locate results from successful tool messages without rolling back."""
+    objects: dict[str, dict[str, Any]] = {}
+    versions: dict[str, int] = {}
+    for message in messages:
+        if message.get("role") != "tool" or message.get("name") != "locate":
+            continue
+        payload = _decode_tool_payload(message.get("content"))
+        if payload is None:
+            continue
+        extracted = _extract_locate_entry(payload)
+        if extracted is None:
+            continue
+        key, version, entry = extracted
+        if version is not None:
+            prev = versions.get(key)
+            if prev is not None and version < prev:
+                continue
+            versions[key] = version
+        objects[key] = entry
+    return objects
+
+
+def maintained_state_message(
+    robot_state: Mapping[str, Any] | None,
+    located_objects: Mapping[str, Mapping[str, Any]] | None = None,
+) -> Message | None:
+    """Encode the maintained robot_state and located_objects slots into one user message."""
+    payload: dict[str, Any] = {}
+    if robot_state is not None:
+        payload["robot_state"] = dict(robot_state)
+    if located_objects:
+        payload["located_objects"] = {key: dict(value) for key, value in located_objects.items()}
+    if not payload:
+        return None
     return {
         "role": "user",
-        "content": json.dumps({"robot_state": dict(robot_state)}, ensure_ascii=False),
+        "content": json.dumps(payload, ensure_ascii=False),
     }
 
 
@@ -180,14 +317,16 @@ def latest_tool_turn(
     *,
     arm_control_frames: Mapping[str, str] | None = None,
 ) -> list[Message]:
-    """Keep the fixed prompt, maintained robot_state slot, and newest tool-call batch."""
+    """Keep the fixed prompt, maintained state slots, and newest tool-call batch."""
     state = latest_robot_state(messages, arm_control_frames=arm_control_frames)
-    prefix = [*initial, robot_state_message(state)] if state is not None else list(initial)
+    objects = latest_located_objects(messages)
+    slot = maintained_state_message(state, objects)
+    prefix = [*initial, slot] if slot is not None else list(initial)
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if message.get("role") == "assistant" and message.get("tool_calls"):
             return [*prefix, *messages[index:]]
-    return [*prefix, *messages[len(initial):]] if state is not None else messages
+    return [*prefix, *messages[len(initial):]] if slot is not None else messages
 
 
 async def no_history_summary(history: list[Message], previous_summary: str | None) -> None:

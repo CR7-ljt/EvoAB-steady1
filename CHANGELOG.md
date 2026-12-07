@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `locate` now accepts a `target` object/feature name (required when
+  segmentation is unavailable; `method=segment` defaults `target` to `prompt`),
+  and tool-calling context maintains a per-object `located_objects` table
+  alongside `robot_state`. The first valid localization for an object adds its
+  entry; later valid localizations with the same normalized name update it in
+  place monotonically by `state_version` without losing other objects or rolling
+  back on failed/historical calls.
+
 - Tool-calling context now maintains an embodiment-adaptive `robot_state` slot
   instead of embedding a static step-0 `Initial measured state` in the initial
   prompt. The slot starts absent, is created on the first successful

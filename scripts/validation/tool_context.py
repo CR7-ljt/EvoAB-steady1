@@ -18,9 +18,10 @@ from openai import AsyncOpenAI
 from episode_stop import EpisodeWire, FINISH, MOVE
 from tool_composition import config
 from evoab import AgentConfig, Session
-from evoab.agent.context.tool_turn import latest_robot_state, latest_tool_turn
+from evoab.agent.context.tool_turn import latest_located_objects, latest_robot_state, latest_tool_turn
 from evoab.apps.workbench.trace import build_trace
 from evoab.envs.protocol.client import EnvironmentClient
+from evoab.tools.scene.provider import tool_specs
 
 
 def tool_response(*calls):
@@ -187,6 +188,182 @@ class ToolContextTests(unittest.TestCase):
         self.assertEqual(humanoid_state["arms"]["left"]["joints_rad"], [0.1, -0.2])
         self.assertEqual(humanoid_state["base"], {"x_m": 0.5, "y_m": -0.1, "yaw_rad": 0.25})
         self.assertEqual(humanoid_state["torso"], {"lift_m": 0.15, "pitch_rad": 0.05, "yaw_rad": 0.0})
+
+    def test_located_objects_add_update_anti_rollback_and_schema(self):
+        # Schema requires target when segmentation is unavailable and keeps it optional when segment is enabled.
+        pixels_only = next(s for s in tool_specs(["head"], segmentation_enabled=False) if s.name == "locate")
+        self.assertIn("target", pixels_only.input_schema["properties"])
+        self.assertIn("target", pixels_only.input_schema["required"])
+        with_seg = next(s for s in tool_specs(["head"], segmentation_enabled=True) if s.name == "locate")
+        self.assertIn("target", with_seg.input_schema["properties"])
+        self.assertNotIn("target", with_seg.input_schema["required"])
+
+        task = {"role": "user", "content": "Pick up the mint green scissors by 10 cm."}
+        self.assertEqual(latest_located_objects([task]), {})
+
+        # First locate adds object A ("mint green scissors").
+        first_scissors = {
+            "role": "tool", "tool_call_id": "l1", "name": "locate",
+            "content": json.dumps({
+                "call_ok": True, "method": "pixels", "camera": "right_wrist",
+                "target": "Mint Green Scissors", "snapshot_id": "snap-0", "state_version": 0,
+                "geometry": {
+                    "valid_count": 2,
+                    "points_xyz": [[0.39, -0.05, 0.777], [0.396, -0.018, 0.775]],
+                    "median_xyz": [0.393, -0.034, 0.776],
+                    "bounds_xyz": {"low": [0.39, -0.05, 0.775], "high": [0.396, -0.018, 0.777]},
+                    "z_percentiles": {"low": 0.775, "median": 0.776, "high": 0.777},
+                },
+            }) + "\n1 image(s) from this call are attached in the next user message.",
+        }
+        # Locate object B ("baseball") via triangulate.
+        baseball = {
+            "role": "tool", "tool_call_id": "l2", "name": "locate",
+            "content": json.dumps({
+                "call_ok": True, "method": "triangulate",
+                "target": "baseball", "snapshot_id": "snap-0", "state_version": 0,
+                "observations": [{"camera": "head", "pixel": [10, 20]}, {"camera": "right_wrist", "pixel": [30, 40]}],
+                "geometry": {"valid": True, "point_xyz": [0.15, 0.02, 0.80]},
+            }),
+        }
+        # Second locate for object A at step 12 updates A in place (case/spacing normalized).
+        updated_scissors = {
+            "role": "tool", "tool_call_id": "l3", "name": "locate",
+            "content": json.dumps({
+                "call_ok": True, "method": "pixels", "camera": "right_wrist",
+                "target": "  mint   green scissors ", "snapshot_id": "snap-12", "state_version": 12,
+                "geometry": {
+                    "valid_count": 1,
+                    "points_xyz": [[0.394, -0.021, 0.875]],
+                    "median_xyz": [0.394, -0.021, 0.875],
+                },
+            }),
+        }
+        # Stale step-0 re-locate for A and unmatched segment must NOT overwrite step-12 A.
+        stale_scissors = {
+            "role": "tool", "tool_call_id": "l4", "name": "locate",
+            "content": json.dumps({
+                "call_ok": True, "method": "pixels", "camera": "head",
+                "target": "mint green scissors", "snapshot_id": "snap-0", "state_version": 0,
+                "geometry": {"valid_count": 1, "points_xyz": [[0.0, 0.0, 0.0]], "median_xyz": [0.0, 0.0, 0.0]},
+            }),
+        }
+        unmatched_scissors = {
+            "role": "tool", "tool_call_id": "l5", "name": "locate",
+            "content": json.dumps({
+                "call_ok": True, "method": "segment", "camera": "head",
+                "target": "mint green scissors", "snapshot_id": "snap-15", "state_version": 15,
+                "found": False, "score": 0.05, "reason": "below_threshold",
+            }),
+        }
+        # 2D-only segment adds object C ("tabletop") using prompt fallback when target omitted.
+        segment_2d = {
+            "role": "tool", "tool_call_id": "l6", "name": "locate",
+            "content": json.dumps({
+                "call_ok": True, "method": "segment", "camera": "head",
+                "prompt": "red cap", "snapshot_id": "snap-12", "state_version": 12,
+                "found": True, "score": 0.91, "box": [10, 20, 80, 90],
+            }),
+        }
+        # Move turn verifies robot_state + located_objects coexist in the single maintained slot.
+        move_receipt = {
+            "role": "tool", "tool_call_id": "m1", "name": "move",
+            "content": json.dumps({
+                "call_ok": True,
+                "state": {
+                    "arms": {"arm": {
+                        "control_pose": {"position": [0.39, -0.02, 0.81], "quaternion": [1.0, 0.0, 0.0, 0.0]},
+                        "joints": [0.1, 0.2], "gripper": 0.5, "gripper_command": 0.5, "metadata": {},
+                    }},
+                    "native_steps": 12, "state_version": 12,
+                },
+            }),
+        }
+        transcript = [
+            task,
+            {"role": "assistant", "tool_calls": [{"id": "l1"}]}, first_scissors,
+            {"role": "assistant", "tool_calls": [{"id": "l2"}]}, baseball,
+            {"role": "assistant", "tool_calls": [{"id": "l3"}]}, updated_scissors,
+            {"role": "assistant", "tool_calls": [{"id": "l4"}]}, stale_scissors,
+            {"role": "assistant", "tool_calls": [{"id": "l5"}]}, unmatched_scissors,
+            {"role": "assistant", "tool_calls": [{"id": "l6"}]}, segment_2d,
+            {"role": "assistant", "tool_calls": [{"id": "m1"}]}, move_receipt,
+        ]
+        window = latest_tool_turn([task], transcript, arm_control_frames={"arm": "gripper_center"})
+        maintained = json.loads(window[1]["content"])
+        self.assertIn("robot_state", maintained)
+        self.assertIn("located_objects", maintained)
+        objs = maintained["located_objects"]
+        self.assertEqual(set(objs), {"mint green scissors", "baseball", "red cap"})
+        # Object A was updated in place to step 12, unaffected by stale step-0 or unmatched segment.
+        self.assertEqual(objs["mint green scissors"]["state_version"], 12)
+        self.assertEqual(objs["mint green scissors"]["position_m"], [0.394, -0.021, 0.875])
+        # Object B preserved intact.
+        self.assertEqual(objs["baseball"]["method"], "triangulate")
+        self.assertEqual(objs["baseball"]["cameras"], ["head", "right_wrist"])
+        self.assertEqual(objs["baseball"]["position_m"], [0.15, 0.02, 0.80])
+        # Object C (2D-only segment) preserved with image frame.
+        self.assertEqual(objs["red cap"]["frame"], "image")
+        self.assertEqual(objs["red cap"]["box_xyxy"], [10, 20, 80, 90])
+
+    def test_locate_tool_echoes_target_into_located_objects(self):
+        import io
+        from types import SimpleNamespace
+        import numpy as np
+        from PIL import Image
+        from evoab.envs.protocol.contracts import CameraDescription, EnvironmentDescription
+        from evoab.records.artifacts.mirror import RemoteArtifactMirror
+        from evoab.records.artifacts.store import ArtifactStore
+        from evoab.tools.scene.perception import locate as run_locate
+
+        store = ArtifactStore(root=None)
+        self.addCleanup(store.close)
+        png = io.BytesIO()
+        Image.new("RGB", (4, 4), color=(10, 200, 120)).save(png, format="PNG")
+        rgb_ref = store.put_bytes(png.getvalue(), "image/png")
+        depth_buf = io.BytesIO()
+        np.save(depth_buf, np.full((4, 4), 0.5, dtype=np.float32))
+        depth_ref = store.put_bytes(depth_buf.getvalue(), "application/x-npy")
+        manifest = {
+            "snapshot_id": "snap-e2e",
+            "state_version": 7,
+            "cameras": {
+                "head": {
+                    "rgb": rgb_ref,
+                    "depth_m": depth_ref,
+                    "intrinsic_K": [[100.0, 0.0, 2.0], [0.0, 100.0, 2.0], [0.0, 0.0, 1.0]],
+                    "T_world_from_optical": np.eye(4).tolist(),
+                    "calibration": {"status": "valid"},
+                },
+            },
+        }
+        env_client = SimpleNamespace(
+            snapshot=lambda sid: manifest,
+            artifact_bytes=lambda aid: store.read_bytes(aid),
+        )
+        desc = SimpleNamespace(
+            environment=EnvironmentDescription(
+                arms=[{"name": "arm", "control_frame": "grasp_site", "grasp_site_description": "tip", "rotation_radius_m": 0.0}],
+                cameras=[CameraDescription(name="head", has_depth=True, has_calibration=True)],
+                control_frequency_hz=20, max_episode_steps=10,
+            ),
+        )
+        episode = SimpleNamespace(
+            description=desc,
+            env=env_client,
+            artifacts=store,
+            artifact_mirror=RemoteArtifactMirror(env_client, store),
+        )
+        out = run_locate(
+            episode, perception=None, method="pixels", snapshot_id="snap-e2e",
+            camera="head", target="mint green scissors", points=[[2, 2]],
+        )
+        self.assertEqual(out.extra["target"], "mint green scissors")
+        tool_msg = {"role": "tool", "tool_call_id": "e2e", "name": "locate", "content": out.model_json()}
+        objs = latest_located_objects([tool_msg])
+        self.assertEqual(list(objs), ["mint green scissors"])
+        self.assertEqual(objs["mint green scissors"]["state_version"], 7)
+        self.assertEqual(objs["mint green scissors"]["position_m"], [0.0, 0.0, 0.5])
 
     def test_wire_retry_multi_tool_images_and_replay(self):
         cfg = Config.model_validate({
