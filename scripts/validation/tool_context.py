@@ -18,7 +18,12 @@ from openai import AsyncOpenAI
 from episode_stop import EpisodeWire, FINISH, MOVE
 from tool_composition import config
 from evoab import AgentConfig, Session
-from evoab.agent.context.tool_turn import latest_located_objects, latest_robot_state, latest_tool_turn
+from evoab.agent.context.tool_turn import (
+    format_robot_state_snapshot,
+    latest_located_objects,
+    latest_robot_state,
+    latest_tool_turn,
+)
 from evoab.apps.workbench.trace import build_trace
 from evoab.envs.protocol.client import EnvironmentClient
 from evoab.tools.scene.provider import tool_specs
@@ -131,7 +136,11 @@ class ToolContextTests(unittest.TestCase):
         ]
         window = latest_tool_turn(initial, transcript, arm_control_frames=frames)
         self.assertEqual(len(window), 5)
-        slot = json.loads(window[1]["content"])["robot_state"]
+        rs = json.loads(window[1]["content"])["robot_state"]
+        self.assertEqual(set(rs), {"initial_pose", "now_pose"})
+        init_pose, slot = rs["initial_pose"], rs["now_pose"]
+        self.assertNotIn("frame", init_pose)
+        self.assertEqual((init_pose["step"], init_pose["state_version"], init_pose["source"]), (0, 0, "view_env_state"))
         self.assertNotIn("frame", slot)
         self.assertEqual(slot["step"], 12)
         self.assertEqual(slot["state_version"], 12)
@@ -142,6 +151,30 @@ class ToolContextTests(unittest.TestCase):
         self.assertEqual(slot["arms"]["right"]["pose"]["position_m"], [0.39, -0.02, 0.81])
         self.assertEqual(slot["arms"]["right"]["gripper"]["opening_m"], 0.04624)
         self.assertNotIn("T_world_from_root", slot["arms"]["left"])
+
+        # Delegated mid-episode role starts with Episode Step-0 initial_pose and live Step-12 now_pose.
+        step0 = format_robot_state_snapshot(
+            {
+                "arms": {"right": {"control_pose": {"position": [0.3, -0.2, 0.92], "quaternion": [1, 0, 0, 0]}, "joints": [0.0] * 6, "gripper": 1.0}},
+                "native_steps": 0, "state_version": 0,
+            },
+            arm_control_frames={"right": "x5_grasp_site"},
+            source="initial",
+        )
+        step12 = format_robot_state_snapshot(
+            {
+                "arms": {"right": {"control_pose": {"position": [0.39, -0.02, 0.81], "quaternion": [1, 0, 0, 0]}, "joints": [0.1] * 6, "gripper": 0.5}},
+                "native_steps": 12, "state_version": 12,
+            },
+            arm_control_frames={"right": "x5_grasp_site"},
+            source="delegation_start",
+        )
+        deleg_window = latest_tool_turn(initial, initial, initial_robot_state=step0, current_robot_state=step12)
+        deleg_rs = json.loads(deleg_window[1]["content"])["robot_state"]
+        self.assertEqual(deleg_rs["initial_pose"]["step"], 0)
+        self.assertEqual(deleg_rs["initial_pose"]["source"], "initial")
+        self.assertEqual(deleg_rs["now_pose"]["step"], 12)
+        self.assertEqual(deleg_rs["now_pose"]["source"], "delegation_start")
 
         # Single-arm embodiment without joints or opening_m omits empty optional fields.
         single_arm = [{
@@ -157,7 +190,7 @@ class ToolContextTests(unittest.TestCase):
                 },
             }),
         }]
-        single_state = latest_robot_state(single_arm, arm_control_frames={"arm": "gripper_center"})
+        single_state = latest_robot_state(single_arm, arm_control_frames={"arm": "gripper_center"})["now_pose"]
         self.assertEqual(list(single_state["arms"]), ["arm"])
         self.assertNotIn("joints_rad", single_state["arms"]["arm"])
         self.assertNotIn("opening_m", single_state["arms"]["arm"]["gripper"])
@@ -182,7 +215,7 @@ class ToolContextTests(unittest.TestCase):
                 "torso": {"lift_m": 0.15, "pitch_rad": 0.05, "yaw_rad": 0.0},
             }),
         }]
-        humanoid_state = latest_robot_state(humanoid)
+        humanoid_state = latest_robot_state(humanoid)["now_pose"]
         self.assertEqual(humanoid_state["source"], "get_robot_status")
         self.assertEqual(humanoid_state["measured_at"], 123.45)
         self.assertEqual(humanoid_state["arms"]["left"]["joints_rad"], [0.1, -0.2])
@@ -353,13 +386,15 @@ class ToolContextTests(unittest.TestCase):
             },
         }
         compact_v5, compact_v0 = result_view(raw_v5), result_view(raw_v0)
-        state = latest_robot_state(
+        rs = latest_robot_state(
             [
                 {"role": "tool", "tool_call_id": "m5", "name": "move", "content": json.dumps(compact_v5)},
                 {"role": "tool", "tool_call_id": "v0", "name": "view_env_state", "content": json.dumps(compact_v0)},
             ],
             arm_control_frames={"right": "base_link"},
         )
+        state = rs["now_pose"]
+        self.assertEqual(rs["initial_pose"]["state_version"], 0)
         self.assertNotIn("frame", state)
         self.assertEqual(state["state_version"], 5)
         self.assertEqual(state["arms"]["right"]["control_frame"], "base_link")
@@ -391,7 +426,7 @@ class ToolContextTests(unittest.TestCase):
             }),
         }
         status_msg = {"role": "tool", "tool_call_id": "s9", "name": "get_robot_status", "content": status_out.model_json()}
-        merged = latest_robot_state([status_msg, old_view])
+        merged = latest_robot_state([status_msg, old_view])["now_pose"]
         self.assertEqual(merged["state_version"], 9)
         self.assertEqual(merged["source"], "get_robot_status")
 
@@ -399,7 +434,7 @@ class ToolContextTests(unittest.TestCase):
             "role": "tool", "tool_call_id": "s9_old", "name": "get_robot_status",
             "content": json.dumps({**status_out.extra, "call_ok": True, "measured_at": 150.0}),
         }
-        self.assertEqual(latest_robot_state([status_msg, older_status])["measured_at"], 200.5)
+        self.assertEqual(latest_robot_state([status_msg, older_status])["now_pose"]["measured_at"], 200.5)
 
         legacy_status = {
             "role": "tool", "tool_call_id": "s_legacy", "name": "get_robot_status",
@@ -408,7 +443,7 @@ class ToolContextTests(unittest.TestCase):
                 "arms": {"arm": {"control_pose": {"position": [0.4, 0.1, 0.9], "quaternion": [1, 0, 0, 0]}}},
             }),
         }
-        merged_legacy = latest_robot_state([legacy_status, old_view])
+        merged_legacy = latest_robot_state([legacy_status, old_view])["now_pose"]
         self.assertEqual(merged_legacy["source"], "get_robot_status")
         self.assertEqual(merged_legacy["measured_at"], 300.0)
 
@@ -562,9 +597,11 @@ class ToolContextTests(unittest.TestCase):
                 self.assertEqual(len(slots), 1, f"request {idx + 1} expected 1 maintained slot, got {len(slots)}")
                 self.assertIn("robot_state", slots[0])
                 self.assertIn("object a", slots[0].get("located_objects", {}))
-            # Final request (after 2 moves + 2 consecutive failed moves) still has step=2 robot_state and object a.
+            # Final request (after 2 moves + 2 consecutive failed moves) still has Step-0 initial_pose, step=2 now_pose, and object a.
             final_slot = maintained_slots(sent[6])[0]
-            self.assertEqual(final_slot["robot_state"]["state_version"], 2)
+            self.assertEqual(final_slot["robot_state"]["initial_pose"]["state_version"], 0)
+            self.assertEqual(final_slot["robot_state"]["initial_pose"]["source"], "initial")
+            self.assertEqual(final_slot["robot_state"]["now_pose"]["state_version"], 2)
             self.assertEqual(final_slot["located_objects"]["object a"]["position_m"], [-0.01, -0.01, 0.5])
 
     def test_wire_retry_multi_tool_images_and_replay(self):
@@ -622,19 +659,26 @@ class ToolContextTests(unittest.TestCase):
                                 found.append(json.loads(text)["robot_state"])
                 return found
 
-            # Initial request has neither legacy Initial measured state nor robot_state.
+            # Initial request has no legacy Initial measured state, and ALREADY carries required robot_state (initial_pose + now_pose at Step 0).
             self.assertNotIn("Initial measured state:", json.dumps(first))
-            self.assertEqual(robot_states(first), [])
-            # After move, retry matches byte-for-byte and carries step-1 robot_state.
+            self.assertEqual(len(robot_states(first)), 1)
+            self.assertEqual(set(robot_states(first)[0]), {"initial_pose", "now_pose"})
+            self.assertEqual(robot_states(first)[0]["initial_pose"]["source"], "initial")
+            self.assertEqual(robot_states(first)[0]["initial_pose"]["state_version"], 0)
+            self.assertEqual(robot_states(first)[0]["now_pose"]["state_version"], 0)
+            # After move, retry matches byte-for-byte, keeps Step-0 initial_pose, and updates now_pose to step 1.
             self.assertEqual(len(robot_states(retry)), 1)
-            self.assertEqual(robot_states(retry)[0]["source"], "move")
-            self.assertEqual(robot_states(retry)[0]["state_version"], 1)
-            self.assertIn("control_frame", robot_states(retry)[0]["arms"]["arm"])
-            # After capture_scene batch, robot_state updates in place (still single slot).
+            self.assertEqual(robot_states(retry)[0]["initial_pose"]["state_version"], 0)
+            self.assertEqual(robot_states(retry)[0]["initial_pose"]["source"], "initial")
+            self.assertEqual(robot_states(retry)[0]["now_pose"]["source"], "move")
+            self.assertEqual(robot_states(retry)[0]["now_pose"]["state_version"], 1)
+            self.assertIn("control_frame", robot_states(retry)[0]["now_pose"]["arms"]["arm"])
+            # After capture_scene batch, now_pose updates in place (still single slot, initial_pose pinned).
             self.assertEqual(len(robot_states(batch)), 1)
-            self.assertEqual(robot_states(batch)[0]["source"], "capture_scene")
-            self.assertEqual(robot_states(batch)[0]["state_version"], 1)
-            # After failed move, previous valid robot_state is preserved.
+            self.assertEqual(robot_states(batch)[0]["initial_pose"]["source"], "initial")
+            self.assertEqual(robot_states(batch)[0]["now_pose"]["source"], "capture_scene")
+            self.assertEqual(robot_states(batch)[0]["now_pose"]["state_version"], 1)
+            # After failed move, previous valid robot_state (initial_pose + now_pose) is preserved.
             self.assertEqual(robot_states(last), robot_states(batch))
 
             for body, expected_ids in zip(sent, ([], ["first"], ["first"], ["left", "right"], ["bad"]), strict=True):
