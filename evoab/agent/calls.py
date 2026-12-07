@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import nullcontext
 from contextvars import ContextVar
+import io
 import json
 import threading
 import time
@@ -21,6 +22,41 @@ from evoab.tools.toolkit import ToolOutput
 from evoab.runtime.correlation import call_context
 from evoab.records.artifacts.usage import interval_duration
 
+_MODEL_IMAGE_JPEG_QUALITY = 85
+
+
+def encode_model_image(
+    data: bytes,
+    mime_type: str = "image/png",
+    *,
+    quality: int = _MODEL_IMAGE_JPEG_QUALITY,
+) -> tuple[bytes, str]:
+    """Compress opaque RGB PNG bytes to same-resolution JPEG for model transport.
+
+    Keeping the exact original pixel grid preserves pixel-to-calibration alignment
+    for ``locate`` while reducing inline base64 payloads ~5-8x so transport
+    budgets never trigger lossy dynamic downscaling.
+    """
+    if mime_type != "image/png" or not data:
+        return data, mime_type
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as img:
+            if getattr(img, "is_animated", False) is True:
+                return data, mime_type
+            if "A" in img.getbands() or "transparency" in img.info:
+                return data, mime_type
+            rgb = img.convert("RGB") if img.mode != "RGB" else img
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+            encoded = buf.getvalue()
+            if len(encoded) < len(data):
+                return encoded, "image/jpeg"
+    except Exception:  # noqa: BLE001 - fall back to original bytes on any decode issue.
+        pass
+    return data, mime_type
+
 
 class ImageInbox:
     """Images returned by tools, delivered as one user message before the next model request.
@@ -34,7 +70,8 @@ class ImageInbox:
 
     def add(self, call: str, images) -> str:
         for image in images:
-            self.pending += build_image_content_blocks(image.data, image.mime_type, image.name or "image",
+            data, mime = encode_model_image(image.data, image.mime_type)
+            self.pending += build_image_content_blocks(data, mime, image.name or "image",
                                                        f"(from {call}: {image.name or 'camera'})")
         return f"{len(images)} image(s) from this call are attached in the next user message."
 

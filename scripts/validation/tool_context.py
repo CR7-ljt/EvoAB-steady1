@@ -656,6 +656,34 @@ class ToolContextTests(unittest.TestCase):
             rows = [json.loads(line) for line in (run.session_dir / "agent/rounds.jsonl").read_text().splitlines()]
             self.assertEqual([len(row["tool_calls"]) for row in rows], [1, 2, 1, 1])
 
+    def test_encode_model_image_transcodes_opaque_png_and_preserves_resolution(self):
+        import io
+        import numpy as np
+        from PIL import Image
+        from evoab.agent.calls import ImageInbox, encode_model_image
+        from evoab.tools.toolkit import ImageAttachment
+
+        rng = np.random.default_rng(7)
+        rgb_buf = io.BytesIO()
+        Image.fromarray(rng.integers(0, 255, (128, 128, 3), dtype=np.uint8)).save(rgb_buf, format="PNG")
+        enc, mime = encode_model_image(rgb_buf.getvalue(), "image/png")
+        self.assertEqual(mime, "image/jpeg")
+        self.assertLess(len(enc), len(rgb_buf.getvalue()))
+        with Image.open(io.BytesIO(enc)) as decoded:
+            self.assertEqual(decoded.size, (128, 128))
+
+        rgba_buf = io.BytesIO()
+        Image.new("RGBA", (16, 16), (10, 20, 30, 128)).save(rgba_buf, format="PNG")
+        rgba_out, rgba_mime = encode_model_image(rgba_buf.getvalue(), "image/png")
+        self.assertEqual((rgba_out, rgba_mime), (rgba_buf.getvalue(), "image/png"))
+
+        inbox = ImageInbox()
+        inbox.add("capture_scene", [ImageAttachment(rgb_buf.getvalue(), mime_type="image/png", name="head")])
+        drained = asyncio.run(inbox.drain())
+        urls = [b["image_url"]["url"] for b in drained[0]["content"] if b.get("type") == "image_url"]
+        self.assertEqual(len(urls), 1)
+        self.assertTrue(urls[0].startswith("data:image/jpeg;base64,"))
+
 
 if __name__ == "__main__":
     unittest.main()
