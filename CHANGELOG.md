@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Transcode opaque RGB PNG model/verifier transport frames to same-resolution
+  JPEG (`quality=85`) via `encode_model_image` (ported from upstream PR #133)
+  in `ImageInbox`, `NativeAgent.run`, and the VLM verifier so inline base64
+  batches stay well below `nanobot`'s 1 MB budget without slow PNG re-encoding
+  or lossy downscaling while keeping stored PNG artifacts untouched.
+
 - `locate` now accepts a `target` object/feature name (required for `pixels`
   and `triangulate` even when segmentation is enabled; `method=segment`
   defaults `target` to `prompt`), and tool-calling context maintains a
