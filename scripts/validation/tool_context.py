@@ -531,8 +531,8 @@ class ToolContextTests(unittest.TestCase):
                                                 "target": "object a", "points": [[2, 2]]}))),
             tool_response(("mv1", MOVE)),
             tool_response(("mv2", MOVE)),
-            tool_response(("bad1", ("move", {"steps": "invalid"}))),
-            tool_response(("bad2", ("move", {"steps": "invalid"}))),
+            tool_response(("bad1", ("move", {"max_steps": "invalid"}))),
+            tool_response(("bad2", ("move", {"max_steps": "invalid"}))),
             tool_response(("end", FINISH)),
         ))
         sent = []
@@ -612,7 +612,7 @@ class ToolContextTests(unittest.TestCase):
         capture = ("capture_scene", {})
         replies = iter((tool_response(("first", MOVE)), httpx.ReadTimeout("fixture timeout"),
                         tool_response(("left", capture), ("right", capture)),
-                        tool_response(("bad", ("move", {"steps": "invalid"}))), tool_response(("end", FINISH))))
+                        tool_response(("bad", ("move", {"max_steps": "invalid"}))), tool_response(("end", FINISH))))
         sent = []
 
         async def respond(request):

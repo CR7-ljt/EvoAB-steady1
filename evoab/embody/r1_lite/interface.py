@@ -85,17 +85,10 @@ def robot_description(*, frame: str, period_s: float, max_steps: int, max_step_m
             "image_recording_stride": image_recording_stride(1 / period_s),
             "normalized_opening_tolerance": 0.05,
             "finish_statuses": ["success", "failure", "give_up"],
-            "motion_profiles": {
-                profile: {
-                    "max_step_m": min(max_step_m * 0.8, increment),
-                    "position_tolerance_m": position_tolerance,
-                    "orientation_tolerance_rad": orientation_tolerance,
-                }
-                for profile, increment, position_tolerance, orientation_tolerance in (
-                    ("standard", 0.025, 0.02, 0.10),
-                    ("approach", 0.018, 0.015, 0.08),
-                    ("precision", 0.006, 0.005, 0.05),
-                )
+            "motion_parameters": {
+                "max_step_m": min(max_step_m * 0.8, 0.025),
+                "position_tolerance_m": 0.02,
+                "orientation_tolerance_rad": 0.10,
             },
         },
     )

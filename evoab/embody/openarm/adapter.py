@@ -45,7 +45,8 @@ class OpenArmAdapter:
             control_frequency_hz=20, max_episode_steps=40, observation_interval_steps=1,
             metadata={"physical_hardware": False, "observation_source": "gazebo_joint_states_and_tf", "normalized_opening_tolerance": 0.05,
                       "robot_prompt": "The task world is arm_origin on the torso. Only the selected wrist moves. "
-                                      "Use the precision profile and preserve the initial wrist orientation."})
+                                      "Use tolerance.position_m=0.005 and tolerance.orientation_rad=0.05, "
+                                      "and preserve the initial wrist orientation."})
 
     def episode_identity(self):
         return reach_instruction(self.side), {"benchmark": "openarm_gazebo", "task_id": f"reach_{self.side}", "seed": 0}

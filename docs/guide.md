@@ -452,6 +452,41 @@ that state at the robot before starting a new episode. SDK topics do not give
 this adapter per-command acknowledgements or a confirmed stop. The adapter
 leaves native task success unknown until an evaluator is provided.
 
+## Motion tool
+
+`move(targets=None, max_steps=None, tolerance=None)` uses one caller-controlled
+`max_steps` budget for arm pose goals, gripper-only commands and waiting. It accepts
+integers from 1 to 40. Omitting the budget retains the defaults: 24 for a pose
+goal, 6 for a gripper-only command and 1 for waiting. No action has a fixed,
+unconditional budget.
+
+```python
+robot.move(targets=[{"arm": "right", "pose": [0.3, 0.0, 0.9, 0.0, 1.57, 0.0]}],
+           max_steps=24, tolerance={"position_m": 0.005, "orientation_rad": 0.05})
+robot.move(targets=[{"arm": "right", "gripper": "close"}], max_steps=16)
+robot.move(max_steps=10)  # Hold measured poses and retain gripper commands.
+```
+
+Arm names and pose frames come from the connected environment. `tolerance` is
+optional and applies only to pose goals. Its independent `position_m` and
+`orientation_rad` members override the embodiment's arrival defaults; omitted
+members keep their defaults. Interpolation distance belongs to the embodiment's
+`motion_parameters`, independent of these accuracy requests. Native IK and motion
+constraints remain enforced. `check_move_feasibility` accepts the same protocol.
+
+The execution policies are unchanged: stepped pose moves can finish early on
+arrival; gripper-only actions and holds normally execute the requested budget.
+Whole-path backends execute one bounded command and check arrival afterwards.
+Refusals, cancellation and episode termination can stop an action earlier.
+Full feedback records `requested_max_steps`; compact results omit repeated inputs.
+Read `steps_executed`, `executed_native_steps`, `stop_reason` and per-arm
+`opening_reached`/opening error. A completed budget
+does not guarantee opening arrival or a successful grasp. A `close` command
+remains active afterwards, including when an object prevents full closure.
+
+For mobile embodiments, capability-gated `base` or `torso` targets retain their
+own schemas and cannot be combined with arm options in the same call.
+
 ## Methods and recipes
 
 An agent acts in three ways: it calls **tools**, writes **code** (programs that
@@ -558,10 +593,10 @@ the configured freshness checks returns an error. Use `view_env_state` to read
 a saved record. Generic Gym manifests currently expose recorded observations.
 
 The `move` tool also supports stationary arm and gripper operations. To hold all
-arms, call `move` with optional `steps` and no targets. To grasp or release,
+arms, call `move` with optional `max_steps` and no targets. To grasp or release,
 provide `targets` with the arm name and `gripper: "close"` or
 `gripper: "open"`, leaving out the pose. For example,
-`{"targets":[{"arm":"left","gripper":"open"}],"steps":6}` opens the left
+`{"targets":[{"arm":"left","gripper":"open"}],"max_steps":6}` opens the left
 gripper while holding both arms. The controller resolves held poses at dispatch
 on the R1 Lite hardware service. Existing recipes and SDK calls should replace
 standalone `grasp`, `release`, and `hold` calls with these `move` arguments.

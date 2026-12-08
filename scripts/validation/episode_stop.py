@@ -92,7 +92,7 @@ def calls(*tools):
 
 
 FINISH = ("finish", {"status": "success", "summary": "The cup is on the tray."})
-MOVE = ("move", {"steps": 1})
+MOVE = ("move", {"max_steps": 1})
 CHUNK = ("emit_eef_actions", {"actions": [[0, 0, 0, 1, 0, 0, 0, 0]] * 3, "note": "Hold position."})
 
 
@@ -256,7 +256,7 @@ class Stops(unittest.TestCase):
                 self.assertTrue(release.wait(5))
 
         self.wire.on_step = delay_fourth
-        moving = session.tools.submit("move", {"steps": 8})
+        moving = session.tools.submit("move", {"max_steps": 8})
         try:
             self.assertTrue(fourth.wait(5))
             queued = session.tools.submit(*MOVE)
@@ -281,7 +281,7 @@ class Stops(unittest.TestCase):
             raise TimeoutError("The service accepted the command but its reply was lost.")
 
         self.wire.on_step = disconnect
-        self.responses.append(calls(("move", {"steps": 4}), MOVE))
+        self.responses.append(calls(("move", {"max_steps": 4}), MOVE))
         result = session.run_agent()
         self.assertEqual((len(self.requests), len(self.wire.steps)), (1, 1))
         self.assertEqual(self.wire.lookups, [self.wire.steps[0]["identity"]["request_id"]])
@@ -315,7 +315,7 @@ class Stops(unittest.TestCase):
         def expire():
             session._control.deadline = time.monotonic() - 1
         self.wire.on_step = expire
-        self.responses.append(calls(("move", {"steps": 4}), MOVE))
+        self.responses.append(calls(("move", {"max_steps": 4}), MOVE))
         result = session.run_agent()
         self.assertEqual((len(self.requests), len(self.wire.steps), result.record["stop_reason"]), (1, 1, "timeout"))
 

@@ -220,7 +220,7 @@ class CompositionChecks(unittest.TestCase):
                                 self.assertEqual(bridge.get_tool_schemas(), assembly.executor.get_tool_schemas())
                                 bridge.close()
                                 # Keep actual gripper policies and scheduling; replace only physical work.
-                                result = assembly.executor.call("move", {"steps": 1})
+                                result = assembly.executor.call("move", {"max_steps": 1})
                                 self.assertEqual(result.status, "completed")
                                 self.assertTrue(result.output.success)
 
@@ -256,7 +256,7 @@ class CompositionChecks(unittest.TestCase):
             "@tool\n"
             "def settle(robot, steps: int) -> dict:\n"
             "    \"\"\"Hold the arm for some steps through the move tool.\"\"\"\n"
-            "    return {'held': robot.move(steps=steps)['success']}\n")
+            "    return {'held': robot.move(max_steps=steps)['success']}\n")
         overrides = {"inputs.tools_file": str(file)}
         cfg = config(tool_return_mode="immediate", overrides=overrides)
         with assembled(cfg, self.directory) as (assembly, *_):
