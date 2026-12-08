@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Simplify the arm `move` and `check_move_feasibility` protocols. Rename `steps`
+  to `max_steps` for gripper-only commands and holds; pose goals keep the same
+  field. All three accept 1-40 control steps, with unchanged defaults of 24 for
+  pose goals, 6 for gripper-only commands and 1 for holds. Budgets remain
+  caller-controlled; execution and stopping policies are unchanged. Stationary
+  feedback now reports `requested_max_steps` instead of `requested_steps`.
+  Whole-path segment and read-only waypoint limits also increase from 24 to 40;
+  update the environment service with the client before using budgets above 24.
+  Replace the flat `position_tolerance_m` and `orientation_tolerance_rad`
+  arguments with optional `tolerance.position_m` and
+  `tolerance.orientation_rad`. Remove the model-facing `profile` argument:
+  interpolation distance and default accuracy now come from the environment's
+  single `motion_parameters` mapping. Migrate `motion_profiles` metadata to
+  that mapping (the previous `standard` values preserve default behavior).
+  Callers that selected `approach` or `precision` should specify their required
+  tolerance explicitly; interpolation is no longer selected per call. Pose
+  feedback records the resolved `motion_parameters` instead of a profile name.
+  Old argument names are rejected; there are no compatibility aliases.
+
 - Transcode opaque RGB PNG model/verifier transport frames to same-resolution
   JPEG (`quality=85`) via `encode_model_image` (ported from upstream PR #133)
   in `ImageInbox`, `NativeAgent.run`, and the VLM verifier so inline base64

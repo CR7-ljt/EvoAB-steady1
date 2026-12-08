@@ -43,7 +43,7 @@ from evoab.tools.gripper.contracts import (
     MoveRequest,
     MoveTarget,
     StationaryRequest,
-    motion_profiles,
+    motion_parameters,
 )
 from evoab.tools.gripper.pose import (
     pose_waypoint,
@@ -88,7 +88,7 @@ class PoseTracker:
 
     def __init__(
         self, *, initial_pose, target_xyz, target_quaternion, gripper: float,
-        rotation_radius_m: float, profile: MotionParameters,
+        rotation_radius_m: float, parameters: MotionParameters,
     ) -> None:
         self.previous = vector(initial_pose, 7, "initial_pose")
         self.target_xyz = vector(target_xyz, 3, "xyz")
@@ -97,7 +97,7 @@ class PoseTracker:
         self.execution_quaternion = self.target_quaternion.copy()
         self.gripper = gripper
         self.rotation_radius_m = rotation_radius_m
-        self.profile = profile
+        self.parameters = parameters
         self.position_errors: list[float] = []
         self.orientation_errors: list[float] = []
         self.prior_score = self.position_error + .1 * self.orientation_error
@@ -117,13 +117,13 @@ class PoseTracker:
 
     @property
     def reached(self) -> bool:
-        return (self.position_error <= self.profile.position_tolerance_m
-                and self.orientation_error <= self.profile.orientation_tolerance_rad)
+        return (self.position_error <= self.parameters.position_tolerance_m
+                and self.orientation_error <= self.parameters.orientation_tolerance_rad)
 
     def set_execution_goal(self, pose: Pose) -> None:
         xyz, orientation = vector(pose.position, 3, "execution_goal"), quaternion(pose.quaternion)
-        if (np.linalg.norm(xyz - self.target_xyz) > self.profile.position_tolerance_m
-                or quaternion_distance(orientation, self.target_quaternion) > self.profile.orientation_tolerance_rad):
+        if (np.linalg.norm(xyz - self.target_xyz) > self.parameters.position_tolerance_m
+                or quaternion_distance(orientation, self.target_quaternion) > self.parameters.orientation_tolerance_rad):
             raise RequestRejected("Recovered goal exceeds the original target tolerance")
         self.execution_xyz, self.execution_quaternion = xyz, orientation
         self.position_errors.clear()
@@ -137,7 +137,7 @@ class PoseTracker:
         xyz = self.execution_xyz if self.hold_pose is None else self.position(self.hold_pose)
         orientation = self.execution_quaternion if self.hold_pose is None else self.hold_pose[3:]
         return pose_waypoint(
-            self.previous, xyz, orientation, max_step_m=self.profile.max_step_m,
+            self.previous, xyz, orientation, max_step_m=self.parameters.max_step_m,
             rotation_radius_m=self.rotation_radius_m,
         )
 
@@ -162,8 +162,8 @@ class PoseTracker:
                 "consecutive_increases": self.worsening,
             }
         self.prior_score = score
-        position_threshold = self.profile.position_tolerance_m * .1
-        orientation_threshold = self.profile.orientation_tolerance_rad * .1
+        position_threshold = self.parameters.position_tolerance_m * .1
+        orientation_threshold = self.parameters.orientation_tolerance_rad * .1
         if (len(self.position_errors) >= 4
                 and self.position_errors[-4] - min(self.position_errors[-3:]) <= position_threshold
                 and self.orientation_errors[-4] - min(self.orientation_errors[-3:]) <= orientation_threshold):
@@ -183,8 +183,8 @@ class PoseTracker:
             "target_position": self.target_xyz.tolist(), "target_quaternion": self.target_quaternion.tolist(),
             "actual_position": self.position(self.previous).tolist(), "actual_quaternion": self.previous[3:].tolist(),
             "position_error_m": self.position_error, "orientation_error_rad": self.orientation_error,
-            "position_tolerance_m": self.profile.position_tolerance_m,
-            "orientation_tolerance_rad": self.profile.orientation_tolerance_rad,
+            "position_tolerance_m": self.parameters.position_tolerance_m,
+            "orientation_tolerance_rad": self.parameters.orientation_tolerance_rad,
             "pose_reached": self.reached,
             "execution_target_position": self.execution_xyz.tolist(),
             "execution_target_quaternion": self.execution_quaternion.tolist(),
@@ -200,12 +200,12 @@ def _pose(values) -> Pose:
 
 
 def _pose_tracker(arm: ArmDescription, state: ArmState, target: MoveTarget,
-                  profile: MotionParameters) -> PoseTracker:
+                  parameters: MotionParameters) -> PoseTracker:
     return PoseTracker(
         initial_pose=_pose_values(state.control_pose), target_xyz=target.pose[:3],
         target_quaternion=rpy_to_quaternion(target.pose[3:]),
         gripper=state.gripper_command if target.gripper is None else target.gripper,
-        rotation_radius_m=arm.rotation_radius_m, profile=profile,
+        rotation_radius_m=arm.rotation_radius_m, parameters=parameters,
     )
 
 
@@ -216,8 +216,8 @@ def nominal_pose_path(description: EnvironmentDescription, state: EnvironmentSta
     if isinstance(request, StationaryRequest):
         return [initial], True
     targets = {target.arm: target for target in request.targets}
-    profile = request.parameters(motion_profiles(description.metadata.get("motion_profiles")))
-    trackers = {arm.name: _pose_tracker(arm, state.arms[arm.name], targets[arm.name], profile)
+    parameters = request.parameters(motion_parameters(description.metadata.get("motion_parameters")))
+    trackers = {arm.name: _pose_tracker(arm, state.arms[arm.name], targets[arm.name], parameters)
                 for arm in description.arms if arm.name in targets}
     path = []
     for _ in range(request.max_steps):
@@ -337,11 +337,11 @@ class MotionExecutor:
         participants = self._participants([target.arm for target in request.targets])
         start = state = self._state()
         metadata = self.backend.description.metadata
-        profile = request.parameters(motion_profiles(metadata.get("motion_profiles")))
+        parameters = request.parameters(motion_parameters(metadata.get("motion_parameters")))
         trackers, openings = {}, {}
         for name in participants:
             target, arm = targets[name], state.arms[name]
-            trackers[name] = _pose_tracker(self.arms[name], arm, target, profile)
+            trackers[name] = _pose_tracker(self.arms[name], arm, target, parameters)
             if target.gripper is not None and (tracker := opening_tracker(target.gripper, name, metadata)):
                 openings[name] = tracker
                 openings[name].update(arm)
@@ -390,8 +390,8 @@ class MotionExecutor:
                     tracker = trackers[failed_arm]
                     recovered = self.backend.solve_goal_region(GoalRegionRequest(
                         arm=failed_arm, goal=_pose(np.r_[tracker.target_xyz, tracker.target_quaternion]),
-                        position_tolerance_m=profile.position_tolerance_m,
-                        orientation_tolerance_rad=profile.orientation_tolerance_rad,
+                        position_tolerance_m=parameters.position_tolerance_m,
+                        orientation_tolerance_rad=parameters.orientation_tolerance_rad,
                         expected_state_version=state.state_version,
                     ))
                     goal_recovery = {"arm": failed_arm, "trigger": evidence,
@@ -445,7 +445,7 @@ class MotionExecutor:
             "goal_recovery": goal_recovery,
             "ik_statistics": dict(ik_statistics) if ik_statistics else None,
             "control_frames": {name: self.arms[name].control_frame for name in participants},
-            "profile": request.profile,
+            "motion_parameters": parameters.model_dump(),
             "arms": {name: {**tracker.feedback(), "target_gripper": tracker.gripper,
                             "actual_gripper": state.arms[name].gripper,
                             "gripper_command_submitted": executed > 0,
@@ -466,11 +466,11 @@ class MotionExecutor:
         targets = {target.arm: target for target in request.targets}
         participants = self._participants(list(targets))
         start = self._state()
-        profile = request.parameters(motion_profiles(metadata.get("motion_profiles")))
+        parameters = request.parameters(motion_parameters(metadata.get("motion_parameters")))
         trackers, openings = {}, {}
         for name in participants:
             target, arm = targets[name], start.arms[name]
-            trackers[name] = _pose_tracker(self.arms[name], arm, target, profile)
+            trackers[name] = _pose_tracker(self.arms[name], arm, target, parameters)
             if target.gripper is not None and (opening := opening_tracker(target.gripper, name, metadata)):
                 openings[name] = opening
                 opening.update(arm)
@@ -478,7 +478,7 @@ class MotionExecutor:
         arms: dict[str, ArmCommand | JointTarget] = dict(self._held_joints(start))
         arms.update({name: ArmCommand(pose=_pose(np.r_[tracker.target_xyz, tracker.target_quaternion]),
                                       gripper=tracker.gripper) for name, tracker in trackers.items()})
-        receipt = self._advance(PathCommand(arms=arms, max_segments=request.max_steps, segment_m=profile.max_step_m))
+        receipt = self._advance(PathCommand(arms=arms, max_segments=request.max_steps, segment_m=parameters.max_step_m))
         state = receipt.state
         for name, tracker in trackers.items():
             tracker.update(_pose_values(state.arms[name].control_pose))
@@ -498,7 +498,7 @@ class MotionExecutor:
             "execution": "wholepath", "targets_reached": targets_reached,
             "hold_reports": receipt.diagnostics.get("hold_reports", {}),
             "control_frames": {name: self.arms[name].control_frame for name in participants},
-            "profile": request.profile,
+            "motion_parameters": parameters.model_dump(),
             "arms": {name: {**tracker.feedback(), "target_gripper": tracker.gripper,
                             "actual_gripper": state.arms[name].gripper, "gripper_command_submitted": steps > 0,
                             **(_settled(openings[name]) if name in openings else
@@ -526,7 +526,7 @@ class MotionExecutor:
         duration = steps / self.backend.description.control_frequency_hz
         receipt = self._advance(PathCommand(
             arms=self._held_joints(start, grippers), max_segments=1,
-            segment_m=motion_profiles(metadata.get("motion_profiles"))["standard"].max_step_m,
+            segment_m=motion_parameters(metadata.get("motion_parameters")).max_step_m,
             min_duration_s=duration))
         state = receipt.state
         for name, opening in openings.items():
@@ -540,14 +540,14 @@ class MotionExecutor:
                                {"opening_reached": None, "opening_status": "unavailable"})}
                      for name, value in grippers.items()},
             "hold_reports": receipt.diagnostics.get("hold_reports", {}),
-            "requested_steps": steps, "requested_duration_s": duration, "steps_executed": int(receipt.accepted),
+            "requested_max_steps": steps, "requested_duration_s": duration, "steps_executed": int(receipt.accepted),
             "executed_native_steps": executed, "stop_reason": reason or "requested_step_budget",
             "stop_evidence": evidence, "no_execution": executed == 0,
         }
 
     def stationary(self, request: StationaryRequest) -> dict:
         self._participants(request.arms)
-        steps, grippers = request.steps, request.grippers
+        steps, grippers = request.max_steps, request.grippers
         run = self._stationary_wholepath if self.wholepath else self._stationary
         feedback = run(steps, grippers)
         for name in request.closing_arms:
@@ -599,7 +599,7 @@ class MotionExecutor:
                             **(openings[name].feedback() if name in openings else
                                {"opening_reached": None, "opening_status": "unavailable"})}
                      for name, value in grippers.items()},
-            "requested_steps": steps, "steps_executed": executed,
+            "requested_max_steps": steps, "steps_executed": executed,
             "executed_native_steps": state.native_steps - start.native_steps,
             "stop_reason": reason, "stop_evidence": evidence,
             "no_execution": no_execution,

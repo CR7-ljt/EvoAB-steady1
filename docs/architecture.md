@@ -161,7 +161,7 @@ check stopping conditions; the service exposes one primitive step per request.
   execution lock. It leaves the snapshot store, action sequence and receipts intact.
 - **Pose path IK** is an optional adapter operation advertised as `pose_path_ik`.
   The shared gripper tool generates nominal waypoints with the same interpolation,
-  profile and tolerances as stepwise `move`. `POST /pose-path-checks` binds those
+  embodiment motion parameters and tolerances as stepwise `move`. `POST /pose-path-checks` binds those
   waypoints to the measured start state and solves them under the execution
   lock without advancing the environment or allocating an action receipt.
   The service checks the start version, and the hardware adapter re-reads
@@ -174,7 +174,8 @@ check stopping conditions; the service exposes one primitive step per request.
   replayed. Model-request retries never authorize physical retries.
 - **Metadata** in the environment description adjusts shared tools without new
   schemas: `finish_statuses` (default `["success"]`; also `failure`, `give_up`),
-  `motion_profiles`, `physical_hardware`, `motion_execution` (`stepwise` or
+  `motion_parameters` (`max_step_m`, `position_tolerance_m`, `orientation_tolerance_rad`),
+  `physical_hardware`, `motion_execution` (`stepwise` or
   `wholepath`), `normalized_opening_tolerance`.
 - **Outcomes**: tool success, agent completion and task success are separate.
   `finish` returns an acknowledgement; the official outcome is recorded for
@@ -311,6 +312,7 @@ before solving.
 ```bash
 python scripts/validation/recipe_composition.py     # recipes, roles, experience, run_program
 python scripts/validation/tool_composition.py       # tool schemas, visibility, prompts, act combinations
+python scripts/validation/move_protocol.py           # unified budgets, tolerances and unchanged motion outcomes
 python scripts/validation/body_motion.py            # body tools and receipts; set H1_NATIVE_ROOT for MuJoCo limit checks
 python scripts/validation/episode_stop.py           # terminal rounds, queued commands, receipt reconciliation
 python scripts/validation/tool_context.py           # model request window, retries and episode replay
