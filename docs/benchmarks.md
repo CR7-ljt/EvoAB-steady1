@@ -230,6 +230,16 @@ Run the geometry and pose-path regressions with
 an EvoAB checkout with the pinned RuboClaw OpenArm IK package on
 `PYTHONPATH`. The tests do not require Gazebo.
 
+### OpenArm real-hardware gaps (tracking)
+
+The current `openarm` integration (`openarm_gazebo`) only targets Gazebo simulation and single-arm 4 cm reach. Supporting physical OpenArm hardware requires:
+
+1. **Backend registration**: Add `HARDWARE = RobotBackend("openarm", "hardware", "openarm", __name__, True)` in `evoab/embody/openarm/__init__.py` and register it in `evoab/embody/__init__.py`, wired with `PreparedEpisodeSession`.
+2. **Persistent ROS 2 worker**: Replace `openarm2_minimal_gazebo` launch and per-step `subprocess.run` (`ros_step.py`) with a persistent ROS 2 worker (similar to `evoab/embody/r1_lite/ros2_worker.py`) connected to `enactic/openarm_ros2` (`use_fake_hardware:=false`) and `openarm_can`, replacing `sim_time_ns` checks with clock freshness checks.
+3. **Configurable camera & calibration**: Replace `scene_camera.sdf` and hardcoded `/evoab/scene/image_raw` with configurable real camera topics (plus optional wrist cameras, depth, and calibration).
+4. **Hardware safety & gripper mapping**: Add workspace bounds, per-step `max_step_m` / `max_step_rad` limits, bimanual support, `--probe` / `--enable-motion` modes, safe homing instead of unconditional startup `home`, and verified physical gripper mapping.
+5. **General task instructions**: Replace the hardcoded 4 cm lift goal/scoring with arbitrary `--instruction` and `finish_statuses`.
+
 ## Custom benchmarks
 
 Bring your own simulator as a Docker image, Harbor-style: EvoAB adds its
