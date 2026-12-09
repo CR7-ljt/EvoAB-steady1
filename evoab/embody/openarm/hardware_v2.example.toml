@@ -33,7 +33,6 @@ width = 672
 height = 376
 fps = 30
 enable_depth = true
-# extrinsic_arm_from_optical = [
 #   [1.0, 0.0, 0.0, 0.0],
 #   [0.0, 1.0, 0.0, 0.0],
 #   [0.0, 0.0, 1.0, 0.0],
