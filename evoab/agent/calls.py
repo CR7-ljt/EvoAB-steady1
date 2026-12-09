@@ -72,7 +72,7 @@ class ImageInbox:
         for image in images:
             data, mime = encode_model_image(image.data, image.mime_type)
             self.pending += build_image_content_blocks(data, mime, image.name or "image",
-                                                       f"(from {call}: {image.name or 'camera'})")
+                                                       image.caption or f"(from {call}: {image.name or 'camera'})")
         return f"{len(images)} image(s) from this call are attached in the next user message."
 
     async def drain(self):

@@ -8,7 +8,12 @@ from evoab.tools.presentation import round_physical, state_for_model
 from evoab.tools.scene.perception import locate, snapshot_images, snapshot_metadata
 from evoab.tools.toolkit import ToolOutput, ToolProvider, ToolSpec, bind_tools, schema
 
-PIXEL = {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 2, "maxItems": 2}
+PIXEL = schema({
+    "x_px": {"type": "integer", "minimum": 0,
+             "description": "Horizontal pixel coordinate: column increasing rightward from the left edge; less than width_px."},
+    "y_px": {"type": "integer", "minimum": 0,
+             "description": "Vertical pixel coordinate: row increasing downward from the top edge; less than height_px."},
+}, ("x_px", "y_px"))
 NAMES = ("view_env_state", "capture_scene", "locate", "get_robot_status")
 
 
@@ -52,19 +57,19 @@ def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibr
         properties.update(prompt={"type": "string"}, point=PIXEL,
                           min_score={"type": "number", "minimum": 0, "maximum": 1, "default": .2})
         descriptions.append(
-            "method=segment accepts exactly one text prompt or mask-refinement point=[row,col]. "
+            "method=segment accepts exactly one text prompt or mask-refinement point={x_px,y_px}. "
             "When found=true, inspect overlays, geometry_valid and geometry_quality; "
             "an unmatched result has found=false, reason and score, without geometry quality."
             if depth_cameras else
-            "method=segment requires camera and exactly one text prompt or refinement point=[row,col]. "
+            "method=segment requires camera and exactly one text prompt or refinement point={x_px,y_px}. "
             "Returns found, score, a 2D box and overlay; inspect identity in the overlay.")
         descriptions.append("A returned segment box uses [x_min,y_min,x_max,y_max] (xyxy): "
-                            "x is column, y is row. Input points remain [row,col].")
+                            "x is column, y is row.")
     if depth_cameras:
         methods.append("pixels")
         descriptions.insert(0,
-            "Locate a feature in a snapshot from the declared scene-capture tool. method=pixels accepts 1–4 interior points=[[row,col],...]. "
-            "Coordinates start at top-left. Inspect geometry.valid and geometry.valid_count; "
+            "Locate a feature in a snapshot from the declared scene-capture tool. method=pixels accepts 1–4 interior surface samples as points=[{x_px,y_px},...]. "
+            "Inspect geometry.valid and geometry.valid_count; "
             "geometry.points_xyz corresponds to geometry.input_pixels for valid entries only.")
         if not segmentation_enabled:
             descriptions.append("Segmentation is unavailable in this session.")
@@ -76,7 +81,7 @@ def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibr
             "items": schema({"camera": {"type": "string", "enum": calibrated_cameras},
                              "pixel": PIXEL}, ("camera", "pixel"))}
         descriptions.append("method=triangulate requires observations from 2-3 distinct cameras in this snapshot, "
-                            "each {camera,pixel:[row,col]} identifying the SAME physical point. "
+                            "each {camera,pixel:{x_px,y_px}} identifying the SAME physical point. "
                             "Omit camera, points, prompt and point. Uses RGB pinhole calibration to return geometry.valid, "
                             "reasons, ray_angle_deg and reprojection_errors_px; point_xyz exists only when valid. "
                             "No automatic correspondence matching: low reprojection error does not prove identity. "
@@ -97,6 +102,13 @@ def tool_specs(cameras, *, segmentation_enabled=True, depth_cameras=None, calibr
             "Use snapshot_id for 2D segmentation when exposed; capture does not recover calibration."))
             for spec in specs]
     if methods:
+        descriptions.append(
+            "Every input and returned sample pixel uses named integer fields {x_px,y_px}. "
+            "The top-left pixel is (0,0); x increases rightward and y downward. "
+            "Use the supplied image's pixel grid, never normalized 0–1 or 0–1000 coordinates. "
+            "Image dimensions are image_size={width_px,height_px}. "
+            "Overlay captions identify target, camera and snapshot."
+        )
         properties["target"] = {
             "type": "string",
             "minLength": 1,
