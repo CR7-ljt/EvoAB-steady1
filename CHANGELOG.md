@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Make `locate` pixel coordinates explicit: replace every `[row, col]` input
+  with `{"x_px": col, "y_px": row}` in `points`, segment `point`, and
+  triangulation `observations[].pixel` (including batched `correspondences`).
+  Both fields are required integers in the supplied image grid, with origin
+  at the top-left pixel; positional pairs and out-of-bounds values are rejected.
+  Returned sample pixels use the same objects. Model-facing `image_size` in
+  scene metadata and locate geometry is now `{"width_px": W, "height_px": H}`;
+  migrate consumers of the previous `[H, W]` list. Native snapshot manifests
+  and geometry-array indexing retain their existing row/column convention.
+  Locate overlay captions identify target, camera and snapshot without changing
+  the image grid. `coordinate_order` is removed for named pixels; segment
+  boxes still use `xyxy`. No coordinate-order guessing or aliases are provided.
+
 - Simplify the arm `move` and `check_move_feasibility` protocols. Rename `steps`
   to `max_steps` for gripper-only commands and holds; pose goals keep the same
   field. All three accept 1-40 control steps, with unchanged defaults of 24 for

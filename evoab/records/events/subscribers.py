@@ -214,6 +214,7 @@ def event_to_record(event: Event) -> dict[str, Any]:
                 "name": image.name,
                 "mime_type": image.mime_type,
                 "size_bytes": len(image.data),
+                **({"caption": image.caption} if image.caption is not None else {}),
             }
             for image in event.images
         ]

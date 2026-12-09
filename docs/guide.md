@@ -534,6 +534,29 @@ Episodes advertising `published_observations` also provide snapshot and visual i
 The run's `tools.json` lists the entry role's registered episode tools. Optional services
 supply additional operations: `--sam3-url` provides segmentation for `locate`, and an
 actor URL and checkpoint provide `actor_act` on integrations with a policy binding.
+**Pixel localization.** Pass `locate` the immutable `snapshot_id` and camera
+from the image you inspected. Every selected pixel is a named object:
+`{"x_px": 275, "y_px": 230}` means column 275 and row 230. The origin is the
+top-left pixel `(0, 0)`; x increases rightward and y downward. Use integer pixels
+in the supplied image, never normalized 0–1 or 0–1000 coordinates. Returned
+`image_size` gives `width_px` and `height_px`; coordinates must be strictly below
+those bounds. For example:
+
+```python
+robot.locate(method="pixels", snapshot_id=snapshot_id, camera="head",
+             target="middle block", points=[{"x_px": 275, "y_px": 230}])
+```
+
+`pixels` accepts 1–4 surface samples per target. Segment `point` and each
+triangulation `observations[].pixel` use the same named format. Returned
+`input_pixels` includes every sample; `geometry.valid` indicates which had valid
+depth, and `geometry.pixels` pairs with `geometry.points_xyz` for valid samples
+only. Overlay captions identify the target, camera and snapshot. Inspect the
+markers: valid depth does not establish object identity or an object's center.
+The implementation indexes depth as `depth[y_px, x_px]` without guessing or
+swapping coordinates. The native snapshot JSON retains its array-oriented
+`image_size=[height, width]`; model-facing results use the named dimensions above.
+
 Use dotted paths with `--set` to override a recipe value for one run.
 
 ```bash

@@ -255,7 +255,8 @@ class ToolContextTests(unittest.TestCase):
             "content": json.dumps({
                 "call_ok": True, "method": "triangulate",
                 "target": "baseball", "snapshot_id": "snap-0", "state_version": 0,
-                "observations": [{"camera": "head", "pixel": [10, 20]}, {"camera": "right_wrist", "pixel": [30, 40]}],
+                "observations": [{"camera": "head", "pixel": {"x_px": 20, "y_px": 10}},
+                                 {"camera": "right_wrist", "pixel": {"x_px": 40, "y_px": 30}}],
                 "geometry": {"valid": True, "point_xyz": [0.15, 0.02, 0.80]},
             }),
         }
@@ -362,7 +363,7 @@ class ToolContextTests(unittest.TestCase):
         raw_v5 = {
             "call_ok": True, "state_version": 5, "image_state_version": 5, "captured_at": 10.0,
             "observation_path": "/tmp/obs5.json",
-            "camera_calibration": {"front": {"image_size": [64, 64], "image_path": "/tmp/f5.png"}},
+            "camera_calibration": {"front": {"image_size": {"width_px": 64, "height_px": 64}, "image_path": "/tmp/f5.png"}},
             "state": {
                 "arms": {"right": {
                     "control_pose": {"position": [0.35, -0.05, 0.85], "quaternion": [1.0, 0.0, 0.0, 0.0]},
@@ -375,7 +376,7 @@ class ToolContextTests(unittest.TestCase):
         raw_v0 = {
             "call_ok": True, "state_version": 0, "image_state_version": 0, "captured_at": 1.0,
             "observation_path": "/tmp/obs0.json",
-            "camera_calibration": {"front": {"image_size": [64, 64], "image_path": "/tmp/f0.png"}},
+            "camera_calibration": {"front": {"image_size": {"width_px": 64, "height_px": 64}, "image_path": "/tmp/f0.png"}},
             "state": {
                 "arms": {"right": {
                     "control_pose": {"position": [0.0, 0.0, 0.0], "quaternion": [1.0, 0.0, 0.0, 0.0]},
@@ -501,13 +502,14 @@ class ToolContextTests(unittest.TestCase):
         # Even with segmentation enabled, pixels and triangulate require target.
         with self.assertRaises(RequestRejected):
             run_locate(episode, perception=fake_perception, method="pixels", snapshot_id="snap-e2e",
-                       camera="head", points=[[2, 2]])
+                       camera="head", points=[{"x_px": 2, "y_px": 2}])
         with self.assertRaises(RequestRejected):
             run_locate(episode, perception=fake_perception, method="triangulate", snapshot_id="snap-e2e",
-                       observations=[{"camera": "head", "pixel": [2, 2]}, {"camera": "wrist", "pixel": [2, 2]}])
+                       observations=[{"camera": "head", "pixel": {"x_px": 2, "y_px": 2}},
+                                     {"camera": "wrist", "pixel": {"x_px": 2, "y_px": 2}}])
         out = run_locate(
             episode, perception=fake_perception, method="pixels", snapshot_id="snap-e2e",
-            camera="head", target="mint green scissors", points=[[2, 2]],
+            camera="head", target="mint green scissors", points=[{"x_px": 2, "y_px": 2}],
         )
         self.assertEqual(out.extra["target"], "mint green scissors")
         tool_msg = {"role": "tool", "tool_call_id": "e2e", "name": "locate", "content": out.model_json()}
@@ -528,7 +530,7 @@ class ToolContextTests(unittest.TestCase):
         replies = iter((
             tool_response(("cap0", ("capture_scene", {}))),
             tool_response(("loc_a", ("locate", {"method": "pixels", "snapshot_id": "0", "camera": "front",
-                                                "target": "object a", "points": [[2, 2]]}))),
+                                                "target": "object a", "points": [{"x_px": 2, "y_px": 2}]}))),
             tool_response(("mv1", MOVE)),
             tool_response(("mv2", MOVE)),
             tool_response(("bad1", ("move", {"max_steps": "invalid"}))),

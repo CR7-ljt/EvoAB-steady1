@@ -16,6 +16,7 @@ from evoab.tools.scene.geometry import (
     project_mask,
     project_pixels,
 )
+from evoab.tools.scene.pixels import geometry_for_model, image_size, row_col
 from evoab.tools.toolkit import ImageAttachment, ToolOutput
 from evoab.tools.scene.triangulation import triangulate
 
@@ -45,7 +46,7 @@ def snapshot_metadata(manifest, cameras, *, mirror):
         "observation_path": str(mirror.local_path(manifest["manifest"])),
         "captured_at": manifest["captured_at"],
         "camera_calibration": {name: {
-            "image_size": manifest["cameras"][name]["image_size"],
+            "image_size": image_size(manifest["cameras"][name]["image_size"]),
             "intrinsic_K": manifest["cameras"][name].get("intrinsic_K"),
             "T_world_from_optical": manifest["cameras"][name].get("T_world_from_optical"),
             "image_path": str(mirror.local_path(manifest["cameras"][name]["rgb"])),
@@ -100,7 +101,8 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, target=None
         if correspondences is not None:
             if observations is not None or not isinstance(correspondences, list) or not 1 <= len(correspondences) <= 64:
                 raise RequestRejected("Provide 1-64 correspondences without observations")
-            results = [_triangulate(episode, snapshot_id, item, cameras) for item in correspondences]
+            results = [_triangulate(episode, snapshot_id, item, cameras, target=resolved_target)
+                       for item in correspondences]
             state_version = results[0].extra.get("state_version") if results else None
             payload = {"snapshot_id": snapshot_id, "method": method,
                        **({"state_version": state_version} if state_version is not None else {}),
@@ -137,19 +139,21 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, target=None
     frame, image_data = _frame_and_image(episode.env, manifest, camera, mirror=mirror, load_depth=depth_enabled)
     overlay = Image.fromarray(frame.rgb)
     common = {"snapshot_id": snapshot_id, "state_version": manifest["state_version"],
-              "camera": camera, "method": method, "coordinate_order": "row_col",
+              "camera": camera, "method": method, "image_size": image_size(frame.rgb.shape[:2]),
               **({"target": resolved_target} if resolved_target is not None else {})}
     if method == "pixels":
-        geometry = project_pixels(frame, points)
+        if not isinstance(points, list) or not 1 <= len(points) <= 4:
+            raise RequestRejected("pixels requires 1-4 named pixel objects in points")
+        pixels = [row_col(point, frame.rgb.shape[:2]) for point in points]
+        geometry = geometry_for_model(project_pixels(frame, pixels))
         draw = ImageDraw.Draw(overlay)
-        for index, (row, col) in enumerate(points, 1):
+        for index, (row, col) in enumerate(pixels, 1):
             draw.ellipse((col - 4, row - 4, col + 4, row + 4), outline="red", width=2)
             draw.text((col + 5, row), str(index), fill="red", stroke_width=1, stroke_fill="white")
         payload = {**common, "geometry": geometry, "input_pixels": points,
-                   "image_size": [overlay.height, overlay.width],
-                   "message": "Numbered markers follow input [row,col] order. Depth validity does not verify object identity."}
+                   "message": "Numbered markers follow the input list: x_px is horizontal, y_px is vertical. Depth validity does not verify object identity."}
     else:
-        query = TextQuery(text=prompt) if point is None else PointQuery(point=point)
+        query = TextQuery(text=prompt) if point is None else PointQuery(point=row_col(point, frame.rgb.shape[:2]))
         result = perception.segment(image_data, query=query, min_score=min_score)
         if result.status != "matched":
             return ToolOutput(extra={**common, "found": False, "reason": result.reason, "score": round_physical(result.score)})
@@ -165,13 +169,20 @@ def locate(episode, *, perception, method, snapshot_id, camera=None, target=None
         if depth_enabled:
             geometry = project_mask(frame, mask)
             quality = mask_geometry_quality(geometry, workspace_bounds=episode.description.environment.metadata.get("workspace_bounds"))
-            payload.update(geometry=geometry, geometry_valid=quality["valid"], geometry_quality=quality)
+            payload.update(geometry=geometry_for_model(geometry), geometry_valid=quality["valid"], geometry_quality=quality)
     buffer = BytesIO()
     overlay.save(buffer, format="PNG")
     data = buffer.getvalue()
     ref = episode.artifacts.put_bytes(data, "image/png")
-    payload.update({"overlay": {"artifact_id": ref["artifact_id"]}, "image_cameras": ["locate_overlay"]})
-    return ToolOutput(extra=round_physical(payload), images=[ImageAttachment(data, name="locate_overlay")])
+    caption = _overlay_caption(resolved_target, camera, snapshot_id, frame)
+    payload.update({"overlay": {"artifact_id": ref["artifact_id"], "caption": caption}, "image_cameras": ["locate_overlay"]})
+    return ToolOutput(extra=round_physical(payload), images=[ImageAttachment(data, name="locate_overlay", caption=caption)])
+
+
+def _overlay_caption(target, camera, snapshot_id, frame):
+    height, width = frame.rgb.shape[:2]
+    return (f"locate overlay: target={target!r}, camera={camera!r}, snapshot_id={snapshot_id!r}; "
+            f"width_px={width}, height_px={height}. Coordinates use the unchanged source image grid.")
 
 
 def _triangulate(episode, snapshot_id, observations, cameras, *, target=None):
@@ -185,7 +196,7 @@ def _triangulate(episode, snapshot_id, observations, cameras, *, target=None):
     manifest = episode.env.snapshot(snapshot_id)
     frames = [_frame_and_image(episode.env, manifest, name, mirror=episode.artifact_mirror, load_depth=False)[0]
               for name in names]
-    pixels = [item["pixel"] for item in observations]
+    pixels = [row_col(item["pixel"], frame.rgb.shape[:2]) for item, frame in zip(observations, frames)]
     geometry = triangulate(frames, pixels)
     images, overlays = [], {}
     for name, frame, (row, col) in zip(names, frames, pixels):
@@ -195,12 +206,14 @@ def _triangulate(episode, snapshot_id, observations, cameras, *, target=None):
         buffer = BytesIO()
         overlay.save(buffer, format="PNG")
         data = buffer.getvalue()
-        overlays[name] = {"artifact_id": episode.artifacts.put_bytes(data, "image/png")["artifact_id"]}
-        images.append(ImageAttachment(data, name=f"triangulate_{name}"))
+        caption = _overlay_caption(target, name, snapshot_id, frame)
+        overlays[name] = {"artifact_id": episode.artifacts.put_bytes(data, "image/png")["artifact_id"],
+                          "caption": caption, "image_size": image_size(frame.rgb.shape[:2])}
+        images.append(ImageAttachment(data, name=f"triangulate_{name}", caption=caption))
     return ToolOutput(extra=round_physical({
         "method": "triangulate", "snapshot_id": snapshot_id, "state_version": manifest["state_version"],
         **({"target": target} if target is not None else {}),
-        "coordinate_order": "row_col", "observations": observations, "geometry": geometry,
+        "observations": observations, "geometry": geometry,
         "overlays": overlays, "image_cameras": [image.name for image in images],
         "message": "Inspect both markers: geometric consistency does not verify that they depict the same physical point.",
     }), images=images)

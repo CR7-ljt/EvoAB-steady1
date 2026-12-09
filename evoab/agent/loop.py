@@ -117,7 +117,7 @@ class NativeAgent:
         for image in prompt.images:
             from nanobot.utils.helpers import build_image_content_blocks
             data, mime = encode_model_image(image.data, image.mime_type)
-            user += build_image_content_blocks(data, mime, image.name or "image", image.name or "image")
+            user += build_image_content_blocks(data, mime, image.name or "image", image.caption or image.name or "image")
         messages = ([{"role": "system", "content": prompt.system}] if prompt.system else []) + [{"role": "user", "content": user}]
         runner = AgentRunner()
         runner.context_governor = ToolTurnContext(
