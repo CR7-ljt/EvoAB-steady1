@@ -1,56 +1,34 @@
-"""Translate the Galaxea SDK's measured state and pose control to environment primitives."""
+"""Galaxea R1 Lite System 0 drivers plugged into the uniform embodiment runtime."""
 
 from __future__ import annotations
 
 import base64
-import math
-from collections.abc import Callable
 from typing import Literal, Protocol
 
-import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from evoab.embody.runtime import (
+    ArmSample,
+    ArmTopology,
+    DispatchRefused,
+    DriverReceipt,
+    DriverStepCommand,
+    RobotEpisodeAdapter,
+    RobotSample,
+    RobotTopology,
+    Workspace,
+)
 from evoab.envs.protocol.contracts import (
-    ActionCommand,
-    ArmCommand,
-    ArmState,
-    EnvironmentState,
+    ArmControlCapabilities,
+    CameraDescription,
     FiniteFloat,
-    HoldTarget,
-    JointCommand,
-    NativeCommand,
     Pose,
-    PoseCommand,
-    PosePathCheckRequest,
     PosePathFailure,
-    RequestRejected,
-    StateMeasurement,
-    StepReceipt,
-    Vector3,
 )
-from evoab.envs.protocol.snapshots import CameraFrame, CapturedObservation, sniff_image_media_type
+from evoab.envs.protocol.snapshots import CameraFrame, image_recording_stride, sniff_image_media_type
 
-from .interface import (
-    ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, rejected_ik_step, robot_description, select_cameras,
-    validate_path_start, validate_pose_commands, within_pose_step,
-)
-from .kinematics import KinematicsConfig, load_hardware_kinematics
-
-
-class Workspace(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    lower_m: Vector3
-    upper_m: Vector3
-
-    @model_validator(mode="after")
-    def check_bounds(self):
-        if any(lower >= upper for lower, upper in zip(self.lower_m, self.upper_m)):
-            raise ValueError("Each lower bound must be below the corresponding upper bound")
-        return self
-
-    def contains(self, position: Vector3) -> bool:
-        return all(lo <= value <= hi for lo, value, hi in zip(self.lower_m, position, self.upper_m))
+from .interface import ARMS, CONTROL_PERIOD_S, MAX_STEP_M, MAX_STEP_RAD, RGB_CAMERAS, arm_joints
+from .kinematics import KinematicsConfig, PosePathIK, load_hardware_kinematics
 
 
 class HardwareConfig(BaseModel):
@@ -113,244 +91,238 @@ class Transport(Protocol):
     def close(self) -> None: ...
 
 
-class DispatchRefused(RuntimeError):
-    """The worker confirmed that it published none of the command."""
+def _decode_frames(images: dict[str, str], names: list[str]) -> dict[str, CameraFrame]:
+    if set(images) != set(names):
+        raise ValueError("SDK feedback did not include the requested camera set")
+    frames = {}
+    for name in names:
+        raw = base64.b64decode(images[name], validate=True)
+        frames[name] = CameraFrame(encoded_rgb=raw, media_type=sniff_image_media_type(raw))
+    return frames
 
 
-class R1LiteHardware:
-    check_pose_path: Callable[[PosePathCheckRequest], PosePathFailure | None]
-    capture_cameras: Callable[[list[str] | None], tuple[float, dict[str, CameraFrame]]]
+class R1LiteMotionDriver:
+    """System 0 MotionDriver backed by the isolated Galaxea ROS 2 worker process."""
 
-    def __init__(self, transport: Transport, config: HardwareConfig, *, episode_id: str, task: str,
-                 instruction: str, camera_transport: Transport | None = None):
+    def __init__(self, transport: Transport, config: HardwareConfig) -> None:
         self.transport = transport
-        self.camera_transport = camera_transport
         self.config = config
-        self.episode_id, self.task, self.instruction = episode_id, task, instruction
-        self.steps = 0
-        self.state_version = 0
-        self.fault: str | None = None
-        self.outcome: dict | None = None
-        self.feedback = self._read()
-        self.gripper_targets = {side: arm.gripper_mm / 100 for side, arm in self.feedback.arms.items()}
-        self._sent_grippers: set[str] = set()
-        self.description = robot_description(
-            frame=config.frame_id, period_s=config.control_period_s, max_steps=config.max_episode_steps,
-            max_step_m=config.max_step_m, max_step_rad=config.max_step_rad, physical_hardware=True,
-            cameras=config.camera_topics,
+
+    def describe(self) -> RobotTopology:
+        radius = max(0.1, self.config.max_step_m / self.config.max_step_rad)
+        freq = 1.0 / self.config.control_period_s
+        return RobotTopology(
+            arms=[
+                ArmTopology(
+                    name=side,
+                    control_frame=self.config.frame_id,
+                    grasp_site_description="Galaxea SDK end-effector pose origin.",
+                    rotation_radius_m=radius,
+                    joint_names=arm_joints(side),
+                    control=ArmControlCapabilities(commands=["pose"]),
+                    pose_native=True,
+                )
+                for side in ARMS
+            ],
+            cameras=[
+                CameraDescription(
+                    name=name,
+                    role="scene" if name == "scene" else "wrist",
+                    has_depth=False,
+                    has_calibration=False,
+                )
+                for name in RGB_CAMERAS
+                if name in self.config.camera_topics
+            ],
+            control_frequency_hz=freq,
+            max_episode_steps=self.config.max_episode_steps,
+            physical_hardware=True,
+            motion_execution="stepwise",
+            max_step_m=self.config.max_step_m,
+            max_step_rad=self.config.max_step_rad,
+            motion_parameters={
+                "max_step_m": self.config.max_step_m,
+                "position_tolerance_m": 0.03,
+                "orientation_tolerance_rad": 0.1,
+            },
+            metadata={
+                "image_recording_stride": image_recording_stride(freq),
+                "normalized_opening_tolerance": 0.05,
+                "finish_statuses": ["success", "failure", "give_up"],
+                "robot_prompt": (
+                    f"Arms use {self.config.frame_id} coordinates in metres and fixed-axis XYZ radians. "
+                    f"Each step moves at most {self.config.max_step_m:g} m and {self.config.max_step_rad:g} rad; "
+                    "inspect actual_pose and stop_reason before continuing."
+                ),
+            },
         )
-        if camera_transport is not None:
-            self.capture_cameras = self._capture_cameras
-        if config.kinematics is not None:
-            model = config.kinematics
-            self._ik = load_hardware_kinematics(
-                model.urdf, model.base_link, model.tip_links,
-                {arm.name: arm.joint_names for arm in self.description.arms}, model.guards,
-                capsule_self_collision=model.capsule_self_collision,
-            )
-            self._kinematics_seed(self.feedback)
-            self.check_pose_path = self._check_pose_path
 
-    @property
-    def ended(self) -> bool:
-        return self.fault is not None or self.outcome is not None or self.steps >= self.config.max_episode_steps
-
-    def episode_identity(self):
-        return self.instruction, {"task_id": self.task, "sdk_version": self.config.sdk_version}
-
-    def _decode(self, data: dict) -> Feedback:
+    def _decode_sample(self, data: dict) -> RobotSample:
         feedback = Feedback.model_validate(data)
-        frame = self.config.feedback_frame_id
-        if frame is None:
-            frame = self.config.frame_id
+        frame = self.config.frame_id if self.config.feedback_frame_id is None else self.config.feedback_frame_id
         if set(feedback.arms) != set(ARMS) or any(arm.frame_id != frame for arm in feedback.arms.values()):
             raise ValueError("SDK feedback is missing an arm or uses an unexpected frame")
-        return feedback
-
-    def _read(self, *, cameras: list[str] | None = None, fresh: bool = False) -> Feedback:
-        return self._decode(self.transport.request("read", cameras=cameras or [], fresh=fresh))
-
-    def _state(self, feedback: Feedback | None = None) -> EnvironmentState:
-        return EnvironmentState(
+        return RobotSample(
             arms={
-                side: ArmState(
-                    control_pose=arm.pose,
-                    joints=arm.joints,
-                    gripper=arm.gripper_mm / 100,
-                    gripper_command=self.gripper_targets[side],
-                    metadata={"gripper_opening_measured": True},
+                side: ArmSample(
+                    joints=list(arm.joints),
+                    pose=arm.pose,
+                    gripper=arm.gripper_mm / 100.0,
+                    gripper_measured=True,
                 )
-                for side, arm in (feedback or self.feedback).arms.items()
+                for side, arm in feedback.arms.items()
             },
-            state_version=self.state_version,
-            native_steps=self.steps,
-            ended=self.ended,
-            metadata={"motion_fault": self.fault, "feedback_stale": feedback is None} if self.fault else {},
+            measured_at=feedback.captured_at,
         )
 
-    def read_state(self) -> EnvironmentState:
-        # The service reads the measurement paired with a receipt. Capture and
-        # command preflight explicitly acquire fresh feedback.
-        return self._state()
+    def read_state(self, *, fresh: bool = False) -> RobotSample:
+        return self._decode_sample(self.transport.request("read", cameras=[], fresh=fresh))
 
-    def measure_state(self) -> StateMeasurement:
-        feedback = self._read()
-        return StateMeasurement(state=self._state(feedback), measured_at=feedback.captured_at)
-
-    def _kinematics_seed(self, feedback: Feedback) -> np.ndarray:
-        seed = self._ik.seed_from_joints({side: arm.joints for side, arm in feedback.arms.items()})
-        for side, pose in self._ik.poses(seed).items():
-            measured = feedback.arms[side].pose
-            if not within_pose_step(pose, measured, 0.005, 0.05):
-                raise RequestRejected(f"The {side} URDF tip does not match live SDK pose feedback")
-        return seed
-
-    def _check_pose_path(self, request: PosePathCheckRequest) -> PosePathFailure | None:
-        try:
-            feedback = self._read(fresh=True)
-        except (RuntimeError, ValueError, OSError) as error:
-            raise RequestRejected(f"Fresh robot state is unavailable: {error}") from error
-        validate_path_start(request.start.state, self._state(feedback))
-        start_poses = {side: arm.pose for side, arm in feedback.arms.items()}
-        return self._ik.check_path(request.waypoints, self._kinematics_seed(feedback), start_poses)
-
-    def validate_commands(self, commands: list[ActionCommand], mode: str) -> None:
-        for command in validate_pose_commands(commands, mode):
-            for side, target in command.arms.items():
-                if not isinstance(target, ArmCommand):
-                    continue
-                workspace = self.config.workspace.get(side)
-                if workspace is not None and not workspace.contains(target.pose.position):
-                    raise RequestRejected(f"{side} target is outside its configured workspace")
-
-    def step_pose(self, command: PoseCommand) -> StepReceipt:
-        if self.ended:
-            raise RequestRejected("This hardware episode no longer accepts motion")
-        self.validate_commands([command], "pose")
-        try:
-            self.feedback = self._read(fresh=self.config.kinematics is not None)
-        except (RuntimeError, ValueError, OSError) as error:
-            raise RequestRejected(f"Fresh robot state is unavailable: {error}") from error
-        payload, held_poses = {}, {}
-        waypoint: dict[str, Pose] = {}
+    def execute_step(self, command: DriverStepCommand) -> DriverReceipt:
+        payload = {}
         for side, target in command.arms.items():
-            measured = self.feedback.arms[side].pose
-            if isinstance(target, HoldTarget):
-                pose = measured
-                held_poses[side] = pose.model_dump(mode="json")
-                gripper = self.gripper_targets[side] if target.gripper is None else target.gripper
-                first_gripper_request = target.gripper is not None and side not in self._sent_grippers
-            else:
-                pose, gripper = target.pose, target.gripper
-                first_gripper_request = False
-            workspace = self.config.workspace.get(side)
-            if workspace is not None and not workspace.contains(measured.position):
-                raise RequestRejected(f"{side} measured pose is outside its configured workspace")
-            if not within_pose_step(measured, pose, self.config.max_step_m, self.config.max_step_rad):
-                raise RequestRejected(f"{side} measured or requested pose exceeds the control limits")
-            waypoint[side] = pose
+            if target.pose is None:
+                raise DispatchRefused(f"R1 Lite {side} target requires a Cartesian pose")
             payload[side] = {
-                "pose": pose.model_dump(mode="json"),
-                "gripper": gripper,
-                "send_gripper": first_gripper_request or not math.isclose(
-                    gripper, self.gripper_targets[side], abs_tol=1e-9),
+                "pose": target.pose.model_dump(mode="json"),
+                "gripper": target.gripper,
+                "send_gripper": target.send_gripper,
             }
-
-        if self.config.kinematics is not None:
-            seed = self._kinematics_seed(self.feedback)
-            measured_poses = {side: arm.pose for side, arm in self.feedback.arms.items()}
-            failure = self._ik.check_path([waypoint], seed, measured_poses, check_self_collision=False)
-            if failure is not None:
-                return rejected_ik_step(failure, self._state())
-
-        try:
-            feedback = self._decode(self.transport.request("step", targets=payload, frame_id=self.config.frame_id))
-        except DispatchRefused as error:
-            raise RequestRejected(str(error)) from error
-        except (RuntimeError, ValueError, OSError) as error:
-            self.fault = str(error)
-            self.state_version += 1
-            return StepReceipt(
-                accepted=False,
-                state=self._state(),
-                diagnostics={"reason": "sdk_execution_unconfirmed", "message": self.fault},
-                execution_outcome="unknown",
-                requires_operator_recovery=True,
-            )
-        self.feedback = feedback
-        self.gripper_targets = {side: target["gripper"] for side, target in payload.items()}
-        self._sent_grippers.update(side for side, target in payload.items() if target["send_gripper"])
-        self.steps += 1
-        self.state_version += 1
-        diagnostics = {"sdk_feedback": "post_dispatch"}
-        if held_poses:
-            diagnostics["held_poses_at_dispatch"] = held_poses
-        return StepReceipt(accepted=True, state=self._state(), diagnostics=diagnostics)
-
-    step_pose_with_hold = step_pose
-
-    def step_joints(self, command: JointCommand) -> StepReceipt:
-        raise RequestRejected("Joint targets are unavailable in SDK pose control mode")
-
-    def step_native(self, command: NativeCommand) -> StepReceipt:
-        raise RequestRejected("Raw native commands are unavailable")
-
-    def preview_joints(self, commands: list[JointCommand]) -> dict:
-        raise RequestRejected("Joint previews are unavailable")
-
-    @staticmethod
-    def _decode_frames(images: dict[str, str], names: list[str]) -> dict[str, CameraFrame]:
-        if set(images) != set(names):
-            raise ValueError("SDK feedback did not include the requested camera set")
-        frames = {}
-        for name in names:
-            raw = base64.b64decode(images[name], validate=True)
-            frames[name] = CameraFrame(encoded_rgb=raw, media_type=sniff_image_media_type(raw))
-        return frames
-
-    def _capture_cameras(self, cameras: list[str] | None = None) -> tuple[float, dict[str, CameraFrame]]:
-        assert self.camera_transport is not None
-        names = select_cameras(self.description, cameras)
-        if self.fault is not None:
-            raise RequestRejected("A fresh snapshot requires recovery of the robot feedback path")
-        try:
-            payload = CameraFeedback.model_validate(self.camera_transport.request("read_cameras", cameras=names))
-            frames = self._decode_frames(payload.images, names)
-        except (RuntimeError, ValueError, OSError) as error:
-            raise RequestRejected(f"Fresh robot scene is unavailable: {error}") from error
-        return payload.captured_at, frames
-
-    def capture(self, cameras=None, *, high_resolution=False) -> CapturedObservation:
-        names = select_cameras(self.description, cameras)
-        if self.fault is not None:
-            raise RequestRejected("A fresh snapshot requires recovery of the robot feedback path")
-        try:
-            if self.camera_transport is not None:
-                feedback = self._read()
-                captured_at, frames = self._capture_cameras(names)
-            else:
-                feedback = self._read(cameras=names)
-                captured_at = feedback.captured_at
-                frames = self._decode_frames(feedback.images, names)
-        except (RuntimeError, ValueError, OSError) as error:
-            raise RequestRejected(f"Fresh robot scene is unavailable: {error}") from error
-        self.feedback = feedback
-        return CapturedObservation(
-            self.episode_id, self.state_version, captured_at,
-            self._state().model_dump(mode="json"), frames,
-            truncated=self.steps >= self.config.max_episode_steps,
+        raw = self.transport.request("step", targets=payload, frame_id=command.frame_id)
+        sample = self._decode_sample(raw)
+        return DriverReceipt(
+            dispatched=True,
+            accepted=True,
+            sample=sample,
+            stop_confirmed=None,
+            diagnostics={"sdk_feedback": "post_dispatch"},
         )
 
-    def finish(self, reason: str, status: str | None = None) -> dict:
-        if self.outcome is None:
-            self.outcome = {"task_success": None, "native_steps": self.steps, "reason": reason}
-            if self.fault is not None:
-                self.outcome.update(motion_fault=self.fault, requires_operator_recovery=True)
-        return dict(self.outcome)
+    def hold_or_stop(self) -> bool:
+        return True
 
     def close(self) -> None:
-        try:
-            if self.camera_transport is not None:
-                self.camera_transport.close()
-        finally:
+        self.transport.close()
+
+
+class R1LiteCameraDriver:
+    """Decoupled CameraDriver backed by a dedicated or shared R1 Lite ROS 2 transport."""
+
+    def __init__(self, transport: Transport, config: HardwareConfig, *, dedicated: bool) -> None:
+        self.transport = transport
+        self.config = config
+        self._dedicated = dedicated
+
+    def describe(self) -> list[CameraDescription]:
+        return [
+            CameraDescription(
+                name=name,
+                role="scene" if name == "scene" else "wrist",
+                has_depth=False,
+                has_calibration=False,
+            )
+            for name in RGB_CAMERAS
+            if name in self.config.camera_topics
+        ]
+
+    def capture(self, cameras: list[str] | None = None) -> tuple[float, dict[str, CameraFrame]]:
+        names = [c.name for c in self.describe()] if cameras is None else cameras
+        if self._dedicated:
+            payload = CameraFeedback.model_validate(self.transport.request("read_cameras", cameras=names))
+            return payload.captured_at, _decode_frames(payload.images, names)
+        payload = Feedback.model_validate(self.transport.request("read", cameras=names, fresh=False))
+        return payload.captured_at, _decode_frames(payload.images, names)
+
+    def close(self) -> None:
+        if self._dedicated:
             self.transport.close()
+
+
+class R1LiteKinematicsModel:
+    """Adapts PosePathIK to the shared KinematicsModel protocol."""
+
+    def __init__(self, ik: PosePathIK) -> None:
+        self._ik = ik
+
+    def fk(self, joints: dict[str, list[float]]) -> dict[str, Pose]:
+        seed = self._ik.seed_from_joints(joints)
+        return self._ik.poses(seed)
+
+    def check_joint_pose_path(
+        self, joints: dict[str, list[float]], waypoints: list[dict[str, Pose]],
+    ) -> PosePathFailure | None:
+        seed = self._ik.seed_from_joints(joints)
+        start_poses = self._ik.poses(seed)
+        return self._ik.check_path(waypoints, seed, start_poses, check_self_collision=True)
+
+    def check_step(
+        self, joints: dict[str, list[float]], targets: dict[str, Pose], start_poses: dict[str, Pose],
+    ) -> PosePathFailure | None:
+        seed = self._ik.seed_from_joints(joints)
+        return self._ik.check_path([targets], seed, start_poses, check_self_collision=False)
+
+
+class R1LiteHardware(RobotEpisodeAdapter):
+    """Physical R1 Lite episode adapter built on the shared RobotEpisodeAdapter."""
+
+    def __init__(
+        self,
+        transport: Transport,
+        config: HardwareConfig,
+        *,
+        episode_id: str,
+        task: str,
+        instruction: str,
+        camera_transport: Transport | None = None,
+        allow_motion: bool = True,
+    ) -> None:
+        self.config = config
+        driver = R1LiteMotionDriver(transport, config)
+        cameras = (
+            R1LiteCameraDriver(camera_transport, config, dedicated=True)
+            if camera_transport is not None
+            else R1LiteCameraDriver(transport, config, dedicated=False)
+        )
+        kinematics = None
+        if config.kinematics is not None:
+            model = config.kinematics
+            ik = load_hardware_kinematics(
+                model.urdf,
+                model.base_link,
+                model.tip_links,
+                {side: arm_joints(side) for side in ARMS},
+                model.guards,
+                capsule_self_collision=model.capsule_self_collision,
+            )
+            kinematics = R1LiteKinematicsModel(ik)
+        super().__init__(
+            driver,
+            episode_id=episode_id,
+            task=task,
+            instruction=instruction,
+            kinematics=kinematics,
+            cameras=cameras,
+            workspace=config.workspace,
+            feedback_max_age_s=None,
+            identity_metadata={"sdk_version": config.sdk_version},
+            allow_motion=allow_motion,
+            verify_fk_on_init=True,
+        )
+        if camera_transport is None:
+            # Shared transport shares the owner thread with motion calls.
+            self.__dict__.pop("capture_cameras", None)
+
+
+__all__ = [
+    "CameraFeedback",
+    "DispatchRefused",
+    "Feedback",
+    "HardwareConfig",
+    "R1LiteCameraDriver",
+    "R1LiteHardware",
+    "R1LiteKinematicsModel",
+    "R1LiteMotionDriver",
+    "RobotState",
+    "Transport",
+    "Workspace",
+]

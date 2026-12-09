@@ -68,7 +68,7 @@ evoab/
 │   ├── protocol/    the environment HTTP protocol (snapshots, receipts)
 │   ├── observation/ observation pipeline and ToolPackage proxy
 │   └── docker/      benchmark images (pull) and containers (start)
-├── embody/      robot targets, their simulation and hardware backends, and vendor SDK bindings
+├── embody/      robot targets, uniform System 0 runtime (`runtime/`), sim/hardware drivers and vendor SDK bindings
 ├── servers/     user-run services: actor (VLA/WAM), perception (SAM3), session verifier
 ├── records/     artifacts, telemetry and events of a run
 ├── apps/        console, Studio, replay and the runs/benchmarks commands (workbench/)
@@ -307,12 +307,21 @@ solved waypoint count and the first failure. No episode or simulator is
 needed. Online, the adapter checks the freshness of the starting state
 before solving.
 
+### Uniform embodiment runtime
+
+`evoab/embody/runtime/` provides the shared Plane C boundary isolating EvoAB's agent and tools (Systems 2 and 1, over HTTP protocol v4) from real-time and simulated control loops (System 0):
+
+- `RobotEpisodeAdapter` owns lifecycle state, feedback freshness, controller health checks, workspace and per-step bounds, `HoldTarget` resolution (`held_poses_at_dispatch`), IK/self-collision preflight, fault latching (`requires_operator_recovery`), and safe teardown (`hold_or_stop()`).
+- Each robot backend plugs in only its System 0 drivers: a `MotionDriver` (IPC to Dora, ROS 2, CAN, Gazebo, or an in-process MuJoCo loop), an optional `KinematicsModel` (FK, IK, and capsule self-collision), an optional decoupled `CameraDriver` (executed off the motion thread via `OwnedAdapter.capture_cameras`), and an optional `TaskEvaluator` (for simulation oracles; omitted on physical robots).
+- `run_episode_server()` and `build_hardware_integration_spec()` provide the uniform `--probe` / `--enable-motion` CLI and `PreparedEpisodeSession` registration (`allow_automatic_retry = False`) shared by physical backends such as `r1_lite` and `openarm`.
+
 ## Validation
 
 ```bash
 python scripts/validation/recipe_composition.py     # recipes, roles, experience, run_program
 python scripts/validation/tool_composition.py       # tool schemas, visibility, prompts, act combinations
 python scripts/validation/move_protocol.py           # unified budgets, tolerances and unchanged motion outcomes
+python scripts/validation/uniform_robot_runtime.py  # uniform RobotEpisodeAdapter, OpenArm Dora driver, R1 Lite migration, sim parity
 python scripts/validation/body_motion.py            # body tools and receipts; set H1_NATIVE_ROOT for MuJoCo limit checks
 python scripts/validation/episode_stop.py           # terminal rounds, queued commands, receipt reconciliation
 python scripts/validation/tool_context.py           # model request window, retries and episode replay

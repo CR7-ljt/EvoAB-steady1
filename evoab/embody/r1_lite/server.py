@@ -1,4 +1,4 @@
-"""Serve one hardware episode through the standard EvoAB environment service."""
+"""Serve one R1 Lite hardware episode through the uniform embodiment runtime."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import time
 import tomllib
 
 from evoab.embody.r1_lite import HARDWARE
-from evoab.envs.protocol.hosting import serve_episode
+from evoab.embody.runtime import run_episode_server
 
 from .adapter import DispatchRefused, HardwareConfig, R1LiteHardware
 
@@ -21,13 +21,27 @@ from .adapter import DispatchRefused, HardwareConfig, R1LiteHardware
 class RosProcess:
     """Run the SDK Python separately from EvoAB's Python interpreter."""
 
-    def __init__(self, python: Path, config: HardwareConfig, *, motion: bool,
-                 cameras_only: bool = False, camera_topics: dict[str, str] | None = None):
+    def __init__(
+        self,
+        python: Path,
+        config: HardwareConfig,
+        *,
+        motion: bool,
+        cameras_only: bool = False,
+        camera_topics: dict[str, str] | None = None,
+    ) -> None:
         topics = config.camera_topics if camera_topics is None else camera_topics
         command = [
-            str(python), str(Path(__file__).with_name("ros2_worker.py")),
-            "--camera-topics", json.dumps(topics), "--period", str(config.control_period_s),
-            "--timeout", str(config.feedback_timeout_s), "--max-age", str(config.feedback_max_age_s),
+            str(python),
+            str(Path(__file__).with_name("ros2_worker.py")),
+            "--camera-topics",
+            json.dumps(topics),
+            "--period",
+            str(config.control_period_s),
+            "--timeout",
+            str(config.feedback_timeout_s),
+            "--max-age",
+            str(config.feedback_max_age_s),
         ]
         if motion:
             command.append("--motion")
@@ -35,8 +49,12 @@ class RosProcess:
             command.append("--cameras-only")
         self.timeout = config.feedback_timeout_s + 5
         self._lock = threading.Lock()
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        env={**os.environ, "RCUTILS_LOGGING_USE_STDOUT": "0"})
+        self.process = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            env={**os.environ, "RCUTILS_LOGGING_USE_STDOUT": "0"},
+        )
 
     def request(self, operation: str, **payload) -> dict:
         with self._lock:
@@ -84,34 +102,27 @@ class RosProcess:
         proc.stdout.close()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hardware-config", type=Path, required=True)
-    parser.add_argument("--ros-python", type=Path, default=Path("/usr/bin/python3"))
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--probe", action="store_true", help="Read SDK state and configured cameras and exit")
-    mode.add_argument("--enable-motion", action="store_true", help="Serve a supervised hardware episode")
-    parser.add_argument("--task", default="tabletop_manipulation")
-    parser.add_argument("--instruction")
-    parser.add_argument("--run-id")
-    parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=18790)
-    args = parser.parse_args()
-    if args.enable_motion and not (args.run_id and args.output_dir and args.instruction):
-        parser.error("--enable-motion requires --run-id, --output-dir and --instruction")
-    config = HardwareConfig.model_validate(tomllib.loads(args.hardware_config.read_text(encoding="utf-8")))
-    if config.kinematics is not None:
-        urdf = args.hardware_config.parent / config.kinematics.urdf.expanduser()
-        config = config.model_copy(update={"kinematics": config.kinematics.model_copy(update={"urdf": urdf})})
+def main(argv: list[str] | None = None) -> None:
+    def _add_args(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--ros-python", type=Path, default=Path("/usr/bin/python3"))
 
-    def factory():
+    def _build(args: argparse.Namespace) -> R1LiteHardware:
+        config = HardwareConfig.model_validate(tomllib.loads(args.hardware_config.read_text(encoding="utf-8")))
+        if config.kinematics is not None:
+            urdf = args.hardware_config.parent / config.kinematics.urdf.expanduser()
+            config = config.model_copy(update={"kinematics": config.kinematics.model_copy(update={"urdf": urdf})})
         transport = RosProcess(args.ros_python, config, motion=args.enable_motion, camera_topics={})
         camera_transport = RosProcess(args.ros_python, config, motion=False, cameras_only=True)
         try:
-            return R1LiteHardware(transport, config, episode_id=args.run_id or "probe", task=args.task,
-                                  instruction=args.instruction or "Observe the R1 Lite.",
-                                  camera_transport=camera_transport)
+            return R1LiteHardware(
+                transport,
+                config,
+                episode_id=args.run_id,
+                task=args.task,
+                instruction=args.instruction,
+                camera_transport=camera_transport,
+                allow_motion=args.enable_motion,
+            )
         except BaseException:
             try:
                 camera_transport.close()
@@ -119,16 +130,16 @@ def main():
                 transport.close()
             raise
 
-    if args.probe:
-        adapter = factory()
-        try:
-            snapshot = adapter.capture()
-            print(json.dumps({"state": snapshot.state, "camera_shapes": {
-                name: [*frame.dimensions, 3] for name, frame in snapshot.cameras.items()}}))
-        finally:
-            adapter.close()
-        return
-    serve_episode(factory, args, HARDWARE.integration)
+    run_episode_server(
+        description=__doc__ or "Serve one R1 Lite hardware episode.",
+        integration=HARDWARE.integration,
+        default_port=18790,
+        default_task="tabletop_manipulation",
+        default_instruction="Observe the R1 Lite.",
+        build_adapter=_build,
+        add_arguments=_add_args,
+        argv=argv,
+    )
 
 
 if __name__ == "__main__":
