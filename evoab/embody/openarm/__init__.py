@@ -1,14 +1,18 @@
-"""OpenArm 2.0 Gazebo reach episodes."""
+"""OpenArm 2.0 simulation and physical hardware backends."""
 
 from evoab.embody.backend import RobotBackend
 
 GAZEBO = RobotBackend("openarm", "gazebo", "openarm_gazebo", __name__, False)
+HARDWARE = RobotBackend("openarm", "hardware", "openarm", __name__ + ".hardware", True)
+BACKENDS = (GAZEBO, HARDWARE)
 
 
 def reach_instruction(side: str) -> str:
-    return (f"Measure the starting pose of the {side} wrist. Raise it by 4 cm along "
-            "arm_origin +Z while keeping its orientation. Verify and report the measured "
-            "lift. The target tolerances are 5 mm and 0.05 rad.")
+    return (
+        f"Measure the starting pose of the {side} wrist. Raise it by 4 cm along "
+        "arm_origin +Z while keeping its orientation. Verify and report the measured "
+        "lift. The target tolerances are 5 mm and 0.05 rad."
+    )
 
 
 def get_integration_spec():
