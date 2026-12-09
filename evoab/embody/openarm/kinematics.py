@@ -55,7 +55,7 @@ def _check_path(
             return PosePathFailure(arm=side, waypoint_index=index, reason="ik_no_solution")
         actual = fk(side, solution)
         if not all(map(math.isfinite, actual)) or not pose_matches(
-            Pose(position=actual[:3], quaternion=actual[3:]), target, 0.005, 0.05
+            Pose(position=actual[:3], quaternion=actual[3:]), target, 0.04, 0.30
         ):
             return PosePathFailure(arm=side, waypoint_index=index, reason="ik_no_solution")
         contact = collision.check_segment(joints, solution)

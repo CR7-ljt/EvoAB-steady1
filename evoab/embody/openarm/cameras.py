@@ -27,6 +27,7 @@ class OpenArmCameraConfig(BaseModel):
     width: int = Field(default=640, ge=160)
     height: int = Field(default=480, ge=120)
     fps: int = Field(default=30, ge=1, le=120)
+    enable_depth: bool = False
 
 
 class _OpenCVCamera:
@@ -60,13 +61,16 @@ class _ZedCamera:
         self._zed = sl.Camera()
         params = sl.InitParameters()
         params.camera_fps = config.fps
-        params.depth_mode = sl.DEPTH_MODE.NONE
+        params.depth_mode = sl.DEPTH_MODE.ULTRA if config.enable_depth else sl.DEPTH_MODE.NONE
+        params.coordinate_units = sl.UNIT.METER
         if config.serial_number is not None:
             params.set_from_serial_number(config.serial_number)
         status = self._zed.open(params)
         if status != sl.ERROR_CODE.SUCCESS:
             raise RuntimeError(f"Failed to open Stereolabs ZED camera: {status}")
+        self._enable_depth = config.enable_depth
         self._image = sl.Mat()
+        self._depth = sl.Mat() if config.enable_depth else None
         self._runtime = sl.RuntimeParameters()
 
     def read(self) -> CameraFrame:
@@ -76,7 +80,13 @@ class _ZedCamera:
         self._zed.retrieve_image(self._image, self._sl.VIEW.LEFT)
         bgra = self._image.get_data()
         rgb = np.ascontiguousarray(bgra[:, :, :3][:, :, ::-1])
-        return CameraFrame(rgb=rgb)
+        depth_m = None
+        if self._enable_depth and self._depth is not None:
+            self._zed.retrieve_measure(self._depth, self._sl.MEASURE.DEPTH)
+            d = np.array(self._depth.get_data(), dtype=np.float32, copy=True)
+            d[~np.isfinite(d)] = 0.0
+            depth_m = np.ascontiguousarray(d)
+        return CameraFrame(rgb=rgb, depth_m=depth_m)
 
     def close(self) -> None:
         self._zed.close()
@@ -101,7 +111,7 @@ class OpenArmCameraDriver:
 
     def describe(self) -> list[CameraDescription]:
         return [
-            CameraDescription(name=cfg.name, role=cfg.role, has_depth=False, has_calibration=False)
+            CameraDescription(name=cfg.name, role=cfg.role, has_depth=cfg.enable_depth, has_calibration=False)
             for cfg in self._configs
         ]
 
