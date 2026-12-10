@@ -55,24 +55,26 @@ class OpenArmDoraArmControlTest(unittest.TestCase):
             now = time.time()
 
             before_report = {
-                "timestamp": now,
-                "mode": "hold",
-                "bus_healthy": True,
-                "positions": [0.0] * 7 + [0.0],
+                "updated_at": now,
+                "control_epoch": "ep-1",
+                "mode": "holding",
+                "powered": True,
+                "bus": {"link_running": True, "healthy": True},
+                "positions": [0.0] * 8,
                 "command_positions": [0.20, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 "velocities": [0.0] * 8,
             }
-            after_report = {**before_report, "timestamp": now + 1.0}
+            after_report = {**before_report, "updated_at": now + 1.0}
             before_sample = driver._parse_reports({"left": before_report})
             after_sample = driver._parse_reports({"left": after_report})
             self.assertEqual(before_sample.arms["left"].metadata["command_joints"][0], 0.20)
 
             sent_docs: list[dict] = []
-            cmd = DriverStepCommand(
+            cmd = DriverStepCommand(frame_id="arm_origin",
                 arms={"left": ArmStepTarget(joints=[0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], gripper=1.0)}
             )
             with (
-                patch.object(driver, "read_state", side_effect=[before_sample, after_sample]),
+                patch.object(driver, "read_state", side_effect=lambda fresh=True: before_sample if fresh else after_sample),
                 patch.object(driver, "_write_move_doc", side_effect=sent_docs.append),
                 patch.object(driver, "_read_receipt_for", return_value=None),
                 patch.object(driver, "_is_settled", return_value=(True, True)),
